@@ -32,6 +32,7 @@ session to Muse. The rest depends on the hardware.
 | **ESP32-C5 DevKitC-1** | ESP32-C5 | None (RGB status light) | 8 MB / 8 MB | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c5/esp32-c5-devkitc-1/index.html) | [DigiKey](https://www.digikey.com/en/products/result?keywords=ESP32-C5-DevKitC-1) |
 | **ESP32-C6 devkit without PSRAM** | ESP32-C6 | None (RGB status light) | 8 MB or more / none | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32c6/esp32-c6-devkitc-1/user_guide.html) | — |
 | **Espressif ESP32-S3-DevKitC-1 (N8R8)** | ESP32-S3 | None (RGB status light) | 8 MB / 8 MB | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/user_guide_v1.1.html) | — |
+| **ESP32-S3 N16R8 dev board + INMP441** | ESP32-S3 | None (RGB status light, wired-on I2S mic, no speaker) | 16 MB / 8 MB | [Espressif docs](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/user_guide_v1.1.html) | — |
 | **ideaspark ESP32 with 1.9" display** | ESP32 | 1.9" 170×320 LCD | 16 MB / none | — | [Amazon](https://www.amazon.com/s?k=ideaspark+ESP32+1.9+inch+ST7789) |
 | **[OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE](olighker-esp32-aio-01-epd420-4c-muse.md)** | ESP32 | 4.2″ 400×300 four-color e-paper | 4 MB / none | [Panel wiki](https://olighker.com/wiki/4.2_inch_E-Paper_4c_Display) | — |
 | **Waveshare ESP32-C6-LCD-1.47** | ESP32-C6 | 1.47" 172×320 LCD (ST7789) | 4 MB / none | [Waveshare wiki](https://www.waveshare.com/wiki/ESP32-C6-LCD-1.47) | [Waveshare](https://www.waveshare.com/esp32-c6-lcd-1.47.htm) |
@@ -1139,6 +1140,7 @@ board's overlays, in order:
 | ESP32-C5 DevKitC-1 | `esp32c5` | none | `idf.py build` |
 | ESP32-C6 devkit without PSRAM | `esp32c6` | [`devices/sdkconfig.c6-nopsram`](sdkconfig.c6-nopsram) | `tools/board.sh c6-nopsram build` |
 | ESP32-S3-DevKitC-1 | `esp32s3` | [`devices/sdkconfig.espressif-s3-devkitc-1`](sdkconfig.espressif-s3-devkitc-1) | `tools/board.sh espressif-s3-devkitc-1 build` |
+| ESP32-S3 N16R8 + INMP441 | `esp32s3` | [`devices/sdkconfig.s3-n16r8-inmp441`](sdkconfig.s3-n16r8-inmp441) | `tools/board.sh s3-n16r8-inmp441 build` |
 | ideaspark ESP32 | `esp32` | [`devices/sdkconfig.ideaspark`](sdkconfig.ideaspark) | `tools/board.sh ideaspark build` |
 | Waveshare C6 LCD 1.47 | `esp32c6` | [`devices/sdkconfig.waveshare-c6-lcd-147`](sdkconfig.waveshare-c6-lcd-147) | `tools/board.sh waveshare-c6-lcd-147 build` |
 | [OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE](olighker-esp32-aio-01-epd420-4c-muse.md) | `esp32` | [`devices/sdkconfig.olighker-esp32-aio-01-epd420-4c-muse`](sdkconfig.olighker-esp32-aio-01-epd420-4c-muse) | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse build` |

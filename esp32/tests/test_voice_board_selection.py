@@ -30,6 +30,7 @@ PRODUCT_SOURCES = {
     "RESPEAKER_XVF3800": "voice_board_xvf3800.c;xvf3800.c",
     "SATELLITE1": "voice_board_satellite1.c",
     "WAVESHARE_154G": "voice_board_waveshare_154g.c",
+    "S3_N16R8_INMP441": "voice_board_s3_n16r8_inmp441.c",
 }
 PRODUCT_STATUS = {
     "VOICE_PE": "VOICE_RING",
@@ -37,6 +38,7 @@ PRODUCT_STATUS = {
     "RESPEAKER_XVF3800": "NONE",
     "SATELLITE1": "SATELLITE1",
     "WAVESHARE_154G": "WAVESHARE_EPD154G",
+    "S3_N16R8_INMP441": "DEVKIT_GPIO27",
 }
 
 

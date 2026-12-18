@@ -480,6 +480,12 @@ static led_strip_handle_t s_strip = NULL;
 
 static bool led_hw_set_color(rgb_t c) {
     if (!s_strip) return false;
+    // Dim the onboard WS2812 to 1/8: full status colours are blinding
+    // on the N16R8 clone board. Keep a floor of 1 so faint colours
+    // (dim orange, listening) stay visible.
+    c.r = c.r ? (c.r / 8 ? c.r / 8 : 1) : 0;
+    c.g = c.g ? (c.g / 8 ? c.g / 8 : 1) : 0;
+    c.b = c.b ? (c.b / 8 ? c.b / 8 : 1) : 0;
     if (led_strip_set_pixel(s_strip, 0, c.r, c.g, c.b) != ESP_OK) return false;
     return led_strip_refresh(s_strip) == ESP_OK;
 }
