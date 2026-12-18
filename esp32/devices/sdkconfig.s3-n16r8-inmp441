@@ -64,3 +64,10 @@ CONFIG_SPIRAM_SPEED_80M=y
 # The BLE controller already takes ~70 KB of internal RAM on the S3; keep
 # the NimBLE host's allocations in PSRAM so pairing has room.
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+
+# Hands-free "Hey Muse" wake word, compiled in but off until wake.on
+# over the USB console. ExecuTorch at -O2, logging off, weights in flash.
+CONFIG_MUSE_WAKEWORD_ENABLE=y
+# CONFIG_ET_OPTIMIZE_SIZE is not set
+# CONFIG_ET_ENABLE_LOGGING is not set
+# CONFIG_ESPNN_DELEGATE_CONSTANTS_TO_PSRAM is not set

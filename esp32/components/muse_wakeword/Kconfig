@@ -31,7 +31,7 @@ menu "Muse wake word"
         # listening (an LED ring or the reSpeaker Lite's LED). The full UI
         # shows it on its screen, which a headless board's (MUSE_HEADLESS:
         # a UI drawn into memory nothing shows) doesn't.
-        depends on (MUSE_ENABLED && !MUSE_HEADLESS) || HOMEHUB_LED_BACKEND_VOICE_RING || HOMEHUB_LED_BACKEND_RESPEAKER_LITE || HOMEHUB_LED_BACKEND_XVF3800 || HOMEHUB_LED_BACKEND_SATELLITE1
+        depends on (MUSE_ENABLED && !MUSE_HEADLESS) || HOMEHUB_LED_BACKEND_VOICE_RING || HOMEHUB_LED_BACKEND_RESPEAKER_LITE || HOMEHUB_LED_BACKEND_XVF3800 || HOMEHUB_LED_BACKEND_SATELLITE1 || HOMEHUB_LED_BACKEND_DEVKIT_GPIO27
         default n
         help
             Saying "Hey Muse" starts the same voice note as holding the
