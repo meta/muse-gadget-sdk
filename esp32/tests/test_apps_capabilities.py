@@ -35,6 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / 'components/muse_apps/muse_apps_capabilities.c').read_text()
 API_TEXT = (ROOT / 'components/muse_apps/sdk/api/api.capabilities.json').read_text()
 RUNTIME = (ROOT / 'components/muse_apps/muse_apps.c').read_text()
+UPLOAD = (ROOT / 'components/muse/muse_vm_upload.c').read_text()   # the gadget's folder, shared outside the apps
 
 
 def prelude():
@@ -256,15 +257,15 @@ int main(void) {
 #define CONFIG_HOMEHUB_BLE_NAME_PREFIX "Test"
 #define CONFIG_HOMEHUB_BLE_NAME_SUFFIX "-Dev"
 #define ESP_MAC_WIFI_STA 0
-static char s_device_dir[80];
-static pthread_once_t s_device_dir_once = PTHREAD_ONCE_INIT;
+static char s_gadget_dir[80];
+static pthread_once_t s_gadget_dir_once = PTHREAD_ONCE_INIT;
 static atomic_int reads;
 static void esp_read_mac(uint8_t *mac, int interface) {
     (void)interface; atomic_fetch_add(&reads, 1);
     for(int i=0; i<1000; i++) sched_yield();
     mac[3]=1; mac[4]=2; mac[5]=3;
 }
-''' + function_source(RUNTIME, 'static void init_device_dir(') + '\n' + function_source(RUNTIME, 'const char *muse_apps_device_dir(') + r'''
+''' + function_source(UPLOAD, 'static void init_gadget_dir(') + '\n' + function_source(UPLOAD, 'const char *muse_vm_gadget_dir(') + '\n' + function_source(RUNTIME, 'const char *muse_apps_device_dir(') + r'''
 static void *reader(void *unused) {
     (void)unused;
     assert(!strcmp(muse_apps_device_dir(), "workspace/gadgets/devices/Test-Dev-010203"));

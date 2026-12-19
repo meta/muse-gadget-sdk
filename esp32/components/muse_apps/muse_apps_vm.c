@@ -45,6 +45,7 @@
 #include "muse_apps_priv.h"
 #include "muse_apps_vm.h"
 #include "muse_link.h"
+#include "muse_vm_upload.h"
 
 static const char *TAG = "muse_apps_vm";
 
@@ -97,38 +98,10 @@ static void printable(char *out, size_t cap, const char *in, size_t n) {
     if (cap) out[k] = '\0';
 }
 
-/* ---- POST /fs/upload: a file written whole (plain C, tested on the host) ---- */
-
-/* The fields before the file's bytes: the path, replacing a file there, parent folders made. */
-size_t muse_apps_vm_upload_head(char *out, size_t cap, const char *boundary, const char *path) {
-    int n = snprintf(out, cap,
-                     "--%s\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n%s\r\n"
-                     "--%s\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n"
-                     "--%s\r\nContent-Disposition: form-data; name=\"create_parent\"\r\n\r\ntrue\r\n"
-                     "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"data\"\r\n"
-                     "Content-Type: application/octet-stream\r\n\r\n",
-                     boundary, path, boundary, boundary, boundary);
-    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
-}
-
-/* What follows the file's bytes. */
-size_t muse_apps_vm_upload_tail(char *out, size_t cap, const char *boundary) {
-    int n = snprintf(out, cap, "\r\n--%s--\r\n", boundary);
-    return n > 0 && (size_t)n < cap ? (size_t)n : 0;
-}
-
-/* ---- end of the host-tested part ---- */
-
-void muse_apps_vm_upload_type(char *content_type, size_t cap, char *boundary, size_t boundary_cap) {
-    snprintf(boundary, boundary_cap, "muse-app-%08" PRIx32 "%08" PRIx32, esp_random(), esp_random());
-    snprintf(content_type, cap, "multipart/form-data; boundary=%s", boundary);
-}
-
 /* ---- Whole files: app.run's download and the console's upload ---- */
 
 #define POLL_MS 20
 #define PATH_PREFIX "/fs/raw/"
-#define WRITE_REPLY 1024
 #define SEND_WAIT_MS 5000
 #define BODY_PIECE 4032         /* of a body: with its framing, under the smallest session's message (4 KB, BLE) */
 
@@ -456,85 +429,25 @@ static int send_pieces(int64_t id, const uint8_t *data, size_t len, bool end, in
     return 1;
 }
 
-// POSTs a body of n parts (send_pieces) and waits for the reply, which goes
-// in reply (NUL-terminated, cut short if longer): a refusal's body too. Returns the status as
-// get_range() does.
-static int post_parts(const char *route, const char *content_type, const uint8_t *const *parts, const size_t *lens,
-                      int n, char *reply, size_t reply_cap, int64_t deadline_us) {
-    gadget_headers_t h;
-    const char *const *headers = gadget_headers(&h, "application/json", content_type, NULL);
-    xSemaphoreTake(s_r.lock, portMAX_DELAY);
-    uint32_t token = ++s_r.gen;
-    reply_start((uint8_t *)reply, reply_cap - 1);
-    xSemaphoreGive(s_r.lock);
-
-    int64_t id = muse_link_req_open("POST", route, headers, false, on_frame, (void *)(uintptr_t)token);
-    bool sent = id != 0, timed_out = false;
-    for (int i = 0; sent && !timed_out && i < n; i++) {  // the last part, the tail, is never empty
-        int r = send_pieces(id, parts[i], lens[i], i == n - 1, deadline_us, reply_done);
-        sent = r != 0;
-        timed_out = r < 0;
-    }
-    while (sent && !timed_out && !reply_done()) {
-        if (esp_timer_get_time() >= deadline_us) {
-            timed_out = true;
-            break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(POLL_MS));
-    }
-
-    xSemaphoreTake(s_r.lock, portMAX_DELAY);
-    s_r.gen++;
-    s_r.buf = NULL;
-    int status = s_r.status;
-    bool complete = s_r.complete || s_r.too_large;  // a long reply is still an answer
-    if (s_r.err_len) {
-        printable(reply, reply_cap, s_r.err, s_r.err_len);
-    } else {
-        reply[s_r.len] = '\0';
-    }
-    xSemaphoreGive(s_r.lock);
-    if (id && !complete) muse_link_req_cancel(id);
-    if (status > 0 && (status < 200 || status >= 300)) {
-        ESP_LOGW(TAG, "POST %s: HTTP %d%s%s", route, status, reply[0] ? ": " : "", reply);
-    }
-    if (!id) return 0;
-    if (timed_out) return -3;
-    if (!complete && status >= 0) return -1;
-    return status;
-}
-
 bool muse_apps_vm_file_write(const char *path, const uint8_t *data, size_t len, int timeout_ms,
                    char *err, size_t err_len) {
     if (!setup(err, err_len)) return false;
-    char ctype[MUSE_APPS_VM_UPLOAD_TYPE_CAP], boundary[MUSE_APPS_VM_BOUNDARY_CAP];
-    muse_apps_vm_upload_type(ctype, sizeof(ctype), boundary, sizeof(boundary));
-    size_t head_cap = strlen(path) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA;
-    char tail[MUSE_APPS_VM_BOUNDARY_CAP + 8];
-    char *reply = malloc(WRITE_REPLY);
-    char *head = malloc(head_cap);
-    if (!reply || !head) {
-        free(reply);
-        free(head);
-        snprintf(err, err_len, "out of memory");
-        return false;
-    }
-    const uint8_t *parts[] = {(const uint8_t *)head, data, (const uint8_t *)tail};
-    size_t lens[] = {muse_apps_vm_upload_head(head, head_cap, boundary, path), len,
-                     muse_apps_vm_upload_tail(tail, sizeof(tail), boundary)};
+    char reply[ERR_BYTES];
     // The wait for another transfer (a long files.put) counts against the timeout too.
     int64_t start = esp_timer_get_time();
     bool busy = xSemaphoreTake(s_one, pdMS_TO_TICKS(timeout_ms)) != pdTRUE;
-    int status = busy ? 0 : post_parts("/fs/upload", ctype, parts, lens, 3, reply, WRITE_REPLY,
-                                       start + (int64_t)timeout_ms * 1000);
+    int left_ms = timeout_ms - (int)((esp_timer_get_time() - start) / 1000);
+    int status = busy ? 0 : muse_vm_upload(path, data, len, left_ms > 0 ? left_ms : 0, reply, sizeof(reply));
     if (!busy) xSemaphoreGive(s_one);
     bool ok = status >= 200 && status < 300;
-    if (busy) {
+    if (busy || status == MUSE_VM_UPLOAD_BUSY) {
         snprintf(err, err_len, "busy with another transfer");
-    } else if (status == 0) {
+    } else if (status == MUSE_VM_UPLOAD_NOT_SENT) {
         snprintf(err, err_len, "not connected to the VM");
-    } else if (status == -3) {
+    } else if (status == MUSE_VM_UPLOAD_TIMEOUT) {
         snprintf(err, err_len, "timed out");
+    } else if (status == MUSE_VM_UPLOAD_NO_MEMORY) {
+        snprintf(err, err_len, "out of memory");
     } else if (status < 0) {
         snprintf(err, err_len, "the VM connection dropped");
     } else if (!ok) {
@@ -542,8 +455,6 @@ bool muse_apps_vm_file_write(const char *path, const uint8_t *data, size_t len, 
     }
     ESP_LOGI(TAG, "write %s: %s, %u bytes in %d ms", path, ok ? "done" : err, (unsigned)len,
              (int)((esp_timer_get_time() - start) / 1000));
-    free(reply);
-    free(head);
     return ok;
 }
 

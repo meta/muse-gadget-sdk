@@ -35,6 +35,7 @@ APPS = ROOT / "components/muse_apps"
 CHAT = APPS / "muse_apps_chat.c"
 FILES = APPS / "muse_apps_files.c"
 VM = APPS / "muse_apps_vm.c"
+UPLOAD = ROOT / "components/muse/muse_vm_upload.c"   # the multipart body, shared outside the apps
 
 SECTION_START = "/* ---- The chat's formats and messages"
 SECTION_END = "/* ---- The chat for apps ---- */"
@@ -174,14 +175,14 @@ int main(int argc, char **argv)
     (void)argc;
     static uint8_t data[1 << 16];
     size_t len = fread(data, 1, sizeof(data), stdin);
-    size_t cap = strlen(argv[2]) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA;
-    char *head = malloc(cap), tail[MUSE_APPS_VM_BOUNDARY_CAP + 8];
-    size_t h = muse_apps_vm_upload_head(head, cap, argv[1], argv[2]);
-    size_t t = muse_apps_vm_upload_tail(tail, sizeof(tail), argv[1]);
-    if (!h || !t || muse_apps_vm_upload_head(head, h, argv[1], argv[2]) != 0) {   /* fits; one byte less doesn't */
+    size_t cap = strlen(argv[2]) + MUSE_VM_UPLOAD_HEAD_EXTRA;
+    char *head = malloc(cap), tail[MUSE_VM_BOUNDARY_CAP + 8];
+    size_t h = muse_vm_upload_head(head, cap, argv[1], argv[2]);
+    size_t t = muse_vm_upload_tail(tail, sizeof(tail), argv[1]);
+    if (!h || !t || muse_vm_upload_head(head, h, argv[1], argv[2]) != 0) {   /* fits; one byte less doesn't */
         return 1;
     }
-    muse_apps_vm_upload_head(head, cap, argv[1], argv[2]);
+    muse_vm_upload_head(head, cap, argv[1], argv[2]);
     fwrite(head, 1, h, stdout);
     fwrite(data, 1, len, stdout);
     fwrite(tail, 1, t, stdout);
@@ -197,10 +198,11 @@ class FileWrites(unittest.TestCase):
     and the file's exact bytes."""
 
     def fields(self, boundary, path, data):
-        vm = VM.read_text()
-        header = (APPS / "muse_apps_vm.h").read_text()   # its buffer sizes, as the firmware has them
-        caps = "".join(m.group(0) + "\n" for m in re.finditer(r"^#define MUSE_APPS_VM_(?:BOUNDARY_CAP|UPLOAD_\w+) .*$",
-                                                                header, re.M))
+        vm = UPLOAD.read_text()
+        header = (ROOT / "components/muse/muse_vm_upload.h").read_text()   # its buffer sizes, as the firmware has them
+        caps = "".join(m.group(0) + "\n"
+                       for m in re.finditer(r"^#define MUSE_VM_(?:BOUNDARY_CAP|UPLOAD_HEAD_EXTRA|UPLOAD_TYPE_CAP) .*$",
+                                            header, re.M))
         section = caps + vm[vm.index(UPLOAD_START):vm.index(UPLOAD_END)]
         body = build_and_run(UPLOAD_HARNESS % section, [boundary, path], data)
         msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(

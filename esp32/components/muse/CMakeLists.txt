@@ -371,6 +371,9 @@ if(CONFIG_MUSE_ENABLED)
     if(CONFIG_MUSE_APP_VIEW)
         list(APPEND srcs "muse_app_view.c")   # the screen an app draws on (components/muse_apps)
     endif()
+    if(CONFIG_MUSE_WASM_APPS)
+        list(APPEND srcs "muse_vm_upload.c")   # POST /fs/upload: the apps' file writes
+    endif()
     # Shared core, independent of board selection. Keep it after the BSP so
     # Watcher's independently retained recovery markers keep their link order.
     list(APPEND srcs "muse_lvgl_hold.c")   # who stops LVGL (the screen off, video)
@@ -404,7 +407,7 @@ set(muse_priv_requires
     bt esp-tls mbedtls esp_app_format esp_http_client network_proxy
     noise_core noise_device_key_auth minimp3 muse_vstream tinyh264 libvpx_vp8 muse_mirror muse_gadget_ble capabilities_registry
     esp_lcd esp_adc esp_driver_i2s esp_driver_ledc esp_driver_spi esp_driver_uart esp_wifi
-    esp_driver_pcnt efuse bootloader_support app_update esp_partition esp_mm
+    esp_driver_pcnt efuse bootloader_support app_update esp_partition esp_mm pthread
     # The Sticky's microSD (CONFIG_MUSE_STICKY_SD). Requirements are resolved
     # before Kconfig values exist, so these can't depend on it; only the code does.
     fatfs esp_driver_sdspi sdmmc)

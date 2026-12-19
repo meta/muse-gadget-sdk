@@ -60,8 +60,9 @@ NOT_SECURITY = {
     "main/pipeline_bench.cpp": "the data-path bench's test data and throwaway keys (CONFIG_HOMEHUB_PIPELINE_BENCH)",
     "components/secure_random/secure_random.c": "the helper itself, behind the radio check",
     "components/muse_apps/muse_apps_sys.c": "a WebAssembly app's sys_random(): a number for the app's own use, no secret",
-    "components/muse_apps/muse_apps_vm.c": "an app request's x-request-id and a file upload's multipart boundary: "
-                                            "names, sent inside the Noise session",
+    "components/muse_apps/muse_apps_vm.c": "an app request's x-request-id: a name, sent inside the Noise session",
+    "components/muse/muse_vm_upload.c": "a file upload's x-request-id and multipart boundary: names, sent inside the "
+                                        "Noise session",
     "components_mosaico/muse_mosaico_iris/muse_ptest_iris.c": "the power test's boot id: no secret, no network",
     "main/avatar_sync.c": "the avatar fetch's retry jitter: timing only",
     "main/vm_api.c": "the token and VM list retries' jitter: timing only",

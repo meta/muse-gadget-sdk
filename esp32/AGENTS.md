@@ -1163,7 +1163,8 @@ call's `POST /voice/realtime` and `POST /voice/end-call`:
   folders are made unless it is `false` or `0`), then the file's bytes in a
   `file` part. Send the body in pieces (below); the `file` part has no size
   cap of its own, and each text field is capped at 64 KB. There's no append:
-  a file is written in one upload.
+  a file is written in one upload. `components/muse/muse_vm_upload.h` sends
+  one, waited for (the WebAssembly apps' file writes use it).
 - `GET /identity`: the user's Muse identity, whose avatar the avatar face
   follows (`main/mg_face.c`). Avatar sync reads `/api/gadget/identity`
   instead (above).
