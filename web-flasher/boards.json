@@ -36,6 +36,13 @@
     ]
   },
   {
+    "board": "muse-waveshare-s3-18",
+    "name": "Waveshare ESP32-S3-Touch-AMOLED-1.8",
+    "usb": [
+      "303a:1001"
+    ]
+  },
+  {
     "board": "muse-waveshare-s3-185b",
     "name": "Waveshare ESP32-S3-Touch-LCD-1.85B",
     "usb": [

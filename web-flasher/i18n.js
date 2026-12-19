@@ -192,6 +192,7 @@ export const STRINGS = Object.freeze({
     "footer.built.unknown": "an unknown commit",
 
     "note.muse-waveshare-s3-175c": "Check that your board is the **1.75C (32 MB flash)** before installing. The 1.75 without the C has different wiring, and its USB port looks the same.",
+    "note.muse-waveshare-s3-18": "Check that you have the **ESP32-S3** model. The ESP32-C6 version has the same screen size. Only the S3 V2 has been tested. Muse replaces the factory demo. To keep a backup, replace `PORT` with your serial port and run `python -m esptool --chip esp32s3 -p PORT -b 921600 read-flash 0 0x1000000 waveshare-s3-18-factory.bin`",
     "note.muse-sensecap-watcher": "Pick the **second** USB Dual_Serial port, the one with the higher number; the first is the camera chip. Flashing is slow on this board, about 4 minutes; keep the tab in front. Muse overwrites the Watcher's factory data, which is unique to each device, so **back it up first** and don't erase the device: `esp32/tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 nvsfactory.bin`",
     "note.muse-aipi": "Muse replaces the AIPI's factory firmware. To go back to it later, back up the flash first: `python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL aipi-factory.bin`",
     "note.muse-m5stack-sticks3": "Out of the box the StickS3 runs UiFlow2, which turns off its USB serial port, so this page can't find it. For the first install, follow **M5Stack StickS3** in the SDK's `esp32/devices/README.md` to turn the port on and back up the flash, then install from here straight away: a restart boots UiFlow2 again. Updates after that need none of this.",
@@ -376,6 +377,7 @@ export const STRINGS = Object.freeze({
     "footer.built.unknown": "不明なコミット",
 
     "note.muse-waveshare-s3-175c": "インストールする前に、お使いのボードが**1.75C（32 MBフラッシュ）**であることを確認してください。末尾にCが付かない1.75は配線が異なりますが、USBポートの見た目は同じです。",
+    "note.muse-waveshare-s3-18": "お使いのボードが **ESP32-S3** 搭載モデルであることを確認してください。ESP32-C6 搭載モデルも画面サイズは同じです。動作確認済みなのは S3 の V2 のみです。Muse は工場出荷時のデモを上書きします。バックアップするには、`PORT` をお使いのシリアルポートに置き換えて、次のコマンドを実行してください。`python -m esptool --chip esp32s3 -p PORT -b 921600 read-flash 0 0x1000000 waveshare-s3-18-factory.bin`",
     "note.muse-sensecap-watcher": "番号が大きい方の**2番目**の USB Dual_Serial ポートを選択してください（1番目はカメラチップ用です）。このボードへの書き込みには約4分かかります。タブを前面に表示したままにしてください。Museは各Watcherに固有の工場出荷時データを上書きするため、**必ず事前にバックアップを取り**、デバイスの消去（イレース）は行わないでください：`esp32/tools/muse/paced_esptool.py --chip esp32s3 -p PORT read-flash 0x9000 0x32000 nvsfactory.bin`",
     "note.muse-aipi": "MuseはAIPIの工場出荷時ファームウェアを上書きします。あとから元に戻せるよう、事前にフラッシュメモリをバックアップしてください：`python -m esptool --chip esp32s3 -p PORT read-flash 0 ALL aipi-factory.bin`",
     "note.muse-m5stack-sticks3": "StickS3は出荷時にUiFlow2が動作しており、USBシリアルポートが無効になっているため、このページからは見つかりません。初回のインストールでは、SDKの`esp32/devices/README.md`にある**M5Stack StickS3**の手順に従ってポートを有効にし、フラッシュメモリをバックアップしてから、すぐにこのページでインストールしてください（再起動するとUiFlow2に戻ります）。2回目以降の更新では、この手順は不要です。",
