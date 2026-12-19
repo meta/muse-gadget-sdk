@@ -52,3 +52,26 @@ CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
 # Keep the BSP's SPI transfer allocation and our LVGL buffers small.
 CONFIG_BSP_LCD_DRAW_BUF_HEIGHT=10
 CONFIG_BSP_LCD_DRAW_BUF_DOUBLE=y
+
+# The camera (CONFIG_MUSE_STACKCHAN_CAMERA, devices/m5stack-stackchan.md): the
+# CoreS3's GC0308 at 640x480 YUYV through the BSP's esp_video DVP device, and
+# the table with the one-photo partition it keeps the last photo in.
+CONFIG_MUSE_STACKCHAN_CAMERA=y
+CONFIG_ESP_VIDEO_ENABLE_DVP_VIDEO_DEVICE=y
+CONFIG_CAMERA_GC0308=y
+CONFIG_CAMERA_GC0308_AUTO_DETECT_DVP_INTERFACE_SENSOR=y
+CONFIG_CAMERA_GC0308_DVP_YUV422_YUYV_640X480_16FPS=y
+CONFIG_CAMERA_GC0308_DVP_DEFAULT_FMT_YUV422_YUYV_640X480_16FPS=y
+# ESP-IDF's own DVP driver, not esp_cam_sensor's S3 one: IDF's DMAs each frame
+# straight into esp_video's PSRAM buffer. esp_cam_sensor's receives into a
+# buffer of DMA-capable internal RAM, in one block (32 KB by default, more than
+# a running robot has in one piece), and a task copies it out: at a size that
+# fits, the copy fell behind and the photo came out torn, with no error.
+# Off, esp_cam_ctlr_dvp_ext.h maps esp_video's call to esp_cam_new_dvp_ctlr()
+# (components/muse/CMakeLists.txt wraps it: boards/stackchan_camera.c). Its
+# interrupt stays cache-dependent (CONFIG_CAM_CTLR_DVP_CAM_ISR_CACHE_SAFE off):
+# with code in PSRAM flash writes leave the cache on, and esp_video's frame
+# records the interrupt reaches are in PSRAM, which a cache-safe interrupt
+# running during a cache freeze couldn't read.
+CONFIG_CAM_CTRL_DVP_ENABLE=n
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_muse_stackchan.csv"

@@ -114,6 +114,8 @@ set(GADGET_REQUIRES
     muse_apps
     # The M5Stack CoreMatrix's board support; it builds nothing on other boards.
     m5stack_corematrix
+    # camera.h, for the Stack-Chan's camera commands (CONFIG_MUSE_STACKCHAN_CAMERA).
+    camera
     # The voice board's. Requirements are resolved before the configuration
     # is loaded, so this is unconditional; unused code is not linked.
     esp_driver_i2s
@@ -125,6 +127,10 @@ if(CONFIG_MUSE_AVATAR_SYNC)
 endif()
 if(CONFIG_MUSE_PIXEL_AVATAR)
     list(APPEND GADGET_SRCS "pixel_avatar.c")
+endif()
+if(CONFIG_MUSE_STACKCHAN_CAMERA)
+    # camera.capture and camera.last_photo, and the last photo's partition.
+    list(APPEND GADGET_SRCS "camera_photo.c" "photo_store.c")
 endif()
 
 # A product component can add control commands, not replace the shared OTA

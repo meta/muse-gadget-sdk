@@ -54,6 +54,7 @@ class MusePmu(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.binary = Path(cls.tmp.name) / "muse_pmu"
         built = subprocess.run([*cc(), "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-I", str(TESTS / "pmu_fakes"),
+                                "-DCONFIG_MUSE_STACKCHAN_CAMERA=1",   # muse_pmu_ldo_on(), its builds only
                                 "-I", str(MUSE), str(TESTS / "muse_pmu_harness.c"), "-o", str(cls.binary)],
                                capture_output=True, text=True)
         if built.returncode:
@@ -87,6 +88,9 @@ class MusePmu(unittest.TestCase):
 
     def test_a_latched_press_was_seen_up_at_the_read_before(self):
         self.run_case(6)
+
+    def test_ldo_on_writes_only_what_differs(self):
+        self.run_case(7)
 
 
 # Fakes for the boards' poll_buttons(): GPIO buttons and the PMU's latched key

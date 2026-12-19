@@ -888,4 +888,7 @@ runtime with its ESP-NN delegate (`pytorch/executorch`: BSD-3-Clause and
 others, see its `LICENSE`), `espressif/esp-nn` (Apache-2.0) and
 `esphome/esp-micro-speech-features`, TensorFlow Lite Micro's microfrontend
 (Apache-2.0; its kissfft files BSD-3-Clause); builds without the wake word
-don't fetch them.
+don't fetch them. The Stack-Chan's camera (`CONFIG_MUSE_STACKCHAN_CAMERA`)
+fetches `espressif/esp_new_jpeg` 1.0.2, Espressif's JPEG encoder, a prebuilt
+library under the ESPRESSIF MIT License (use on Espressif products; see the
+component's `LICENSE`); builds without that camera don't fetch it.

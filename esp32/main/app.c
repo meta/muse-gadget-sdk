@@ -139,6 +139,10 @@
 #include "boards/mosaico_camera.h"
 #define camera_capture_base64 mosaico_camera_capture
 #endif
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+#include "camera_photo.h"
+#include "photo_store.h"
+#endif
 #include "setup_boot.h"
 #if CONFIG_MUSE_ENABLED
 #include "muse_glue.h"
@@ -4281,12 +4285,8 @@ static void draw_url_done(const image_fetch_result_t *r, void *user) {
 }
 #endif
 
-#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
-typedef struct {
-    noise_ctrl_session_generation_t session_generation;
-    char request_id[64];
-} watcher_camera_task_args_t;
-
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA || \
+    CONFIG_MUSE_STACKCHAN_CAMERA
 // Camera output goes only to a central that
 // passed this connection's token proof. Over the BLE device session (its
 // hello already needs a matching proof) the frame goes only while the proof
@@ -4300,6 +4300,13 @@ static bool camera_output_ok(void) {
     return true;
 #endif
 }
+#endif
+
+#if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
+typedef struct {
+    noise_ctrl_session_generation_t session_generation;
+    char request_id[64];
+} watcher_camera_task_args_t;
 
 static void watcher_camera_capture_task(void *arg) {
     watcher_camera_task_args_t *args = arg;
@@ -5096,6 +5103,16 @@ static cJSON *on_ws_command(
 #if CONFIG_MUSE_AVATAR_FACE
     if (strcmp(command, "face.set") == 0) {
         return mg_face_command(params, request_id, session_generation);
+    }
+#endif
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    if (strcmp(command, "camera.capture") == 0 || strcmp(command, "camera.last_photo") == 0) {
+        if (!camera_output_ok()) {
+            return command_error("proof_required", "camera output needs this connection's token proof");
+        }
+        return strcmp(command, "camera.capture") == 0
+                   ? camera_photo_capture(params, request_id, session_generation, camera_output_ok)
+                   : camera_photo_last(request_id, session_generation, camera_output_ok);
     }
 #endif
 #if CONFIG_MUSE_WATCHER_CAMERA || CONFIG_MUSE_P4_CSI_CAMERA || CONFIG_MUSE_MOSAICO_CAMERA
@@ -7162,6 +7179,9 @@ void app_run(void) {
     config_store_set_make_room(link_events_make_room);   // the history gives a setting its room
 #endif
     owner_data_resume();   // the last owner's partitions, if a restart or power cut stopped their wipe
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    photo_store_init();    // the last photo's partition, where the table has one
+#endif
     wifi_known_init();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // A re-provisioning cut short by a power loss left the old setup aside:

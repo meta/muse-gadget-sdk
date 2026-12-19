@@ -595,6 +595,64 @@ menu "Muse"
             high. devices/sdkconfig.muse-esp-mosaico-camera turns it on with
             the sensors' settings.
 
+    config MUSE_STACKCHAN_CAMERA
+        bool "M5Stack Stack-Chan camera capture"
+        # Never with the BLE commands (a Muse board has none): together
+        # they make link.register larger than 8 KB.
+        depends on MUSE_BOARD_M5STACK_STACKCHAN && SPIRAM && !HOMEHUB_BLE_COMMANDS
+        default n
+        help
+            Enable the camera.capture and camera.last_photo Home Link
+            commands on the CoreS3's GC0308 (0.3 MP, DVP): esp_video runs the
+            sensor, Espressif's esp_new_jpeg encodes the frame in software
+            (the S3 has no JPEG encoder), at the highest quality in steps of 5
+            that keeps the photo within 150 KB. A photo is 640x480, or 320x240
+            when asked.
+            The screen shows TAKING A PHOTO while the camera is on, then the
+            photo for 10 s or until a tap; the head holds still from the
+            notice until the frame is kept. Each photo goes back in the reply,
+            to camera/photo.jpg in the gadget's folder in Muse's files, and to
+            the one-photo "photo" partition of partitions_muse_stackchan.csv,
+            where camera.last_photo reads it. An owner change stops a photo
+            under way at its next step and wipes the stored one. An upload
+            already opened goes on to the session it was bound to; a reply
+            already handed to the Muse connection follows the link's result
+            rules (on a BLE device session, a reopen under the same pairing
+            can carry it). Either may still reach the Muse that asked for it
+            before the connection closes, never another owner's.
+            The sensor is held in reset between captures. devices/sdkconfig.muse-m5stack-stackchan turns
+            it on with the sensor's settings, ESP-IDF's own DVP driver
+            (CONFIG_CAM_CTRL_DVP_ENABLE off: it DMAs each frame straight into
+            PSRAM; esp_cam_sensor's own driver copies each out of a buffer
+            in internal RAM) and that table. A capture takes a few KB of
+            internal RAM while the sensor streams (the DMA descriptors) and
+            up to about 2.5 MB of PSRAM. The sensor runs at half its pixel
+            clock (about 7.8 fps): at full speed the DMA into PSRAM lost
+            bytes from most frames. A frame that lost bytes on the way
+            in (its buffer's last byte still the mark set before it was
+            queued) is dropped and the next taken; one that gained bytes, or
+            merged with the next across a missed VSYNC, isn't detected.
+
+            link.register, the gadget's command list to Muse, must fit
+            8,192 bytes, or the gadget can't register with Muse. With the
+            longest legal names and network fields it is about 4.6 KB with
+            the camera (and sound.play, on by default). With WebAssembly apps
+            as well it is about 8.4 KB, over, while sound.play is on: such a
+            build needs MUSE_SOUND_PLAY off (about 8.1 KB then). Another
+            option that brings commands on top of the camera and apps goes
+            over even then (the wake word: about 8.4 KB; the avatar face:
+            about 8.9 KB). Some combinations go over without the camera too
+            (apps, the avatar face and the wake word: about 8.4 KB). More
+            commands later may need that limit raised.
+
+    # Always defined, so idf_component.yml can key the software JPEG encoder
+    # on it in every build (a bool whose dependencies are unmet isn't written
+    # to sdkconfig).
+    config MUSE_SW_JPEG_ENCODER
+        string
+        default "y" if MUSE_STACKCHAN_CAMERA
+        default "n"
+
     config MUSE_CJK_FONT
         bool "Show Chinese, Japanese and Korean in captions"
         depends on MUSE_ENABLED

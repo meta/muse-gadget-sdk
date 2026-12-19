@@ -638,6 +638,11 @@ WS2812C RGB LEDs driven by a PY32L020 I2C base expander, and an integrated
 synced with Muse's conversational states (listening, thinking, speaking) with
 pitch stall protection, and an on-screen mic for touch-to-talk. To preserve battery life and prevent overheating, servo holding torque
 is automatically released after ~1.4 s in idle, and the LEDs go dark.
+The CoreS3's camera takes photos for Muse (`camera.capture`, 640x480 or
+320x240, and `camera.last_photo`): each one shows on the screen for 10 s,
+goes to Muse's files and replaces the one the robot keeps, in the one-photo
+partition of its own table, `partitions_muse_stackchan.csv` (see
+[Stack-Chan setup](m5stack-stackchan.md#5-camera)).
 The base battery powers the system via the M-Bus connector; ensure the base is firmly
 seated and its physical power switch is ON. See [Stack-Chan setup](m5stack-stackchan.md) for detailed hardware setup, kinematics, and serial configuration. Build with `tools/muse/board.sh build stackchan`, then flash with `tools/muse/board.sh flash stackchan`.
 

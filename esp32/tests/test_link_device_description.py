@@ -277,6 +277,8 @@ int main(void) {{
                         "CONFIG_MUSE_WATCHER_CAMERA"],
             "full UI, P4 camera": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                    "CONFIG_MUSE_P4_CSI_CAMERA"],
+            "full UI, Stack-Chan camera": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
+                                           "CONFIG_MUSE_STACKCHAN_CAMERA"],
             "full UI, WG1200": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                 "CONFIG_MUSE_BOARD_WXM_WG1200"],
             "voice": ["CONFIG_HOMEHUB_VOICE"],
@@ -288,13 +290,18 @@ int main(void) {{
         }
         model_id, model_name = "z" * 64, "~" * 128
         self.assertTrue(VALID_MODEL_NAME.fullmatch(model_name))
+        muse_kconfig = (ROOT / "components/muse/Kconfig").read_text()
+        camera = muse_kconfig[muse_kconfig.index("config MUSE_STACKCHAN_CAMERA"):]
+        self.assertIn("depends on MUSE_BOARD_M5STACK_STACKCHAN && SPIRAM && !HOMEHUB_BLE_COMMANDS",
+                      camera[:camera.index("help")])
         common = [
             "-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1",
             f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"',
         ]
         for profile, options in profiles.items():
             with self.subTest(profile=profile):
-                has_ble = "CONFIG_MUSE_BOARD_WXM_WG1200" not in options
+                # The Stack-Chan's camera never comes with the BLE commands (Kconfig, checked below).
+                has_ble = not {"CONFIG_MUSE_BOARD_WXM_WG1200", "CONFIG_MUSE_STACKCHAN_CAMERA"} & set(options)
                 extra = ["-DCONFIG_HOMEHUB_BLE_COMMANDS=1"] if has_ble else []
                 lines = self.registrations(
                     [*common, *extra, *(f"-D{option}=1" for option in options)], "n" * 31, "d" * 31, ble=has_ble,
@@ -311,6 +318,13 @@ int main(void) {{
                     sensors = {"CONFIG_HOMEHUB_SENSECAP_SENSORS", "CONFIG_HOMEHUB_RETERMINAL_SHT4X",
                                "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3", "CONFIG_MUSE_BOARD_WXM_WG1200"}
                     self.assertEqual("sensors.read" in commands, bool(sensors & set(options)))
+                    # The Stack-Chan's camera: capture with its optional size, and the photo it keeps.
+                    if "CONFIG_MUSE_STACKCHAN_CAMERA" in options:
+                        self.assertEqual(set(commands["camera.capture"]["optional"]), {"resolution"})
+                        self.assertEqual(commands["camera.capture"]["timeout_ms"], 30000)
+                        self.assertIn("camera.last_photo", commands)
+                    else:
+                        self.assertNotIn("camera.last_photo", commands)
                     for board, name in (
                         ("reTerminal E1001", "display.draw_gray4_url"),
                         ("reTerminal E1003", "display.draw_gray16_url"),
@@ -337,14 +351,18 @@ int main(void) {{
                       sound[:sound.index("help")])
         model_id, model_name = "z" * 64, "~" * 128
         common = ["-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1", "-DCONFIG_HOMEHUB_LED_BACKEND_MUSE=1",
-                  "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1", "-DCONFIG_MUSE_SOUND_PLAY=1",
+                  "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1",
                   f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"']
         profiles = {}
-        face, wake = "CONFIG_MUSE_AVATAR_FACE", "CONFIG_MUSE_WAKEWORD_ENABLE"
+        face, wake, sound = "CONFIG_MUSE_AVATAR_FACE", "CONFIG_MUSE_WAKEWORD_ENABLE", "CONFIG_MUSE_SOUND_PLAY"
         for camera, name in (("CONFIG_MUSE_WATCHER_CAMERA", "full UI"), ("CONFIG_MUSE_P4_CSI_CAMERA", "full UI, P4 camera")):
-            profiles[f"{name}, apps, sound.play"] = (True, [camera])
-            profiles[f"{name}, apps, wake word, sound.play"] = (True, [camera, wake])
-            profiles[f"{name}, avatar face, wake word, sound.play"] = (False, [camera, face, wake])
+            profiles[f"{name}, apps, sound.play"] = (True, [camera, sound])
+            profiles[f"{name}, apps, wake word, sound.play"] = (True, [camera, wake, sound])
+            profiles[f"{name}, avatar face, wake word, sound.play"] = (False, [camera, face, wake, sound])
+        # The Stack-Chan camera's (see its Kconfig help for what doesn't fit).
+        stackchan = "CONFIG_MUSE_STACKCHAN_CAMERA"
+        profiles["full UI, Stack-Chan camera, sound.play"] = (False, [stackchan, sound])
+        profiles["full UI, Stack-Chan camera, apps"] = (True, [stackchan])
         for profile, (apps, options) in profiles.items():
             with self.subTest(profile=profile):
                 lines = self.registrations([*common, *(f"-D{option}=1" for option in options)], "n" * 31, "d" * 31,
@@ -354,14 +372,21 @@ int main(void) {{
                     self.assertEqual("app.run" in commands, apps)
                     self.assertEqual("face.set" in commands, "CONFIG_MUSE_AVATAR_FACE" in options)
                     self.assertEqual("wakeword.disable" in commands, "CONFIG_MUSE_WAKEWORD_ENABLE" in options)
-                    self.assertEqual(set(commands["sound.play"]["required"]), {"path"})
-                    self.assertEqual(commands["sound.play"]["timeout_ms"], 60000)
+                    self.assertEqual("sound.play" in commands, sound in options)
+                    if sound in options:
+                        self.assertEqual(set(commands["sound.play"]["required"]), {"path"})
+                        self.assertEqual(commands["sound.play"]["timeout_ms"], 60000)
+                    if stackchan in options:   # measured with the camera's own commands in
+                        self.assertEqual(set(commands["camera.capture"]["optional"]), {"resolution"})
+                        self.assertIn("camera.last_photo", commands)
                 size = max(len(line) for line in lines)
                 print(f"link.register, {profile}: {size} of {REGISTER_LIMIT} bytes")
                 self.assertLessEqual(size + 5, REGISTER_LIMIT)
-        # Apps are off in Settings until the person turns them on: then there are none to offer.
-        for line in self.registrations(common, apps=True, apps_on=False):
-            self.assertNotIn("app.run", json.loads(line)["params"]["commands_v2"])
+        # Apps are off in Settings until the person turns them on: then there are none to offer (sound.play stays).
+        for line in self.registrations([*common, f"-D{sound}=1"], apps=True, apps_on=False):
+            commands = json.loads(line)["params"]["commands_v2"]
+            self.assertNotIn("app.run", commands)
+            self.assertIn("sound.play", commands)
 
     def test_boot_never_takes_a_register_into_a_larger_buffer(self) -> None:
         # The registration prints into the first of 2048, 2560, ... 8192 bytes it fits, and the session holds

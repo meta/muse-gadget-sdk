@@ -178,6 +178,20 @@ esp_err_t muse_pmu_keep_rails(uint8_t dcdc, uint16_t ldo)
     return ESP_OK;
 }
 
+#if CONFIG_MUSE_STACKCHAN_CAMERA   /* its supply (sdkconfig.h through FreeRTOS.h) */
+esp_err_t muse_pmu_ldo_on(uint8_t vreg, uint8_t vsel, uint8_t ldo0)
+{
+    uint8_t v = 0, on = 0;
+    ESP_RETURN_ON_FALSE(s_dev, ESP_ERR_INVALID_STATE, TAG, "no PMU");
+    ESP_RETURN_ON_FALSE(vreg >= 0x92 && vreg <= 0x99 && vsel <= 0x1F, ESP_ERR_INVALID_ARG, TAG, "not an LDO");
+    ESP_RETURN_ON_ERROR(rd(vreg, &v), TAG, "read %02x", vreg);
+    if ((v & 0x1F) != vsel) ESP_RETURN_ON_ERROR(wr(vreg, vsel), TAG, "set %02x", vreg);
+    ESP_RETURN_ON_ERROR(rd(REG_LDO_ONOFF0, &on), TAG, "read ldo0");
+    if ((on & ldo0) != ldo0) ESP_RETURN_ON_ERROR(wr(REG_LDO_ONOFF0, on | ldo0), TAG, "ldo0 on");
+    return ESP_OK;
+}
+#endif
+
 esp_err_t muse_pmu_set_key_shutdown(bool on)
 {
     uint8_t v = 0;

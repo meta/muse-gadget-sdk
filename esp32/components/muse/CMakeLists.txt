@@ -286,6 +286,9 @@ if(CONFIG_MUSE_ENABLED)
         list(APPEND srcs "boards/board_m5stack_cores3.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_STACKCHAN)
         list(APPEND srcs "boards/board_m5stack_stackchan.c")
+        if(CONFIG_MUSE_STACKCHAN_CAMERA)
+            list(APPEND srcs "boards/stackchan_camera.c")
+        endif()
     elseif(CONFIG_MUSE_BOARD_M5STACK_CORE2)
         list(APPEND srcs "boards/board_m5stack_core2.c")
     elseif(CONFIG_MUSE_BOARD_FNK0104B)
@@ -371,8 +374,8 @@ if(CONFIG_MUSE_ENABLED)
     if(CONFIG_MUSE_APP_VIEW)
         list(APPEND srcs "muse_app_view.c")   # the screen an app draws on (components/muse_apps)
     endif()
-    if(CONFIG_MUSE_WASM_APPS)
-        list(APPEND srcs "muse_vm_upload.c")   # POST /fs/upload: the apps' file writes
+    if(CONFIG_MUSE_WASM_APPS OR CONFIG_MUSE_STACKCHAN_CAMERA)
+        list(APPEND srcs "muse_vm_upload.c")   # POST /fs/upload: apps' saves, the camera's photo
     endif()
     # Shared core, independent of board selection. Keep it after the BSP so
     # Watcher's independently retained recovery markers keep their link order.
@@ -445,6 +448,13 @@ if(CONFIG_MUSE_BOARD_WXM_WG1200)
         "-Wl,--wrap=nvs_open"
         "-Wl,--wrap=nvs_open_from_partition"
     )
+endif()
+
+# The Stack-Chan camera on ESP-IDF's own DVP driver (CONFIG_CAM_CTRL_DVP_ENABLE off): esp_video 2.0.1 creates the
+# controller with output_data_color_type left 0, which the S3's LCD_CAM takes as YUV to RGB; the camera's wrap
+# (boards/stackchan_camera.c) passes the sensor's format through.
+if(CONFIG_MUSE_STACKCHAN_CAMERA AND NOT CONFIG_CAM_CTRL_DVP_ENABLE)
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_cam_new_dvp_ctlr")
 endif()
 
 if(CONFIG_MUSE_UI_FREEINK)

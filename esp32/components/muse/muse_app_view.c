@@ -26,6 +26,9 @@
 #include "muse_link.h"
 #include "muse_local_press.h"
 #include "muse_state.h"
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+#include "muse_ui.h"
+#endif
 #include "muse_voice.h"
 #if CONFIG_MUSE_VIDEO
 #include "muse_video.h"
@@ -230,6 +233,10 @@ bool muse_app_view_open(const muse_app_view_cbs_t *cbs)
             s_root = NULL;
         }
     }
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    /* The screen is the app's: the camera's photo goes (one drawn from now finds the app open and stays off). */
+    if (s_root) muse_ui_image_preview_end();
+#endif
     muse_app_view_unlock();
     if (!s_root && !muse_voice_in_call() && !video_open()) {
         ESP_LOGW(TAG, "no memory for the app's screen");

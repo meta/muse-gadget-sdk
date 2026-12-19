@@ -276,7 +276,8 @@ which fails on its USB bridge (see "Flash it"). Build the Watcher with
 `idf.py`, flash it with `tools/muse/board.sh flash watcher`, then
 `idf.py … -p PORT monitor` as usual; reading from the bridge works. Muse builds use `partitions_muse.csv` and need 16 MB of flash or
 more, except the StickS3, StickC Plus2, Cardputer ADV and v1.1, AtomS3, AI Passport and Waveshare 1.43C, which have 8 MB and use
-`partitions_muse_8mb.csv`.
+`partitions_muse_8mb.csv`. The Stack-Chan's `partitions_muse_stackchan.csv` is `partitions_muse.csv` with its
+camera's one-photo partition at the end of the 16 MB, in what was `mg_queue`'s tail.
 
 On the Watcher, rotation opens and pages through the latest reply. A short
 wheel click sleeps/wakes; a 300 ms hold starts push-to-talk. Pairing still
@@ -1164,7 +1165,8 @@ call's `POST /voice/realtime` and `POST /voice/end-call`:
   `file` part. Send the body in pieces (below); the `file` part has no size
   cap of its own, and each text field is capped at 64 KB. There's no append:
   a file is written in one upload. `components/muse/muse_vm_upload.h` sends
-  one, waited for (the WebAssembly apps' file writes use it).
+  one, waited for: the WebAssembly apps' file writes and the Stack-Chan
+  camera's photo (`camera/photo.jpg` in the gadget's folder) both use it.
 - `GET /identity`: the user's Muse identity, whose avatar the avatar face
   follows (`main/mg_face.c`). Avatar sync reads `/api/gadget/identity`
   instead (above).
@@ -2237,7 +2239,8 @@ its constants.
   traffic owed (results to send, requests queued, waiting or open,
   link.register unanswered or a control message on its way), or a wait for
   something not yet received (`noise_ctrl_task_hold()`: the avatar face's
-  owed look, the picture test's ask; at most 15 min).
+  owed look, the picture test's ask, the Stack-Chan camera's photo until
+  its result goes; at most 15 min).
   Its start, with the link up and no session, asks for one at once; while
   it's active an open session gets an empty BodyChunk on the existing
   control stream (/link-control) after 15 s with nothing sent

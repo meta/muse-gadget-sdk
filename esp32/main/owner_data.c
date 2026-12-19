@@ -43,6 +43,10 @@
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 #include "muse_wakeword_glue.h"
 #endif
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+#include "photo_store.h"
+#include "camera_photo.h"
+#endif
 #if CONFIG_MUSE_ENABLED
 #include "muse_settings.h"
 #endif
@@ -454,6 +458,12 @@ static bool forget(const char *why, bool forget_wifi, bool owned)
     if (owned) atomic_store(&s_forgot, true);
     if (owned && forget_wifi) atomic_store(&s_forgot_wifi, true);
     /* The microphone and the camera stop now, not at the restart: the owner's opt-ins are theirs alone. */
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    /* Before the marks and the wipe, so a photo being kept can't land after them: it waits for a save under way (a
+     * few seconds of flash writes, which wait on nothing here). */
+    camera_photo_close();   /* first: a photo under way shows, keeps and sends nothing more */
+    photo_store_close();
+#endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     muse_wakeword_set_enabled(false);
 #endif
@@ -492,6 +502,14 @@ static bool forget(const char *why, bool forget_wifi, bool owned)
 #endif
     bool any = false, full = false;
     bool marked = mark_raw(&any, &full);
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    /* A first setup restarts nothing: the photo store opens again once its partition's wipe is marked, which keeps it
+     * closed (owner_data_raw_owed()) until the wipe has erased it. Not marked: closed until the restart. */
+    if (!owned && marked) {
+        photo_store_reopen();
+        camera_photo_open();   /* the new owner's photos: none of an older job */
+    }
+#endif
     others = others && (marked || full);
     short_of_room = short_of_room || full;
     recorded = marked && recorded;
@@ -583,6 +601,17 @@ void owner_data_resume(void)
     ESP_LOGW(TAG, "a wipe the last run left unfinished starts again");
     start(ask);
 }
+
+#if CONFIG_MUSE_STACKCHAN_CAMERA   /* the photo store's (main/photo_store.c) */
+bool owner_data_raw_owed(const char *label)
+{
+    esp_partition_t p = {0};
+    snprintf(p.label, sizeof(p.label), "%s", label);
+    char key[NVS_KEY_NAME_MAX_SIZE];
+    raw_key(&p, key);
+    return owed(MARK_NS, key, false);
+}
+#endif
 
 bool owner_data_forget(const char *why, bool forget_wifi)
 {

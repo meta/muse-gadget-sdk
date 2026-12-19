@@ -19,7 +19,7 @@
  * A file written whole into Muse's files: the gadget's POST /fs/upload over
  * Link's session (muse_link_req_*; esp32/AGENTS.md, Requests to Muse's VM from
  * your code), shared by the WebAssembly apps (state saves, app.put) and the
- * features outside them, which needn't build the apps for it.
+ * Stack-Chan's camera, so neither needs the other. Built when either is.
  */
 
 #include <stdbool.h>

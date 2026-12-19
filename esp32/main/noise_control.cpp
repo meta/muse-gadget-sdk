@@ -2572,6 +2572,25 @@ static char *build_register_json(void) {
     cJSON_AddNumberToObject(
         cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
 #endif
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    {
+        cJSON *capture_optional = cJSON_CreateObject();
+        cJSON_AddItemToObject(capture_optional, "resolution",
+                              string_param("Leave out for the full 640x480 photo; \"320x240\" only if the user asks "
+                                           "for a smaller one."));
+        add_command(commands, "camera.capture",
+                    "Take a photo with the robot's camera. Returns a base64 JPEG (the highest quality in steps "
+                    "of 5 within 150 KB) and saves it as camera/photo.jpg in the gadget's folder on this VM (payload.file; "
+                    "upload_error if not). The robot shows TAKING A PHOTO, then the photo for 10 s, and keeps "
+                    "it as its last photo. Only when explicitly invoked.",
+                    nullptr, capture_optional);
+        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
+        add_command(commands, "camera.last_photo",
+                    "The robot's last kept photo as a base64 JPEG, with width, height and age_s (null if "
+                    "unknown). Takes no photo.",
+                    nullptr, nullptr);
+    }
+#endif
 
 #if CONFIG_HOMEHUB_BLE_COMMANDS
     ble_commands_register(commands);
@@ -2602,6 +2621,12 @@ static char *build_register_json(void) {
     // one each time, so ~2 KB of JSON briefly needs ~6 KB of byte-addressable
     // heap. Right after the handshake there is often not that much, so print
     // into one buffer sized to fit instead.
+    // link.register must fit 8,192 bytes, the largest buffer here: one that doesn't isn't built, and the gadget can't
+    // register with Muse. With the longest legal names and network fields (test_link_device_description's) the stock
+    // Stack-Chan with its camera (and sound.play) is about 4.6 KB. With WebAssembly apps too it's about 8.4 KB, over,
+    // while sound.play is on (its default); about 8.1 KB with it off. Another option that brings commands on top of
+    // the camera and apps, such as the wake word, goes over even then, as some combinations without the camera
+    // already do. More commands later may need this limit raised.
     char *json = nullptr;
     int json_size = 0;
     for (int size = 2048; size <= 8192 && !json; size += 512) {
@@ -2906,7 +2931,13 @@ static void handle_invoke_request(
                              ? id_j->valuestring : nullptr;
     const char *command = (cJSON_IsString(cmd_j) && cmd_j->valuestring)
                           ? cmd_j->valuestring : "";
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    // camera.capture's params go as they came: camera_photo.c refuses one present that's neither an object nor
+    // null, rather than take it for none (a full photo).
+    if (!cJSON_IsObject(cmd_params) && strcmp(command, "camera.capture") != 0) cmd_params = nullptr;
+#else
     if (!cJSON_IsObject(cmd_params)) cmd_params = nullptr;
+#endif
 
     if (!request_id) {
 #if CONFIG_MUSE_GADGET_BLE_SESSION
@@ -4507,7 +4538,7 @@ static bool s_ble_task_on;
 // close goes once; the client's closed state follows).
 static int64_t s_ble_idle_close_at;
 static bool s_ble_idle_closed;
-static const char *const TASK_NAMES[NOISE_TASK_KINDS] = {"user action", "face", "picture test"};
+static const char *const TASK_NAMES[NOISE_TASK_KINDS] = {"user action", "face", "picture test", "photo"};
 
 // What session.ping sends: the heartbeat a registered gadget already sends
 // on its own (noise_ctrl_heartbeat_due()), byte for byte. The VM takes it

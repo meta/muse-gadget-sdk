@@ -251,6 +251,28 @@ static void no_pmu(void)
     assert(s_reads == 0 && total_writes() == 0);
 }
 
+/* An LDO on, as a BSP's feature enable does (the Stack-Chan camera's supply): written only where it differs, so
+ * once on it's two reads; errors returned; none without a PMU or for another register. */
+static void ldo_on_writes_what_differs(void)
+{
+    assert(muse_pmu_ldo_on(0x94, 28, 0x34) == ESP_ERR_INVALID_STATE && total_writes() == 0);
+    assert(muse_pmu_init(&s_bus, true) == ESP_OK);
+    int base = total_writes();
+    s_regs[0x94] = 0xE0;   /* reserved bits set, the voltage 0.5 V */
+    s_regs[0x90] = 0x81;   /* DLDO1 (the backlight) and ALDO1 on */
+    assert(muse_pmu_ldo_on(0x94, 28, 0x34) == ESP_OK);
+    assert(s_regs[0x94] == 28 && s_regs[0x90] == (0x81 | 0x34) && total_writes() == base + 2);
+    assert(muse_pmu_ldo_on(0x94, 28, 0x34) == ESP_OK && total_writes() == base + 2);   /* on: reads only */
+    s_regs[0x90] = 0x81;
+    s_fail_write = 0x90;
+    assert(muse_pmu_ldo_on(0x94, 28, 0x34) != ESP_OK && s_regs[0x90] == 0x81);
+    s_fail_write = -1;
+    s_fail_read = 0x94;
+    assert(muse_pmu_ldo_on(0x94, 28, 0x34) != ESP_OK);
+    s_fail_read = -1;
+    assert(muse_pmu_ldo_on(0x80, 28, 0x34) == ESP_ERR_INVALID_ARG && muse_pmu_ldo_on(0x94, 0x20, 1) == ESP_ERR_INVALID_ARG);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -262,6 +284,7 @@ int main(int argc, char **argv)
     case 4: sixteen_second_shutdown_follows_the_hold(); break;
     case 5: sixteen_second_errors(); break;
     case 6: latched_press_seen_up_at_the_read_before(); break;
+    case 7: ldo_on_writes_what_differs(); break;
     default: return 2;
     }
     return 0;

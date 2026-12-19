@@ -15,6 +15,9 @@
  */
 #include "sdkconfig.h"
 #include "muse_video.h"
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+#include "muse_ui.h"   /* the camera's preview and notice */
+#endif
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
 #include "muse_subs.h"
 #endif
@@ -1884,6 +1887,12 @@ static void pause_lvgl(bool pause)
      * and on the StopWatch it also cuts the OLED's rail, so the video went to
      * an unpowered panel (a dark screen with frames "shown"). The two share
      * the worker through muse_lvgl_hold. */
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    if (pause) {
+        muse_ui_image_preview_end();    /* the camera's photo never comes back after a video */
+        muse_ui_camera_notice_lost();   /* nor is its notice on show: a photo under way stops */
+    }
+#endif
     muse_lvgl_hold(MUSE_LVGL_HOLD_VIDEO, pause);
     if (!pause) {
         s_redraw = true;   /* the panel shows the last frame: LVGL draws it all again */

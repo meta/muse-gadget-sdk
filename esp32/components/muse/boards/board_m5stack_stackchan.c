@@ -52,6 +52,10 @@
 #include "muse_mem.h"
 #include "muse_pmu.h"
 #include "muse_state.h"
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+#include <stdatomic.h>
+#include "stackchan_camera.h"
+#endif
 
 #define TAG "stackchan"
 
@@ -137,6 +141,30 @@ static TaskHandle_t s_motion_task = NULL;
  * has (s_motion_stopped): the servo bus and the base's LEDs then have one
  * writer, power_off. */
 static volatile bool s_motion_stop, s_motion_stopped;
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+/* A photo being taken (stackchan_motion_hold()): the motion task holds the head as it is (see there). Each hold's
+ * number, and the last one a loop of the motion task started after (its earlier loop's goal went out before). */
+#define MOTION_HOLD_WAIT_MS    200   /* a loop is 40 ms */
+static atomic_bool s_motion_hold;
+static atomic_uint s_hold_asked, s_hold_seen;
+
+bool stackchan_motion_still(void)
+{
+    return !s_motion_task || s_motion_stopped || (int)(atomic_load(&s_hold_seen) - atomic_load(&s_hold_asked)) >= 0;
+}
+
+/* On: returns once the motion task's next loop has begun (from there it sends no goal), or at once with no motion
+ * task or one stopped for a power-off, MOTION_HOLD_WAIT_MS at most (stackchan_motion_still() says which). */
+void stackchan_motion_hold(bool on)
+{
+    atomic_store(&s_motion_hold, on);
+    if (!on) return;
+    (void)atomic_fetch_add(&s_hold_asked, 1);   /* after the hold: a loop that sees the count sees the hold */
+    for (int waited = 0; !stackchan_motion_still() && waited < MOTION_HOLD_WAIT_MS; waited += 10) {
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+#endif
 static pitch_stall_t s_pitch_stall = {
     .runtime_min = PITCH_MIN,
     .runtime_max = PITCH_MAX,
@@ -776,6 +804,9 @@ static void stackchan_motion_task(void *arg)
     bool torque_active = true;
     uint32_t idle_settle_ticks = 0;
     bool quiet = false;   /* asleep or off: torque and LEDs off, and nothing written */
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    int last_pitch = PITCH_CENTER;   /* the pitch goal last sent, which a photo's hold still watches for a stall */
+#endif
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(40)); /* 25 Hz loop */
@@ -789,6 +820,9 @@ static void stackchan_motion_task(void *arg)
             torque_active = false;
         }
         tick++;
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+        atomic_store(&s_hold_seen, atomic_load(&s_hold_asked));   /* a hold asked by now holds this loop */
+#endif
 
         float secs_in_mode = 0.0f;
         muse_mode_t mode = muse_state_mode(&secs_in_mode);
@@ -828,6 +862,19 @@ static void stackchan_motion_task(void *arg)
             pitch_stall_reset();
             torque_active = false;
         }
+
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+        /* A photo (stackchan_motion_hold()), from the notice until its frame is kept: the head as it is. No new goal,
+         * no torque or LED change; a mode change or a wake waits for the hold's end (quiet as it was: nothing was
+         * written), and so do idle's settle and glance. Only a stall on the last goal is still stopped. */
+        if (atomic_load(&s_motion_hold)) {
+            quiet = woke;
+            if (torque_active && !low_battery && (tick % 2 == 0)) {
+                (void)pitch_check_stall(clamp_int(last_pitch, s_pitch_stall.runtime_min, s_pitch_stall.runtime_max));
+            }
+            continue;
+        }
+#endif
 
         if (mode != prev_mode || woke) {
             ESP_LOGD(TAG, "Mode changed: %d -> %d", prev_mode, mode);
@@ -958,6 +1005,9 @@ static void stackchan_motion_task(void *arg)
             scs_write_pos(SERVO_ID_YAW, (uint16_t)target_yaw, 35, 0);
             if (!pitch_check_stall(target_pitch)) {
                 scs_write_pos(SERVO_ID_PITCH, (uint16_t)target_pitch, 35, 0);
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+                last_pitch = target_pitch;
+#endif
             }
         }
     }
@@ -979,6 +1029,9 @@ static esp_err_t init(void)
         s_pmu = true;
         (void)muse_pmu_set_key_shutdown(true);
     }
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    stackchan_camera_register();   /* the sensor stays in reset until a capture */
+#endif
 
     /* The body's 5 V, which its LEDs run on, then the PY32L020 IO expander that drives them (with boot retry): with no
      * body answering the bus goes off again. With the body's power not confirmed (its 5 V not confirmed off, or the
@@ -1078,9 +1131,26 @@ static bool display_lock(int timeout_ms)
     return bsp_display_lock(timeout_ms < 0 ? 0 : (uint32_t)timeout_ms);
 }
 
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+/* The camera's notice counts only on a lit screen: whether the last backlight write took, at a level above 0. The
+ * BSP returns its LDO-enable step's I2C errors (only its voltage write aborts in the stock build), so a write can
+ * report a failure after the level went out. */
+static atomic_bool s_backlight_on;
+
+static bool backlight_on(void)
+{
+    return atomic_load(&s_backlight_on);
+}
+#endif
+
 static void set_brightness(int pct)
 {
-    bsp_display_brightness_set(pct);
+    esp_err_t err = bsp_display_brightness_set(pct);
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    atomic_store(&s_backlight_on, err == ESP_OK && pct > 0);
+#else
+    (void)err;
+#endif
 }
 
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
@@ -1145,6 +1215,9 @@ static esp_err_t read_power(muse_power_t *out)
 
 static esp_err_t power_off_now(void)
 {
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    stackchan_camera_off();   /* no photo once the screen stops: its notice couldn't show, power or not */
+#endif
     ESP_RETURN_ON_ERROR(bsp_display_backlight_off(), TAG, "backlight off");
     bsp_display_lock(0);
     esp_err_t err = lvgl_port_stop();
@@ -1253,6 +1326,9 @@ static const muse_board_t s_board = {
     .display_lock = display_lock,
     .display_unlock = bsp_display_unlock,
     .set_brightness = set_brightness,
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    .backlight_on = backlight_on,
+#endif
     .safe_display_off = safe_display_off,
     .audio_init = audio_init,
     .mic_slot = -1,

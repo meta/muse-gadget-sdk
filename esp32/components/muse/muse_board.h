@@ -165,6 +165,9 @@ typedef struct {
     bool (*display_lock)(int timeout_ms);   /* -1 waits forever */
     void (*display_unlock)(void);
     void (*set_brightness)(int pct);        /* 0 = off */
+    /* Whether the last set_brightness() took and left the backlight on (a write the board reported failed didn't:
+     * muse_ui writes that level again). NULL: taken as it was asked. */
+    bool (*backlight_on)(void);
     /* How far the device is turned clockwise, in quarters (0-3), once at boot
      * with the display lock held, before the UI is built: the board turns the
      * picture back to upright, with touch, its rim hints and its keys' names.
