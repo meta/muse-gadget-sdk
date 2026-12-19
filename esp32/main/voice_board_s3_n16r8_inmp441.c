@@ -120,8 +120,13 @@ size_t voice_board_mic_read(int16_t *pcm, size_t frames, int *peak)
     for (size_t i = 0; i < count; i++) {
         int32_t sample = raw[2 * i];
         /* A MEMS mic's slot has a small DC offset, which the gain would
-         * turn into clipping: track the zero level and take it off first. */
-        s_dc += (sample * 256 - s_dc) >> 8;
+         * turn into clipping: track the zero level and take it off first.
+         * The tracker is fast (>>5, an ~80 Hz high-pass at 16 kHz) on
+         * purpose: this mic's quiet-room noise is mostly sub-100 Hz
+         * wander, which at >>8 kept the wake-word capture's silence
+         * detector (RMS < 512 for 700 ms) from ever firing, so notes
+         * ran to the 15 s limit. */
+        s_dc += (sample * 256 - s_dc) >> 5;
         int32_t v = (sample - (s_dc >> 8)) * MIC_GAIN;
         pcm[i] = v > INT16_MAX ? INT16_MAX : v < INT16_MIN ? INT16_MIN : (int16_t)v;
         int magnitude = pcm[i] < 0 ? -(int)pcm[i] : pcm[i];
