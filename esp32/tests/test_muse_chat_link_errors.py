@@ -1248,6 +1248,23 @@ static void a_taken_parentless_final_named_anothers_keeps_the_turn_waiting(void)
         muse_chat_turn_cancel();
     }
 }
+/* The same with our next final waiting when the first's row names another request, then that final emptied, all before
+ * the voice task looks: nothing of the reply is left, and the turn waits for its answer. A newer final after the
+ * emptied one is the answer. */
+static void a_final_emptied_after_a_take_back_keeps_the_turn_waiting(void) {
+    for (int newer = 0; newer < 2; newer++) {
+        now = 1000000;
+        begin(); release(); note_ack();
+        delta("message_done","a","","Hello");
+        pump(); assert(s_turn.replied && !strcmp(s_turn.text,"Hello"));
+        final("b","note","Draft"); final("a","other","Hello"); final("b","note","");
+        if (newer) { final("c","note","Noon"); assert_replied("Noon"); muse_chat_turn_cancel(); continue; }
+        pump(); now += 4000000; pump();
+        assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
+        final("c","note","Noon"); assert_replied("Noon");
+        muse_chat_turn_cancel();
+    }
+}
 /* A widget-only final, then our next reply streaming: a late piece of the first doesn't take the stream's place. */
 static void a_late_piece_of_a_widget_only_final_leaves_the_next_reply(void) {
     now = 1000000;
@@ -1486,6 +1503,7 @@ int main(int argc,char **argv) {
     case 70: a_self_parented_row_after_a_widget_only_done_shows(); break;
     case 71: a_parentless_row_after_our_row_is_judged_where_its_done_came(); break;
     case 72: a_taken_parentless_final_named_anothers_keeps_the_turn_waiting(); break;
+    case 73: a_final_emptied_after_a_take_back_keeps_the_turn_waiting(); break;
     default: return 2;
     }
     muse_chat_turn_cancel();
@@ -1735,3 +1753,6 @@ int main(int argc,char **argv) {
 
     def test_a_taken_parentless_final_named_anothers_keeps_the_turn_waiting(self):
         self.run_case(72)
+
+    def test_a_final_emptied_after_a_take_back_keeps_the_turn_waiting(self):
+        self.run_case(73)
