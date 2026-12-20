@@ -1233,6 +1233,21 @@ static void a_widget_only_final_named_anothers_or_emptied_goes(void) {
         muse_chat_turn_cancel();
     }
 }
+/* After the ACK, a final naming no request (widgets only, or text), taken by the voice task, then its row naming
+ * another request: it was never the answer, and the turn waits for its own. */
+static void a_taken_parentless_final_named_anothers_keeps_the_turn_waiting(void) {
+    for (int text = 0; text < 2; text++) {
+        now = 1000000;
+        begin(); release(); note_ack();
+        delta("message_done","a","", text ? "Hello" : "[[hatch_widget:w]]");
+        pump(); assert(s_turn.replied);
+        final("a","other", text ? "Hello" : "[[hatch_widget:w]]");
+        pump(); now += 4000000; pump();
+        assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
+        final("b","note","Noon"); assert_replied("Noon");
+        muse_chat_turn_cancel();
+    }
+}
 /* A widget-only final, then our next reply streaming: a late piece of the first doesn't take the stream's place. */
 static void a_late_piece_of_a_widget_only_final_leaves_the_next_reply(void) {
     now = 1000000;
@@ -1470,6 +1485,7 @@ int main(int argc,char **argv) {
     case 67: a_stale_emptied_done_after_a_widget_only_row_leaves_it(); break;
     case 70: a_self_parented_row_after_a_widget_only_done_shows(); break;
     case 71: a_parentless_row_after_our_row_is_judged_where_its_done_came(); break;
+    case 72: a_taken_parentless_final_named_anothers_keeps_the_turn_waiting(); break;
     default: return 2;
     }
     muse_chat_turn_cancel();
@@ -1716,3 +1732,6 @@ int main(int argc,char **argv) {
 
     def test_a_parentless_row_after_our_row_is_judged_where_its_done_came(self):
         self.run_case(71)
+
+    def test_a_taken_parentless_final_named_anothers_keeps_the_turn_waiting(self):
+        self.run_case(72)

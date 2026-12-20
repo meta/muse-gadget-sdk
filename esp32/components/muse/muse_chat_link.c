@@ -122,6 +122,9 @@ static char s_finals[LINK_QUEUED][80];
 /* Take-backs waiting for the voice task, apart from the finals' queue so none is pushed out by others. */
 static char s_retract[LINK_IDS][80];
 static unsigned s_retract_count;
+/* A final taken for the note's named another request since, leaving the voice task nothing else of the reply (s_queued,
+ * s_finals): it was never the answer, and the turn waits on for one. */
+static bool s_unreplied;
 
 /* A list of n ids, the newest last. */
 static bool ids_in(char (*ids)[80], unsigned n, const char *id)
@@ -690,6 +693,15 @@ static bool finished(const char *msg)
     return id_in(s_queued, msg) || id_in(s_finals, msg);
 }
 
+/* Any final of the reply with the voice task, or waiting for it. */
+static bool answered(void)
+{
+    for (unsigned i = 0; i < LINK_QUEUED; i++) {
+        if (s_queued[i][0] || s_finals[i][0]) return true;
+    }
+    return false;
+}
+
 /* Called with the receive lock held; never waits on the voice task. */
 /* A message whose final went to the voice task: that final goes if it's still waiting, and the voice task takes back
  * whatever it showed of it. */
@@ -766,8 +778,12 @@ static void subscription_event(void)
         strlcpy(s_row.after, after, sizeof(s_row.after));
     }
     if (!related(&s_row)) {
-        /* Taken for the note before, it names another request now: what went to the voice task of it goes too. */
-        if (!user && muse_chat_is_rejected(&s_rejected, s_row.msg) && finished(s_row.msg)) take_back(s_row.msg);
+        /* Taken for the note before, it names another request now: what went to the voice task of it goes too, and with
+         * nothing else of the reply there, the turn waits on. */
+        if (!user && muse_chat_is_rejected(&s_rejected, s_row.msg) && finished(s_row.msg)) {
+            take_back(s_row.msg);
+            if (!answered()) s_unreplied = true;
+        }
         return;
     }
     /* Emptied on purpose, or its final already went to the voice task: its pieces don't count (nor touch the one
@@ -962,6 +978,7 @@ static void rx_clear(rx_t *rx)
         memset(s_finals, 0, sizeof(s_finals));
         memset(s_gone, 0, sizeof(s_gone));
         s_retract_count = 0;
+        s_unreplied = false;
     }
 }
 
@@ -1350,18 +1367,22 @@ static void pump(void)
     }
     if (s_turn.phase == T_REPLY) {
         /* Take-backs and finals taken together, take-backs first: a final for the same message after one is its
-         * text again (an emptied row drops a waiting final of its message, so the one left came after it). */
+         * text again (an emptied row drops a waiting final of its message, so the one left came after it). A final
+         * that turned out another request's, leaving nothing else of the reply, leaves the turn waiting again. */
         static char retract_ids[LINK_IDS][80];   /* voice task only */
         static row_t finals[2];   /* avoid a large stack frame */
         for (;;) {
             xSemaphoreTake(s_rx_lock, portMAX_DELAY);
             unsigned retracts = s_retract_count, count = s_pending_count;
+            bool unreplied = s_unreplied;
             memcpy(retract_ids, s_retract, sizeof(retract_ids[0]) * retracts);
             memcpy(finals, s_pending, sizeof(finals[0]) * count);
             s_retract_count = s_pending_count = 0;
+            s_unreplied = false;
             xSemaphoreGive(s_rx_lock);
-            if (!retracts && !count) break;
+            if (!retracts && !count && !unreplied) break;
             for (unsigned i = 0; i < retracts; i++) retract(retract_ids[i]);
+            if (unreplied) s_turn.replied = s_turn.quiet = false;
             for (unsigned i = 0; i < count; i++) on_row(&finals[i]);
         }
         if (closed && !s_turn.replied) {
