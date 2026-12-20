@@ -1262,14 +1262,19 @@ static void on_row(row_t *r)
         s_turn.t_reply = esp_timer_get_time();
         return;
     }
+    /* Taken back since the voice task took it (its row named another request, or emptied it): none of it shows, nor
+     * is it the answer. Otherwise its take-back counts from here, under the same lock, whatever came and went while it
+     * waited (a ninth evicting it); the oldest message's text goes first when the reply holds LINK_IDS (whatever it
+     * holds can be taken back): not shown now. */
+    xSemaphoreTake(s_rx_lock, portMAX_DELAY);
+    bool live = finished(r->msg);
+    bool evict = live && r->text[0] && s_turn.seen_count == LINK_IDS;
+    if (evict) id_remove(s_queued, s_turn.seen[0]);
+    if (live && r->text[0]) id_add(s_queued, r->msg);
+    xSemaphoreGive(s_rx_lock);
+    if (!live) return;
     if (r->text[0]) {
-        if (s_turn.seen_count == LINK_IDS) {
-            /* The oldest message's text goes with it (whatever the reply holds can be taken back): not shown now. */
-            xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-            id_remove(s_queued, s_turn.seen[0]);
-            xSemaphoreGive(s_rx_lock);
-            forget_seen(0);
-        }
+        if (evict) forget_seen(0);
         size_t at = strlen(s_turn.text);
         if (s_turn.text[0]) text_append(s_turn.text, sizeof(s_turn.text), " ");
         size_t from = strlen(s_turn.text);
@@ -1287,14 +1292,11 @@ static void on_row(row_t *r)
         muse_review_drop(r->msg);   /* a reply kept before (one that didn't fit, given again) is kept once */
         muse_review_store_reply(s_turn.review, r->msg, r->text, false);
 #endif
-        /* Its take-back counts while it's shown, whatever came and went while it waited (a ninth evicting it). */
-        xSemaphoreTake(s_rx_lock, portMAX_DELAY);
-        if (shown) {
-            id_add(s_queued, r->msg);
-        } else {
+        if (!shown) {   /* nothing of it to take back */
+            xSemaphoreTake(s_rx_lock, portMAX_DELAY);
             id_remove(s_queued, r->msg);
+            xSemaphoreGive(s_rx_lock);
         }
-        xSemaphoreGive(s_rx_lock);
         ESP_LOGI(TAG, "reply after %.2fs: %.80s", (esp_timer_get_time() - s_turn.t_end) / 1e6, r->text);
         if (!s_turn.replied || s_turn.quiet) {
             s_turn.t_show = esp_timer_get_time();   /* the reading clock starts at the first text shown */

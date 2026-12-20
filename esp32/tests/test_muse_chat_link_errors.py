@@ -56,7 +56,9 @@ class ChatLinkErrors(unittest.TestCase):
 typedef int SemaphoreHandle_t;
 static int xSemaphoreCreateMutex(void) { return 1; }
 static void xSemaphoreTake(int lock, int wait) { (void)lock; (void)wait; }
-static void xSemaphoreGive(int lock) { (void)lock; }
+/* Run as the lock is let go: what Link's session task does between two steps of the voice task. */
+static void (*on_give)(void);
+static void xSemaphoreGive(int lock) { (void)lock; if (on_give) on_give(); }
 static void vTaskDelay(int ticks) { (void)ticks; }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
 /* The review copy as the replies kept, by message: what the chat keeps and takes back. */
@@ -1265,6 +1267,42 @@ static void a_final_emptied_after_a_take_back_keeps_the_turn_waiting(void) {
         muse_chat_turn_cancel();
     }
 }
+/* Rows that come as the voice task lets go of the lock, the gives-th time since it took the waiting finals: 1 between
+ * taking them and on_row(), 2 as on_row() records the first as shown, before it shows it. */
+static void (*as_taken)(void);
+static int gives;
+static void when_taken(void) {
+    if (s_pending_count || --gives) return;   /* not taken yet (it read the stream's status), or not that far */
+    on_give = NULL;
+    as_taken();
+}
+static void a_named_anothers(void) { final("a","other","Hello"); }
+static void a_named_anothers_and_b_emptied(void) { final("a","other","Hello"); final("b","note",""); }
+/* A final naming no request, its row naming another request before the voice task takes it, as it takes it, as it
+ * starts showing it or after it showed it: it's never the answer, and the turn waits for its own. So with our next
+ * final taken then and its row emptying it: nothing of the reply is left. */
+static void a_final_named_anothers_as_the_voice_task_takes_it_keeps_the_turn_waiting(void) {
+    for (int at = 0; at < 4; at++) {
+        for (int emptied = 0; emptied < 2; emptied++) {
+            now = 1000000;
+            begin(); release(); note_ack();
+            delta("message_done","a","","Hello");
+            if (emptied) {
+                pump(); assert(s_turn.replied && !strcmp(s_turn.text,"Hello"));
+                final("b","note","Draft");
+            }
+            void (*rows)(void) = emptied ? a_named_anothers_and_b_emptied : a_named_anothers;
+            if (at == 0) rows();
+            if (at == 1 || at == 2) { as_taken = rows; gives = at; on_give = when_taken; }
+            pump(); assert(!on_give);
+            if (at == 3) { assert(s_turn.replied); rows(); pump(); }
+            now += 4000000; pump();
+            assert(s_turn.phase==T_REPLY && !s_turn.replied && !s_turn.text[0]);
+            final("c","note","Noon"); assert_replied("Noon");
+            muse_chat_turn_cancel();
+        }
+    }
+}
 /* A widget-only final, then our next reply streaming: a late piece of the first doesn't take the stream's place. */
 static void a_late_piece_of_a_widget_only_final_leaves_the_next_reply(void) {
     now = 1000000;
@@ -1504,6 +1542,7 @@ int main(int argc,char **argv) {
     case 71: a_parentless_row_after_our_row_is_judged_where_its_done_came(); break;
     case 72: a_taken_parentless_final_named_anothers_keeps_the_turn_waiting(); break;
     case 73: a_final_emptied_after_a_take_back_keeps_the_turn_waiting(); break;
+    case 74: a_final_named_anothers_as_the_voice_task_takes_it_keeps_the_turn_waiting(); break;
     default: return 2;
     }
     muse_chat_turn_cancel();
@@ -1756,3 +1795,7 @@ int main(int argc,char **argv) {
 
     def test_a_final_emptied_after_a_take_back_keeps_the_turn_waiting(self):
         self.run_case(73)
+
+    def test_a_final_named_anothers_as_the_voice_task_takes_it_keeps_the_turn_waiting(self):
+        self.run_case(74)
+        self.run_case(74, watcher=True)
