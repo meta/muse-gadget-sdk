@@ -852,7 +852,7 @@ static void subscription_event(void)
                 if (!s_row.reply_to[0]) {   /* nor does a row without a parent drop the one its message had */
                     strlcpy(s_row.reply_to, s_pending[i].reply_to, sizeof(s_row.reply_to));
                 }
-                if (!s_row.after[0]) {
+                if (s_pending[i].after[0]) {   /* nor where it first came (a later row comes after newer user rows) */
                     strlcpy(s_row.after, s_pending[i].after, sizeof(s_row.after));
                 }
                 s_pending[i] = s_row;

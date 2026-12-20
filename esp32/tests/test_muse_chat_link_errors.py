@@ -493,6 +493,21 @@ static void three_foreign_rows_then_the_first_ones_done_before_the_ack(void) {
     pump();
     assert(!s_turn.replied);
 }
+/* Before the ACK: another client's row, a reply's done naming no request, our row, then that reply's row naming none
+ * (widgets only, or its text again): still another's, judged where its done came. Our own answer shows. */
+static void a_parentless_row_after_our_row_is_judged_where_its_done_came(void) {
+    for (int text = 0; text < 2; text++) {
+        begin(); release();
+        numbered(981,"message.user","phone","","Sent from the app");
+        numbered(7,"delta.message_done","r","","Phone answer");
+        numbered(982,"message.user","note","","What time is it?");
+        final("r","", text ? "Phone answer" : "[[hatch_widget:w]]");
+        note_ack(); pump();
+        assert(!s_turn.replied && !s_turn.text[0]);
+        final("b","note","Noon"); assert_replied("Noon");
+        muse_chat_turn_cancel();
+    }
+}
 /* Our own row and a reply naming no request before the ACK: ours once the ACK names the note. */
 static void own_row_and_reply_before_the_ack(void) {
     begin(); release();
@@ -1454,6 +1469,7 @@ int main(int argc,char **argv) {
     case 66: a_late_piece_of_a_widget_only_final_leaves_the_next_reply(); break;
     case 67: a_stale_emptied_done_after_a_widget_only_row_leaves_it(); break;
     case 70: a_self_parented_row_after_a_widget_only_done_shows(); break;
+    case 71: a_parentless_row_after_our_row_is_judged_where_its_done_came(); break;
     default: return 2;
     }
     muse_chat_turn_cancel();
@@ -1697,3 +1713,6 @@ int main(int argc,char **argv) {
 
     def test_a_self_parented_row_after_a_widget_only_done_shows(self):
         self.run_case(70)
+
+    def test_a_parentless_row_after_our_row_is_judged_where_its_done_came(self):
+        self.run_case(71)
