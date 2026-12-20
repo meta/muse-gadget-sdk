@@ -1807,6 +1807,24 @@ static void setup_committed(void) {
 #endif
 }
 
+/* A new pairing gets a new local-pack identity. Token refresh leaves it in
+ * place, so local assets survive credential rotation and a reboot. */
+static bool store_pixel_pair_id(void) {
+    static const char digits[] = "0123456789abcdef";
+    uint8_t id[32];
+    char text[65];
+    esp_fill_random(id, sizeof(id));
+    for (size_t i = 0; i < sizeof(id); i++) {
+        text[2 * i] = digits[id[i] >> 4];
+        text[2 * i + 1] = digits[id[i] & 0x0f];
+    }
+    text[sizeof(text) - 1] = '\0';
+    bool ok = config_set_str(CONFIG_PIXEL_PAIR_ID_KEY, text);
+    memset(id, 0, sizeof(id));
+    memset(text, 0, sizeof(text));
+    return ok;
+}
+
 // Runs under the pairing lock (link_pairing_commit_provisioning). The setup
 // marker goes last, so a power cut midway leaves a partial setup that boot
 // recovery erases; token-only setup writes its Wi-Fi-skipped marker first so
@@ -1852,6 +1870,7 @@ static bool commit_setup(void) {
     // A first setup forgets what was set by hand before it, on every image, before the marker, so a cut never leaves
     // it beside the new setup; a failed erase fails the setup.
     if (!resetup && !owner_change_forget("Link setup", true, false)) return false;
+    if (!store_pixel_pair_id()) return false;
     if (!config_mark_setup_complete()) return false;
     // Closing a re-setup's journal is the commit point; from here the old
     // tokens and proof key are gone.

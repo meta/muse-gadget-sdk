@@ -920,6 +920,20 @@ static lv_result_t muse_dec_info(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
     return LV_RESULT_OK;
 }
 
+#if CONFIG_MUSE_AVATAR_SYNC
+static const muse_avatar_image_t *display_personal_avatar(void)
+{
+#if CONFIG_MUSE_PIXEL_AVATAR
+    if (muse_pixel_avatar_local_source()) return NULL;
+#endif
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    const muse_avatar_image_t *motion = muse_avatar_motion_acquire();
+    if (motion) return motion;
+#endif
+    return muse_avatar_acquire();
+}
+#endif
+
 /* LVGL holds its decoder lock around open and close. */
 static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t *dsc)
 {
@@ -932,11 +946,7 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
             s_strip_pixels[i] = muse_pixel_avatar_acquire();
             s_strip_pixel_pose[i] = s_pixel_pose;
 #endif
-#if CONFIG_MUSE_AVATAR_ANIMATIONS
-            s_strip_images[i] = muse_avatar_motion_acquire();
-            if (!s_strip_images[i])
-#endif
-                s_strip_images[i] = muse_avatar_acquire();
+            s_strip_images[i] = display_personal_avatar();
             s_strip_transform[i] = s_avatar_transform;
 #if MUSE_RING_BACKDROP
             s_strip_behind[i] = s_strip_images[i] && ring_behind_avatar(s_strip_images[i]);
@@ -5063,11 +5073,8 @@ static void frame_tick_body(void)
 #if CONFIG_MUSE_AVATAR_SYNC
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
     muse_avatar_motion_tick(&pose);
-    const muse_avatar_image_t *personal = muse_avatar_motion_acquire();
-    if (!personal) personal = muse_avatar_acquire();
-#else
-    const muse_avatar_image_t *personal = muse_avatar_acquire();
 #endif
+    const muse_avatar_image_t *personal = display_personal_avatar();
     if (personal) {
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
         /* End the procedural speaking state when personal idle resumes, so
