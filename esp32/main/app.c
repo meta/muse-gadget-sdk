@@ -5749,7 +5749,11 @@ static void on_button_short_press(void) {
         return;
     }
 
+#if CONFIG_HOMEHUB_DAILY_WAKE_REFRESH
+    daily_wake_refresh_press(button_press_held_at_start());   // the daily wake's refresh (daily_wake.h)
+#else
     ESP_LOGI(TAG, "button short-press ignored; setup already complete");
+#endif
 }
 
 #if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
