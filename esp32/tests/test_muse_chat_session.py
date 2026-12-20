@@ -48,13 +48,14 @@ class ChatSession(unittest.TestCase):
         chat = source[source.index('static void option_unsent('):source.index('static void on_dictation_line(')]
         kinds = source.index('enum kind_t')
         kinds = source[kinds:source.index('\n', kinds) + 1]
-        tts = source.index('static void start_tts(void)')
-        start_tts = source[tts:source.index('\n}\n', tts) + 3]
+        # The muse_tts.h hook (provider, tts_speak, tts_pump) and start_tts.
+        tts = source.index('/* ---- Speaking replies (muse_tts.h)')
+        start_tts = source[tts:source.index('\n}\n', source.index('static void start_tts(void)')) + 3]
         # The voice task's caption lookup, with the playback-cursor helpers it uses.
         lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('static uint32_t reply_frames(')]
         frames = source.index('static uint32_t reply_frames(')
         lookup += source[frames:source.index('\n}\n', frames) + 3]
-        caption = source.index('extern "C" bool muse_hatch_turn_caption(')
+        caption = source.index('extern "C" bool muse_chat_turn_caption(')
         lookup += source[caption:source.index('\n}\n', caption) + 3]
         code = r'''
 #include <atomic>
@@ -75,8 +76,11 @@ class ChatSession(unittest.TestCase):
 #include "muse_review.h"
 #include "muse_text.h"
 #endif
+#include "muse_tts.h"
+static void tts_cancel(void);   /* defined with the muse_tts.h hook below; a retraction calls it */
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
+#define ESP_LOGE(...) ((void)0)
 ''' + constants + types + r'''
 static turn_t s_turn;
 static pending_t s_pending;
@@ -84,7 +88,8 @@ static std::atomic<bool> s_incoming{false};
 static std::atomic<bool> s_incoming_used{true};
 static char s_reply_shown[EV_TEXT];
 static int64_t s_last_seq, s_last_row_seq, s_last_user_seq, s_marks[4];
-static void *psram_alloc(size_t n) { return malloc(n); }
+static bool psram_fails;
+static void *psram_alloc(size_t n) { return psram_fails ? nullptr : malloc(n); }
 static muse_presence_t presence = MUSE_PRESENCE_UNKNOWN;
 static char presence_text[MUSE_PRESENCE_TEXT_MAX];
 static int presence_sets;
@@ -98,23 +103,25 @@ static char last_caption[EV_TEXT];
 static int done_events;
 static int64_t clock_us = 12345;
 static char done_text[EV_TEXT], console_type[32], console_fields[128];
-enum mark_t { M_TEXT, M_DONE, M_SENT };
+enum mark_t { M_TEXT, M_DONE, M_SENT, M_MP3 };
 static void mark(mark_t) {}
+static int mp3_inits;   /* tts_speak() resets the decoder for each spoken message */
+extern "C" void mp3dec_init(mp3dec_t *dec) { memset(dec, 0, sizeof(*dec)); mp3_inits++; }
 static int64_t now_us() { return clock_us; }
-static void emit(muse_hatch_ev_t type, const char *text) {
+static void emit(muse_chat_ev_t type, const char *text) {
     if (s_turn.text) return;
-    if (type == MUSE_HATCH_EV_REPLY) {
+    if (type == MUSE_CHAT_EV_REPLY) {
         captions++;
         strlcpy(last_caption, text ? text : "", sizeof(last_caption));
     }
-    if (type == MUSE_HATCH_EV_DONE) {
+    if (type == MUSE_CHAT_EV_DONE) {
         done_events++;
         strlcpy(done_text, text ? text : "", sizeof(done_text));
     }
 }
 static int console_finals;
 static char console_final[64];   /* the last "final" line's text */
-void muse_hatch_console(const char *type, const char *text, const char *fields, ...) {
+void muse_chat_console(const char *type, const char *text, const char *fields, ...) {
     console_events++;
     strlcpy(console_type, type, sizeof(console_type));
     if (!strcmp(type, "final")) {
@@ -127,8 +134,8 @@ void muse_hatch_console(const char *type, const char *text, const char *fields, 
     else console_fields[0] = '\0';
     va_end(args);
 }
-void muse_hatch_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
-bool muse_hatch_caption_at(const char *text, size_t, char *out, size_t cap) {
+void muse_chat_tail_words(const char *text, char *out, size_t cap) { strlcpy(out, text, cap); }
+bool muse_chat_caption_at(const char *text, size_t, char *out, size_t cap) {
     strlcpy(out, text, cap); return text[0];
 }
 static void turn_finish() { s_turn.phase = P_IDLE; }
@@ -142,7 +149,7 @@ static void turn_fail(const char *text) {
     turn_finish();
 }
 static bool ensure_connected() { return true; }
-bool muse_hatch_configured() { return true; }
+bool muse_chat_configured() { return true; }
 static void resampler_init(resampler_t *, int, int) {}
 static void on_dictation_end(bool) {}
 static void log_marks() {}
@@ -298,6 +305,107 @@ static void paced_to_the_kept_text() {
     voice_reply({"Short reply"});   /* nothing left out: paced as before */
     start_tts();
     assert(s_turn.msgs[0].pcm_frames == (uint32_t)(11 * MIC_RATE / TEXT_CHARS_PER_S));
+    s_turn.texts = nullptr;
+}
+/* A muse_tts.h provider: records what it's asked, hands over `fake_mp3`. */
+static char tts_text[TEXT_MAX];
+static int tts_starts, tts_cancels;
+static bool tts_accepts = true;
+static muse_tts_state_t tts_st = MUSE_TTS_RUNNING;
+static const uint8_t *fake_mp3;
+static size_t fake_mp3_len, fake_mp3_off;
+static bool fake_start(const char *text) {
+    tts_starts++;
+    strlcpy(tts_text, text, sizeof(tts_text));
+    return tts_accepts;
+}
+static size_t fake_read(uint8_t *buf, size_t len) {
+    size_t n = fake_mp3_len - fake_mp3_off < len ? fake_mp3_len - fake_mp3_off : len;
+    memcpy(buf, fake_mp3 + fake_mp3_off, n);
+    fake_mp3_off += n;
+    return n;
+}
+static muse_tts_state_t fake_state(void) { return tts_st; }
+static void fake_cancel(void) { tts_cancels++; }
+static const muse_tts_provider_t fake_tts = {fake_start, fake_read, fake_state, fake_cancel};
+static void tts_reset(const uint8_t *mp3, size_t len, muse_tts_state_t st, bool accepts) {
+    tts_starts = tts_cancels = 0;
+    tts_text[0] = '\0';
+    tts_accepts = accepts;
+    tts_st = st;
+    fake_mp3 = mp3;
+    fake_mp3_len = len;
+    fake_mp3_off = 0;
+    if (!s_turn.mp3) s_turn.mp3 = static_cast<uint8_t *>(malloc(MP3_BUF));
+}
+static void spoken_by_the_provider() {
+    /* A provider takes the reply: the message waits on its MP3, not on silence. */
+    static const uint8_t mp3[300] = {0xff, 0xfb};
+    muse_tts_set_provider(&fake_tts);
+    tts_reset(mp3, sizeof(mp3), MUSE_TTS_RUNNING, true);
+    voice_reply({"Hello there"});
+    start_tts();
+    const msg_t &m = s_turn.msgs[0];
+    assert(tts_starts == 1 && !strcmp(tts_text, "Hello there"));
+    assert(m.tts == TTS_ACTIVE && s_turn.tts_msg == 0 && s_turn.spoken && !s_turn.silent);
+    assert(m.pcm_frames == 0 && m.pcm_start == s_turn.pcm_out && mp3_inits > 0);
+    /* Its bytes move into the session's MP3 buffer; the end waits for DONE. */
+    tts_pump();
+    assert(s_turn.mp3_len == sizeof(mp3) && !memcmp(s_turn.mp3, mp3, sizeof(mp3)) && !s_turn.mp3_ended);
+    tts_st = MUSE_TTS_DONE;
+    tts_pump();
+    assert(s_turn.mp3_ended && s_turn.mp3_len == sizeof(mp3));
+    /* The turn ends: the request is dropped. */
+    tts_cancel();
+    assert(tts_cancels == 1 && !s_turn.spoken);
+    tts_cancel();   /* not speaking: the provider isn't called again */
+    assert(tts_cancels == 1);
+    muse_tts_set_provider(nullptr);
+    s_turn.texts = nullptr;
+}
+static void provider_declines_or_fails() {
+    /* Declined: shown in silence at reading pace, as without a provider. */
+    muse_tts_set_provider(&fake_tts);
+    tts_reset(nullptr, 0, MUSE_TTS_IDLE, false);
+    voice_reply({"Short reply"});
+    start_tts();
+    assert(tts_starts == 1 && s_turn.silent && !s_turn.spoken);
+    assert(s_turn.msgs[0].pcm_frames == (uint32_t)(11 * MIC_RATE / TEXT_CHARS_PER_S));
+    /* Failed before any audio: the same silent pacing takes over. */
+    tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
+    voice_reply({"Short reply"});
+    start_tts();
+    assert(s_turn.spoken && !s_turn.silent);
+    tts_st = MUSE_TTS_FAILED;
+    tts_pump();
+    assert(s_turn.silent && !s_turn.spoken);
+    assert(s_turn.msgs[0].pcm_frames == (uint32_t)(11 * MIC_RATE / TEXT_CHARS_PER_S));
+    /* Failed after some audio: what arrived plays, then the message ends. */
+    static const uint8_t part[100] = {0xff, 0xfb};
+    tts_reset(part, sizeof(part), MUSE_TTS_RUNNING, true);
+    voice_reply({"Short reply"});
+    start_tts();
+    tts_pump();
+    tts_st = MUSE_TTS_FAILED;
+    tts_pump();
+    assert(!s_turn.silent && s_turn.mp3_ended && s_turn.mp3_len == sizeof(part));
+    muse_tts_set_provider(nullptr);
+    s_turn.texts = nullptr;
+}
+static void provider_must_be_whole() {
+    /* A provider missing a function is refused: replies stay text. */
+    muse_tts_provider_t partial = fake_tts;
+    partial.cancel = nullptr;
+    muse_tts_set_provider(&partial);
+    tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
+    voice_reply({"Short reply"});
+    start_tts();
+    assert(tts_starts == 0 && s_turn.silent && !s_turn.spoken);
+    /* No provider at all: the same. */
+    muse_tts_set_provider(nullptr);
+    voice_reply({"Short reply"});
+    start_tts();
+    assert(tts_starts == 0 && s_turn.silent);
     s_turn.texts = nullptr;
 }
 static void capped_voice(bool partial) {
@@ -1545,6 +1653,47 @@ static void unready_row_with_empty_transcript_keeps_a_question() {
     s_turn.texts = nullptr;
 }
 /* An emptied message given text again after its caption was paced is paced again for that text. */
+/* A row emptying the message a provider is speaking stops its fetch: what it buffered goes,
+ * what played plays out, and a row restoring text later speaks afresh, never the old audio. */
+static void retracted_reply_stops_the_provider() {
+    static const uint8_t mp3[300] = {0xff, 0xfb};
+    muse_tts_set_provider(&fake_tts);
+    tts_reset(mp3, sizeof(mp3), MUSE_TTS_RUNNING, true);
+    voice_reply({"Draft answer"});
+    start_tts();
+    assert(tts_starts == 1 && s_turn.spoken && !s_turn.silent && s_turn.tts_msg == 0);
+    tts_pump();
+    assert(s_turn.mp3_len == sizeof(mp3));
+    s_turn.pcm_out += 480;   /* some of it already reached the speaker */
+    row("message.assistant", "long", R"("display_text":"")");
+    assert(tts_cancels == 1 && !s_turn.spoken && s_turn.tts_msg == -1);
+    assert(!s_turn.mp3_len && s_turn.msgs[0].tts == TTS_FINISHED);
+    assert(s_turn.msgs[0].pcm_end == s_turn.pcm_out);   /* what played plays out, no further */
+    assert(s_turn.msgs[0].pcm_frames == 480);
+    /* Restored with different text: spoken afresh, never the old audio. */
+    tts_st = MUSE_TTS_RUNNING;
+    row("message.assistant", "long", R"("display_text":"Final answer")");
+    assert(s_turn.msgs[0].tts == TTS_QUEUED);
+    s_turn.tts_msg = -1;
+    start_tts();
+    assert(tts_starts == 2 && !strcmp(tts_text, "Final answer") && s_turn.spoken);
+    muse_tts_set_provider(nullptr);
+    s_turn.texts = nullptr;
+}
+/* A typed turn's reply has no task draining its audio: the provider is never asked. */
+static void typed_turn_is_never_spoken() {
+    muse_tts_set_provider(&fake_tts);
+    tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
+    s_turn.texts = s_texts;
+    begin(true);
+    event("delta.message_start", "typed", "note");
+    event("delta.text_append", "typed", "", "A typed answer");
+    event("delta.message_done", "typed");
+    start_tts();
+    assert(tts_starts == 0 && s_turn.tts_msg == -1 && !s_turn.spoken);
+    muse_tts_set_provider(nullptr);
+    s_turn.texts = nullptr;
+}
 static void message_given_text_again_is_paced_again() {
     s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
     begin();
@@ -1570,8 +1719,8 @@ static void emptied_message_isnt_played() {
     event("message.assistant", "late", "note", "Real answer");
     assert(s_incoming && cJSON_GetArraySize(s_pending.replies) == 1);
 }
-/* A transcript copy cut short at TEXT_MAX gives way to the row's whole content. */
-static void cut_short_transcript_gives_way_to_content() {
+/* A transcript longer than TEXT_MAX is read whole (its row's content is the same text). */
+static void long_transcript_is_read_whole() {
     static char whole[TEXT_MAX + 500];
     memset(whole, 'a', sizeof(whole) - 1);
     whole[sizeof(whole) - 1] = '\0';
@@ -1636,9 +1785,8 @@ static void question_in_the_same_words_from_a_title_stays() {
     muse_options_t q;
     assert(muse_options_snapshot(&q) && !strcmp(q.question, "Pick one?"));
 }
-/* A transcript copy cut short mid-character (fewer than TEXT_MAX - 1 bytes) still gives way to whole content; one that
- * fits whole stays, longer content or not. */
-static void transcript_cut_short_mid_character_gives_way() {
+/* A transcript of four-byte characters longer than TEXT_MAX is read whole; one that fits stays, longer content or not. */
+static void long_transcript_of_four_byte_characters_is_read_whole() {
     static char whole[TEXT_MAX + 400];
     size_t n = 0;
     while (n + 4 < sizeof(whole)) { memcpy(whole + n, "\xf0\x9f\x98\x80", 4); n += 4; }
@@ -1704,9 +1852,9 @@ static void caption_lookup_shows_nothing_once_taken_back() {
     begin();
     streamed("reply", "Draft answer");
     char page[64] = "stale";
-    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && page[0]);
+    assert(muse_chat_turn_caption(0, page, sizeof(page)) && page[0]);
     row("message.assistant", "reply", R"("display_text":"")");
-    assert(muse_hatch_turn_caption(0, page, sizeof(page)) && !page[0]);
+    assert(muse_chat_turn_caption(0, page, sizeof(page)) && !page[0]);
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -1744,6 +1892,32 @@ static void unreadable_transcript_entry_keeps_the_reply() {
     row("delta.message_done", "reply", R"("transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
         R"("content":"Draft answer"}]})");
     assert(s_turn.msgs[0].done && s_turn.msgs[0].len == 12 && s_turn.msgs[0].tts == TTS_QUEUED);
+}
+/* A transcript row longer than a message holds is read whole (the message keeps what it holds), never replaced by the
+ * payload's content, which can carry what the row keeps out (commentary). */
+static void a_long_transcript_row_is_read_not_replaced_by_content() {
+    s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+    begin();
+    size_t n = TEXT_MAX + 64;
+    char *text = static_cast<char *>(malloc(n + 1));
+    memset(text, 'A', n);
+    text[n] = '\0';
+    size_t cap = 2 * n + 512;
+    char *json = static_cast<char *>(malloc(cap));
+    snprintf(json, cap, R"({"type":"event","event":"delta.message_done","payload":{"message_id":"reply",)"
+             R"("reply_to_message_id":"note","transcript":{"messages":[{"id":"assistant-msg-reply","role":"assistant",)"
+             R"("content":[{"type":"text","text":"%s"}]}]},"content":"A hidden aside. %s"}})", text, text);
+    cJSON *line = cJSON_Parse(json);
+    assert(line);
+    on_event(line);
+    cJSON_Delete(line);
+    const char *kept = s_turn.texts;
+    assert(s_turn.nmsgs == 1 && s_turn.msgs[0].done && s_turn.msgs[0].len);
+    assert(!strncmp(kept, "AAAA", 4) && !strstr(kept, "hidden"));
+    free(json);
+    free(text);
+    free(s_turn.texts);
+    s_turn.texts = nullptr;
 }
 /* One case of protocols/test-vectors/reply-text-v1.json, its events one a line on stdin, in a spoken turn: prints
  * each message's text and whether it's done. */
@@ -1874,7 +2048,7 @@ static void message_given_text_after_another_is_the_caption() {
     start_tts();
     assert(s_turn.tts_msg == 0);
     char page[64] = "";
-    assert(muse_hatch_turn_caption(48000 + 100, page, sizeof(page)) && !strncmp(page, "First", 5));
+    assert(muse_chat_turn_caption(48000 + 100, page, sizeof(page)) && !strncmp(page, "First", 5));
     free(s_turn.texts);
     s_turn.texts = nullptr;
 }
@@ -2082,6 +2256,12 @@ int main(int argc, char **argv) {
     case 51: emptied_transcript_drops_the_streamed_reply(); break;
     case 52: typed_emptied_reply_tells_the_reader(); break;
     case 53: emptied_row_drops_a_held_reply(); break;
+    case 137: {   /* no memory to hold a late reply: no empty array left for the voice task to wake for */
+        detach(); psram_fails = true;
+        event("message.assistant", "late", "note", "Held answer");
+        psram_fails = false;
+        assert(!s_pending.replies && !s_incoming && s_pending.active);
+        break; }
     case 55: emptied_row_drops_a_held_reply_during_a_turn(); break;
     case 56: later_emptied_row_drops_a_done_reply(); break;
     case 57: later_emptied_row_tells_the_reader(); break;
@@ -2105,17 +2285,18 @@ int main(int argc, char **argv) {
     case 81: emptied_entry_picker_question(); break;
     case 82: late_done_event_keeps_the_question_empty(); break;
     case 83: unready_row_with_empty_transcript_keeps_a_question(); break;
-    case 84: cut_short_transcript_gives_way_to_content(); break;
+    case 84: long_transcript_is_read_whole(); break;
     case 85: emptied_message_given_transcript_text_again(); break;
     case 86: idle_late_done_keeps_the_question_empty(); break;
     case 87: question_in_the_same_words_from_a_title_stays(); break;
-    case 89: transcript_cut_short_mid_character_gives_way(); break;
+    case 89: long_transcript_of_four_byte_characters_is_read_whole(); break;
     case 90: message_given_text_again_while_paced(); break;
     case 91: late_done_of_an_emptied_message_isnt_the_next_reply(); break;
     case 92: caption_lookup_shows_nothing_once_taken_back(); break;
     case 93: stale_live_done_keeps_a_restored_message(); break;
     case 94: stale_live_done_keeps_a_restored_question(); break;
     case 96: reply_text_vector(); break;
+    case 136: a_long_transcript_row_is_read_not_replaced_by_content(); break;
     case 97: canonical_row_clears_a_picker_question(); break;
     case 99: canonical_row_keeps_a_pickers_answer(); break;
     case 100: stale_done_repeating_the_widget_keeps_the_question(); break;
@@ -2149,6 +2330,11 @@ int main(int argc, char **argv) {
     case 3: cut_inside_a_character(); break;
     case 4: character_split_across_pieces(); break;
     case 5: paced_to_the_kept_text(); break;
+    case 200: spoken_by_the_provider(); break;
+    case 201: provider_declines_or_fails(); break;
+    case 202: provider_must_be_whole(); break;
+    case 203: retracted_reply_stops_the_provider(); break;
+    case 204: typed_turn_is_never_spoken(); break;
     case 6: capped_voice(false); break;
     case 7: capped_voice(true); break;
     case 8: completed_voice(); break;
@@ -2442,6 +2628,21 @@ int main(int argc, char **argv) {
     def test_long_reply_is_paced_to_the_text_kept(self):
         self.run_case(5)
 
+    def test_tts_provider_speaks_the_reply(self):
+        self.run_case(200)
+
+    def test_tts_provider_declining_or_failing_falls_back_to_silence(self):
+        self.run_case(201)
+
+    def test_incomplete_or_missing_tts_provider_keeps_replies_text(self):
+        self.run_case(202)
+
+    def test_a_retracted_reply_stops_the_providers_audio_and_restores_speak_afresh(self):
+        self.run_case(203)
+
+    def test_a_typed_turns_reply_is_never_spoken(self):
+        self.run_case(204)
+
     def test_busy_voice_without_messages_fails_at_cap(self):
         self.run_case(6)
 
@@ -2642,6 +2843,9 @@ int main(int argc, char **argv) {
     def test_an_emptied_row_drops_a_held_late_reply(self):
         self.run_case(53)
 
+    def test_no_memory_for_a_late_reply_leaves_nothing_held(self):
+        self.run_case(137)
+
     def test_an_emptied_reply_is_not_reviewed(self):
         self.run_case(54, watcher=True)
 
@@ -2732,7 +2936,7 @@ int main(int argc, char **argv) {
     def test_a_row_not_ready_yet_with_an_empty_transcript_keeps_a_question(self):
         self.run_case(83)
 
-    def test_a_cut_short_transcript_gives_way_to_whole_content(self):
+    def test_a_transcript_longer_than_a_message_is_read_whole(self):
         self.run_case(84)
 
     def test_an_emptied_message_given_transcript_text_again_finishes_with_it(self):
@@ -2747,7 +2951,7 @@ int main(int argc, char **argv) {
     def test_an_emptied_reply_replaced_in_review_reloads_a_shown_copy(self):
         self.run_case(88, watcher=True)
 
-    def test_a_transcript_cut_short_mid_character_gives_way_to_content(self):
+    def test_a_long_transcript_of_four_byte_characters_is_read_whole(self):
         self.run_case(89)
 
     def test_a_message_given_text_again_while_paced_gets_a_fresh_slot(self):
@@ -2781,6 +2985,10 @@ int main(int argc, char **argv) {
                 replies = json.loads(line[len('REPLIES '):])
                 self.assertEqual([reply['text'] for reply in replies], case['replies'])
                 self.assertTrue(all(reply['done'] for reply in replies))
+
+    def test_a_long_transcript_row_is_read_not_replaced_by_content(self):
+        self.run_case(136)
+        self.run_case(136, watcher=True)
 
     def test_a_canonical_row_emptying_the_pickers_message_clears_its_question(self):
         self.run_case(97)
@@ -2962,7 +3170,7 @@ int main(int argc, char **argv) {
 
 
 class ChatSessionStart(unittest.TestCase):
-    """The production muse_hatch_start() with allocations that can fail."""
+    """The production muse_chat_start() with allocations that can fail."""
 
     @classmethod
     def setUpClass(cls):
@@ -2974,8 +3182,10 @@ class ChatSessionStart(unittest.TestCase):
         kinds = source.index('enum kind_t')
         kinds = source[kinds:source.index('\n', kinds) + 1]
         streams = source[source.index('struct stream_t {'):source.index('/* ---- The current turn')]
-        start = source.index('extern "C" void muse_hatch_start(void)')
+        start = source.index('extern "C" void muse_chat_start(void)')
         start = source[start:source.index('\n}\n', start) + 3]
+        hooks = source.index('static bool s_keep_json_hooks;')
+        hooks = source[hooks:source.index('\n}\n', source.index('static void json_hooks_install(void)')) + 3]
         code = r'''
 #include <cassert>
 #include <cstdint>
@@ -2987,7 +3197,7 @@ class ChatSessionStart(unittest.TestCase):
 #define MALLOC_CAP_8BIT 2
 #define pdPASS 1
 #define MINIMP3_MAX_SAMPLES_PER_FRAME (1152 * 2)
-#define MUSE_HATCH_NOTE_TAIL "\"}]}"
+#define MUSE_CHAT_NOTE_TAIL "\"}]}"
 static const char *TAG = "test", *last_error;
 #define ESP_LOGE(tag, fmt, ...) ((void)(tag), last_error = (fmt))
 typedef void *QueueHandle_t;
@@ -3011,25 +3221,26 @@ static void *psram_alloc(size_t n) {
 }
 static void *json_alloc(size_t n) { return malloc(n); }
 static void heap_caps_free(void *p) { if (p) lines_live--; free(p); }   /* only line buffers are freed */
+''' + hooks + r'''
 static char handles[8];
 static int next_handle;
 static QueueHandle_t xQueueCreateWithCaps(int, size_t, int) { return &handles[next_handle++]; }
 static QueueHandle_t xQueueCreate(int, size_t) { return &handles[next_handle++]; }
 static StreamBufferHandle_t xStreamBufferCreateWithCaps(size_t, size_t, int) { return &handles[next_handle++]; }
-static void hatch_task(void *) {}
+static void chat_task(void *) {}
 static int xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *), const char *, int, void *, int, void *, int, int) {
-    assert(fn == hatch_task);
+    assert(fn == chat_task);
     tasks++;
     return task_result;
 }
 ''' + start + r'''
 static void started() {
-    muse_hatch_start();
+    muse_chat_start();
     assert(tasks == 1 && !last_error && line_allocs == MAX_STREAMS && lines_live == MAX_STREAMS);
     for (const auto &s : s_streams) assert(s.line && s.cap == NDJSON_LINE_MAX);
 }
 static void failed() {
-    muse_hatch_start();
+    muse_chat_start();
     assert(last_error && strstr(last_error, "start failed") && lines_live == 0);
     for (const auto &s : s_streams) assert(!s.line);
 }
@@ -3113,7 +3324,7 @@ class ChatSessionLineBuffers(unittest.TestCase):
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define MINIMP3_MAX_SAMPLES_PER_FRAME (1152 * 2)
-#define MUSE_HATCH_NOTE_TAIL "\"}]}"
+#define MUSE_CHAT_NOTE_TAIL "\"}]}"
 static const char *TAG = "test";
 static int skipped;
 #define ESP_LOGW(tag, fmt, ...) ((void)(tag), skipped++)
@@ -3270,3 +3481,385 @@ int main(int argc, char **argv) {
 
     def test_a_disconnect_mid_line_releases_the_grown_buffer(self):
         self.run_case(6)
+
+
+class Mp3Decode(unittest.TestCase):
+    """The production mp3_decode_buf() (sound.play and the bench MP3 test) on the real minimp3: test_reply.mp3, an
+    8 kHz mixed-block frame it skips, and a file that's all near-headers."""
+
+    @staticmethod
+    def frame_8khz_mixed() -> bytes:
+        # MPEG-2.5 Layer III, 8 kb/s, 8 kHz, stereo: 72 bytes. Both channels' side info asks for a mixed block
+        # (window switching, block type 2, mixed), the case upstream minimp3 wrote past its buffers decoding.
+        bits = '0' * 8 + '00'   # main_data_begin, private bits
+        for _ in range(2):
+            bits += '0' * 12 + '0' * 9 + format(150, '08b') + '0' * 9   # part2_3_length, big_values, gain, scf
+            bits += '1' + '10' + '1' + '0' * 10 + '0' * 9   # window switching, short, mixed, tables, gains
+            bits += '00'   # scalefac_scale, count1table_select
+        bits += '0' * (-len(bits) % 8)
+        side = int(bits, 2).to_bytes(len(bits) // 8, 'big')
+        frame = bytes.fromhex('ffe31800') + side
+        return frame + bytes(72 - len(frame))
+
+    @staticmethod
+    def near_headers() -> bytes:
+        # 512 KB of free-format headers 112 bytes apart, cycling through the 21 kinds minimp3 tells apart, so no
+        # two of a kind sit closer than its 2304-byte free-format search: every one is searched, none is a frame.
+        kinds = [(b1, sr) for b1 in (0xFF, 0xFD, 0xFB, 0xF7, 0xF5, 0xF3, 0xE3) for sr in range(3)]
+        out = bytearray(512 * 1024)
+        for n, at in enumerate(range(0, len(out) - 4, 112)):
+            b1, sr = kinds[n % len(kinds)]
+            out[at:at + 4] = bytes((0xFF, b1, sr << 2, 0))
+        return bytes(out)
+
+    @classmethod
+    def headers_then_8khz(cls) -> bytes:
+        # 512 KB of 6,000-byte runs of near-headers, each followed by twelve 8 kHz frames (minimp3 takes a frame
+        # once ten more headers match): every run is searched, and only the 8 kHz frames are found, which are never
+        # decoded.
+        junk = cls.near_headers()[:6000]
+        block = junk + cls.frame_8khz_mixed() * 12
+        out = block * (512 * 1024 // len(block))
+        return out + bytes(512 * 1024 - len(out))
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.tmp.cleanup)
+        out = Path(cls.tmp.name)
+        (out / '8khz.mp3').write_bytes(cls.frame_8khz_mixed())
+        (out / 'headers.mp3').write_bytes(cls.near_headers())
+        (out / 'headers8k.mp3').write_bytes(cls.headers_then_8khz())
+        cls.files = out
+        # A copy of minimp3 with 64 floats after its grbuf, set before each decode and counted after it.
+        header = (ROOT / 'components/minimp3/include/minimp3.h').read_text()
+        for old, new in (
+            ('float grbuf[2][576], scf[40]', 'float grbuf[2][576], past_grbuf[64], scf[40]'),
+            ('    memset(scratch.ist_pos, 0, sizeof(scratch.ist_pos));',
+             '    for (int k_ = 0; k_ < 64; k_++) scratch.past_grbuf[k_] = 1000.0f + k_;\n'
+             '    memset(scratch.ist_pos, 0, sizeof(scratch.ist_pos));'),
+            ('    return success*hdr_frame_samples(dec->header);',
+             '    { extern int written_past_grbuf; for (int k_ = 0; k_ < 64; k_++)'
+             ' written_past_grbuf += scratch.past_grbuf[k_] != 1000.0f + k_; }\n'
+             '    return success*hdr_frame_samples(dec->header);'),
+        ):
+            assert header.count(old) == 1, old
+            header = header.replace(old, new)
+        (out / 'canary').mkdir()
+        (out / 'canary' / 'minimp3.h').write_text(header)
+        source = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
+        resampler = source[source.index('struct resampler_t {'):]
+        resampler = resampler[:resampler.index('};') + 3]
+        resample = source[source.index('static void resampler_init('):source.index('/* ---- Turn: dictation')]
+        decode = source[source.index('/* An ID3v2 tag at p'):source.index('struct decode_t {')]
+        defines = "\n".join(re.search(r'#define %s .*' % name, source).group(0)
+                            for name in ('MP3_DECODE_SLICE_US', 'MP3_DECODE_WINDOW', 'MP3_DECODE_BACKUP',
+                                         'MP3_DECODE_JUNK_MAX', 'MP3_DECODE_JUNK_TOTAL'))
+        code = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+extern "C" {
+#include "minimp3.h"
+int real_mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_sample_t *pcm,
+                             mp3dec_frame_info_t *info);
+}
+#define MIC_RATE 16000
+#define MALLOC_CAP_SPIRAM 1
+#define MALLOC_CAP_8BIT 2
+#define ESP_LOGI(...) ((void)0)
+''' + defines + r'''
+static int64_t clock_us;
+static int yields, allocs, fail_alloc;
+static size_t shrunk_to;
+static int64_t now_us() { return clock_us += 1000; }   /* each look at the clock: 1 ms of decoding */
+static void vTaskDelay(int ticks) { assert(ticks == 1); yields++; }
+static void *psram_alloc(size_t n) { return ++allocs == fail_alloc ? nullptr : malloc(n); }
+static void *heap_caps_realloc(void *p, size_t n, int caps) {
+    assert(caps & MALLOC_CAP_SPIRAM);
+    shrunk_to = n;
+    return realloc(p, n);
+}
+/* Every call into minimp3: how many, the most and the total it was given to search, and any 8 kHz frame it
+ * decoded. */
+static int calls, widest, decoded_8khz;
+static long given, searched;   /* searched: bytes a header-only call went past without a frame, or before one */
+static int skipped_8khz;       /* 8 kHz frames a header-only call found */
+extern "C" { int written_past_grbuf; }
+extern "C" int mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, mp3d_sample_t *pcm,
+                                   mp3dec_frame_info_t *info) {
+    calls++;
+    given += mp3_bytes;
+    if (mp3_bytes > widest) widest = mp3_bytes;
+    int samples = real_mp3dec_decode_frame(dec, mp3, mp3_bytes, pcm, info);
+    if (!pcm) searched += samples ? info->frame_offset : info->frame_bytes;
+    if (!pcm && samples && info->hz == 8000) skipped_8khz++;
+    if (pcm && info->frame_bytes && info->hz == 8000) decoded_8khz++;
+    return samples;
+}
+''' + resampler + resample + decode + r'''
+static size_t read_file(const char *path, uint8_t *buf, size_t cap) {
+    FILE *f = fopen(path, "rb");
+    assert(f);
+    size_t len = fread(buf, 1, cap, f);
+    fclose(f);
+    return len;
+}
+/* n copies of the file's frames (its tag left out), each behind a tag of `tag` bytes (0: none), with `zeros`
+ * zero bytes between copies. Returns the length. */
+static size_t join(uint8_t *out, const uint8_t *mp3, size_t len, int n, size_t tag, size_t zeros) {
+    size_t at = 0;
+    for (int i = 0; i < n; i++) {
+        if (i && zeros) {
+            memset(out + at, 0, zeros);
+            at += zeros;
+        }
+        if (tag) {
+            memcpy(out + at, "ID3\x04\x00\x00", 6);
+            size_t body = tag - 10;
+            out[at + 6] = (uint8_t)((body >> 21) & 0x7f);
+            out[at + 7] = (uint8_t)((body >> 14) & 0x7f);
+            out[at + 8] = (uint8_t)((body >> 7) & 0x7f);
+            out[at + 9] = (uint8_t)(body & 0x7f);
+            memset(out + at + 10, 0, body);
+            at += tag;
+        }
+        memcpy(out + at, mp3 + 45, len - 45);
+        at += len - 45;
+    }
+    return at;
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 5);
+    static uint8_t mp3[64 * 1024];
+    size_t len = read_file(argv[1], mp3, sizeof(mp3));
+    assert(len > 0 && len < sizeof(mp3));
+    const size_t big = MIC_RATE * 10;
+    int16_t *all, *pcm;
+    bool cut;
+    size_t n = mp3_decode_buf(mp3, len, big, &all, &cut);
+    assert(all && n > 4 * 1152 && n < big && !cut);
+    assert(shrunk_to == n * sizeof(int16_t));   /* the output kept is what was decoded */
+    assert(yields > 0);                         /* a long decode gives up the core */
+    /* Room for exactly all of it: all of it, not cut (no frame dropped for want of its estimate). */
+    size_t got = mp3_decode_buf(mp3, len, n, &pcm, &cut);
+    assert(pcm && got == n && !cut && !memcmp(pcm, all, n * sizeof(int16_t)));
+    free(pcm);
+    /* An ID3v1 tag after the last frame (128 bytes from "TAG"): the same sound as without it, not a frame short. */
+    static uint8_t with_id3v1[sizeof(mp3) + 128];
+    memcpy(with_id3v1, mp3, len);
+    memset(with_id3v1 + len, ' ', 128);
+    memcpy(with_id3v1 + len, "TAGA title", 10);
+    got = mp3_decode_buf(with_id3v1, len + 128, big, &pcm, &cut);
+    assert(pcm && got == n && !cut && !memcmp(pcm, all, n * sizeof(int16_t)));
+    free(pcm);
+    /* A cap whose bytes wrap: nothing, rather than a buffer too small. */
+    got = mp3_decode_buf(mp3, len, SIZE_MAX / 2 + 2, &pcm, &cut);
+    assert(!got && !pcm);
+    /* One sample short, and a cap inside a frame: what fits, cut. */
+    const size_t caps[] = {n - 1, n / 2 + 7, 1};
+    for (size_t i = 0; i < sizeof(caps) / sizeof(caps[0]); i++) {
+        got = mp3_decode_buf(mp3, len, caps[i], &pcm, &cut);
+        assert(pcm && got == caps[i] && cut && !memcmp(pcm, all, got * sizeof(int16_t)));
+        free(pcm);
+    }
+    /* Not an MP3: a buffer, no samples. */
+    static uint8_t junk[4096];
+    memset(junk, 0x55, sizeof(junk));
+    got = mp3_decode_buf(junk, sizeof(junk), big, &pcm, &cut);
+    assert(pcm && !got && !cut);
+    free(pcm);
+    /* The 8 kHz frame: decoded directly, minimp3 (with its g_scf_mixed[1] fix) stays inside grbuf; through
+     * mp3_decode_buf its header is read and the frame never decoded, so nothing lands past the 576 values. */
+    static uint8_t one[72];
+    assert(read_file(argv[2], one, sizeof(one)) == 72);
+    static mp3dec_t raw;
+    static mp3d_sample_t raw_pcm[MINIMP3_MAX_SAMPLES_PER_FRAME];
+    mp3dec_frame_info_t raw_info;
+    mp3dec_init(&raw);
+    written_past_grbuf = 0;
+    assert(real_mp3dec_decode_frame(&raw, one, sizeof(one), raw_pcm, &raw_info) == 576 && raw_info.hz == 8000);
+    assert(!written_past_grbuf);
+    calls = decoded_8khz = written_past_grbuf = 0;
+    got = mp3_decode_buf(one, sizeof(one), big, &pcm, &cut);
+    assert(pcm && !got && !cut && calls == 1 && !decoded_8khz && !written_past_grbuf);
+    free(pcm);
+    /* 512 KB of near-headers: searched a window at a time, never a call given more, and given up after
+     * MP3_DECODE_JUNK_MAX bytes without a frame: three windows, not the whole file. */
+    static uint8_t near[512 * 1024];
+    assert(read_file(argv[3], near, sizeof(near)) == sizeof(near));
+    calls = widest = 0;
+    given = searched = 0;
+    got = mp3_decode_buf(near, sizeof(near), big, &pcm, &cut);
+    assert(pcm && !got && cut);
+    assert(widest == MP3_DECODE_WINDOW && calls <= 4 && given <= 4L * MP3_DECODE_WINDOW);
+    assert(searched <= MP3_DECODE_JUNK_MAX + MP3_DECODE_WINDOW);
+    free(pcm);
+    /* Near-headers with 8 kHz frames after every 6,000 bytes: what's before each 8 kHz frame counts, so the search
+     * stops as soon. */
+    assert(read_file(argv[4], near, sizeof(near)) == sizeof(near));
+    calls = 0;
+    searched = 0;
+    int found_8khz = 0;
+    for (size_t at = 0; at + 4 <= sizeof(near); at++) found_8khz += !memcmp(near + at, "\xff\xe3\x18\x00", 4);
+    assert(found_8khz > 500);
+    got = mp3_decode_buf(near, sizeof(near), big, &pcm, &cut);
+    assert(pcm && !got && cut && !decoded_8khz && skipped_8khz > 0);
+    assert(searched <= MP3_DECODE_JUNK_MAX + MP3_DECODE_WINDOW && calls <= 64);
+    free(pcm);
+    /* Contiguous frames that produce no samples count too: 512 KB of 8 kHz frames, and of Layer III
+     * frames minimp3 refuses (11,025 Hz, side info it won't take), each stop at the junk limit. */
+    for (int kind = 0; kind < 2; kind++) {
+        size_t frame_len = kind ? 52 : 72;
+        for (size_t at = 0; at < sizeof(near); at++) {
+            near[at] = kind && at % frame_len == 5 ? 0xFF : kind && at % frame_len == 6 ? 0xFF : 0;
+        }
+        for (size_t at = 0; at + 4 <= sizeof(near); at += frame_len) {
+            memcpy(near + at, kind ? "\xff\xe3\x10\xc0" : "\xff\xe3\x18\x00", 4);
+        }
+        calls = 0;
+        got = mp3_decode_buf(near, sizeof(near), big, &pcm, &cut);
+        assert(pcm && !got && cut && calls <= 1500);
+        free(pcm);
+    }
+    static uint8_t joined[512 * 1024];
+    const size_t room = 10 * MIC_RATE * 6;
+    int16_t *ref;
+    bool ref_cut;
+    /* Twelve files joined, each behind a 6 KB tag (72 KB of tags, more than MP3_DECODE_JUNK_TOTAL): each tag is
+     * skipped by its size, and all of it decodes as the files joined without tags do. */
+    size_t plain = join(joined, mp3, len, 12, 0, 0);
+    size_t want = mp3_decode_buf(joined, plain, room, &ref, &ref_cut);
+    assert(ref && want > 11 * n && !ref_cut);
+    size_t tagged = join(joined, mp3, len, 12, 6 * 1024, 0);
+    got = mp3_decode_buf(joined, tagged, room, &pcm, &cut);
+    assert(pcm && got == want && !cut && !memcmp(pcm, ref, want * sizeof(int16_t)));
+    free(pcm);
+    free(ref);
+    /* 40 KB of zeros between two copies: the search stops at MP3_DECODE_JUNK_MAX, the second copy unread, cut.
+     * (minimp3 takes a frame followed by zeros only at the end of what it's given: each copy before a gap is
+     * short of its last frame, 384 samples here.) */
+    const size_t last = 384;
+    size_t gapped = join(joined, mp3, len, 2, 0, 40 * 1024);
+    got = mp3_decode_buf(joined, gapped, room, &pcm, &cut);
+    assert(pcm && cut && got == n - last);
+    free(pcm);
+    /* Six copies with 31 KB of zeros between: each gap is under MP3_DECODE_JUNK_MAX (the count starts again at
+     * every frame), but three of them pass MP3_DECODE_JUNK_TOTAL: three copies, cut. */
+    gapped = join(joined, mp3, len, 6, 0, 31 * 1024);
+    got = mp3_decode_buf(joined, gapped, room, &pcm, &cut);
+    assert(pcm && cut && got + 3 * last + 24 >= 3 * n && got <= 3 * n + 24);
+    free(pcm);
+    /* Ten bytes inside a frame's audio shaped like an ID3v2 header but with no real version (2.5.0): not a
+     * tag, so nothing is skipped and every frame decodes. */
+    memcpy(joined, mp3, len);
+    memcpy(joined + 2005, "ID3\x05\x00\x00\x00\x01\x00\x00", 10);
+    got = mp3_decode_buf(joined, len, room, &pcm, &cut);
+    assert(pcm && !cut && got == n);
+    free(pcm);
+    /* A v2.3 tag with the flag v2.4 uses for a footer: no footer, so nothing of the first frame is skipped. */
+    memcpy(joined, mp3, len);
+    joined[3] = 3;
+    joined[5] = 0x10;
+    got = mp3_decode_buf(joined, len, big, &pcm, &cut);
+    assert(pcm && got == n && !cut && !memcmp(pcm, all, n * sizeof(int16_t)));
+    free(pcm);
+    /* The file behind zeros that put its first frames across the first window's end: every sample, as without
+     * them. The ID3 tag is behind the zeros too, so it's searched, not skipped. */
+    static uint8_t padded[64 * 1024];
+    for (size_t zeros = MP3_DECODE_WINDOW - 400; zeros <= MP3_DECODE_WINDOW + 16; zeros++) {
+        memset(padded, 0, zeros);
+        memcpy(padded + zeros, mp3, len);
+        got = mp3_decode_buf(padded, zeros + len, big, &pcm, &cut);
+        assert(pcm && got == n && !memcmp(pcm, all, n * sizeof(int16_t)));
+        free(pcm);
+    }
+    /* Its first two frames alone (a 381-byte chime, tag included), likewise. */
+    const size_t chime = 45 + 192 + 144;
+    int16_t *alone;
+    size_t two = mp3_decode_buf(mp3, chime, big, &alone, &cut);
+    assert(alone && two > 0);
+    for (size_t zeros = MP3_DECODE_WINDOW - 600; zeros <= MP3_DECODE_WINDOW + 16; zeros++) {
+        memset(padded, 0, zeros);
+        memcpy(padded + zeros, mp3, chime);
+        got = mp3_decode_buf(padded, zeros + chime, big, &pcm, &cut);
+        assert(pcm && got == two && !memcmp(pcm, alone, two * sizeof(int16_t)));
+        free(pcm);
+    }
+    free(alone);
+    /* An ID3v2 tag larger than MP3_DECODE_JUNK_MAX (cover art) is skipped by its size, not searched. */
+    const size_t tag = 40 * 1024;
+    memcpy(padded, mp3, 10);
+    padded[6] = (uint8_t)(((tag - 10) >> 21) & 0x7f);
+    padded[7] = (uint8_t)(((tag - 10) >> 14) & 0x7f);
+    padded[8] = (uint8_t)(((tag - 10) >> 7) & 0x7f);
+    padded[9] = (uint8_t)((tag - 10) & 0x7f);
+    memcpy(padded + 10, mp3 + 10, 35);
+    memset(padded + 45, 0, tag - 45);
+    memcpy(padded + tag, mp3 + 45, len - 45);
+    got = mp3_decode_buf(padded, tag + len - 45, big, &pcm, &cut);
+    assert(pcm && got == n && !memcmp(pcm, all, n * sizeof(int16_t)));
+    free(pcm);
+    /* The real file again, all its calls inside the window too. */
+    widest = 0;
+    got = mp3_decode_buf(mp3, len, big, &pcm, &cut);
+    assert(pcm && got == n && widest <= MP3_DECODE_WINDOW);
+    free(pcm);
+    /* A deadline stops it between frames, cut (the fake clock moves 1 ms a look). */
+    got = mp3_decode_buf(mp3, len, big, &pcm, &cut, clock_us + 3000);
+    assert(pcm && got < n && cut);
+    free(pcm);
+    /* Out of memory, any of its four allocations: no buffer at all. */
+    for (fail_alloc = 1; fail_alloc <= 4; fail_alloc++) {
+        allocs = 0;
+        got = mp3_decode_buf(mp3, len, big, &pcm, &cut);
+        assert(!pcm && !got);
+    }
+    free(all);
+    puts("mp3 decode: ok");
+    return 0;
+}
+'''
+        (out / 'decode.cpp').write_text(code)
+        cc = shlex.split(os.environ.get('CC', 'cc'))
+        cxx = shlex.split(os.environ.get('CXX', 'c++'))
+        sanitizers = sanitizer_flags('-fno-sanitize-recover=undefined')
+        steps = [
+            # minimp3's own decode_frame under another name, so the harness's wrapper sees every call.
+            [*cc, '-std=c11', '-O1', '-w', *sanitizers, '-Dmp3dec_decode_frame=real_mp3dec_decode_frame',
+             '-I', str(out / 'canary'),
+             '-c', str(ROOT / 'components/minimp3/src/minimp3.c'), '-o', str(out / 'minimp3.o')],
+            # The fake ESP_LOGI drops its arguments.
+            [*cxx, '-std=gnu++17', '-Wall', '-Wextra', '-Werror', '-Wno-unused-but-set-variable', *sanitizers,
+             '-I', str(ROOT / 'components/minimp3/include'),
+             str(out / 'decode.cpp'), str(out / 'minimp3.o'), '-o', str(out / 'decode')],
+        ]
+        for step in steps:
+            result = subprocess.run(step, capture_output=True, text=True)
+            if result.returncode:
+                raise AssertionError(result.stdout + result.stderr)
+        cls.binary = out / 'decode'
+
+    def test_the_8khz_frame_is_the_mixed_block_case(self):
+        # MPEG-2.5 (version bits 00), Layer III, 8 kb/s at 8 kHz, stereo; each channel's side info sets window
+        # switching, block type 2 (short) and the mixed-block flag.
+        frame = self.frame_8khz_mixed()
+        self.assertEqual((len(frame), frame[:4].hex()), (72, 'ffe31800'))
+        bits = ''.join(format(b, '08b') for b in frame[4:21])
+        at = 10
+        for _ in range(2):
+            at += 12 + 9 + 8 + 9
+            self.assertEqual(bits[at:at + 4], '1101')
+            at += 4 + 10 + 9 + 2
+
+    def test_cut_only_when_samples_are_left_out_8khz_refused_and_each_search_bounded(self):
+        # Also: test_reply.mp3 with an ID3v1 tag appended decodes to the same samples as without it.
+        result = subprocess.run([str(self.binary), str(ROOT / 'components/muse/test_reply.mp3'),
+                                 str(self.files / '8khz.mp3'), str(self.files / 'headers.mp3'),
+                                 str(self.files / 'headers8k.mp3')],
+                                capture_output=True, text=True, timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('mp3 decode: ok', result.stdout)

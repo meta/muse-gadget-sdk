@@ -35,6 +35,7 @@
 #include "muse_icons.h"
 #include "muse_input.h"
 #include "muse_link.h"
+#include "muse_pixel.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_status_conn.h"
@@ -42,6 +43,7 @@
 #include "muse_touch.h"
 #include "muse_type.h"
 #include "muse_ui.h"
+#include "muse_voice.h"
 #include "muse_vol_show.h"
 #include "muse_wifi.h"
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
@@ -170,6 +172,7 @@ void muse_home_geom(int w, int h, bool round, int corner_px, muse_home_geom_t *g
         if (0.45 * s <= 64 * c && 64 * c <= 0.55 * s) cell = c;
     }
     if (!cell) cell = clampi((int)(0.55 * s / 64), 1, 11);
+    if (64 * cell > MUSE_PIXEL_MAX_PX) cell = MUSE_PIXEL_MAX_PX / 64;   /* the largest the renderer draws */
     g->muse_px = 64 * cell;
     g->hold_d = pr(216.0 / 466.0 * s);
     g->button_d = clampi((int)ceil(92 * k), 44, 1000);
@@ -212,18 +215,28 @@ static top_state_t s_wifi_state = TOP_OFF, s_bt_state = TOP_OFF;
  * the top row, before Wi-Fi and Bluetooth, for as long as it lasts. */
 static lv_obj_t *s_top_mute;
 static bool s_muted;
+/* Muse's sound playing (sound.play): a speaker, first in the row, while it plays. */
+static lv_obj_t *s_top_sound;
+static bool s_sound;
 static lv_timer_t *s_flash_timer;
 static bool s_flash_on = true;
 
-/* The board's Muse build uses Wi-Fi (the BLE-only builds never show it).
- * Weak: the simulator says per board. */
-__attribute__((weak)) bool muse_home_wifi_build(void)
-{
+/* The board's Muse build uses Wi-Fi (the BLE-only builds never show it). A
+ * program with more than one board in it (the simulator) sets it per board. */
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
-    return false;
+static bool s_wifi_build;
 #else
-    return true;
+static bool s_wifi_build = true;
 #endif
+
+void muse_home_set_wifi_build(bool wifi)
+{
+    s_wifi_build = wifi;
+}
+
+bool muse_home_wifi_build(void)
+{
+    return s_wifi_build;
 }
 
 static void build_battery(lv_obj_t *p, int x, int y)
@@ -273,14 +286,14 @@ static lv_obj_t *top_icon(lv_obj_t *p, muse_icon_t icon)
 static void top_layout(void)
 {
     const muse_home_geom_t *g = &s_g;
-    lv_obj_t *icons[3] = { s_muted ? s_top_mute : NULL, s_wifi_state != TOP_OFF ? s_top_wifi : NULL,
-                           s_bt_state != TOP_OFF ? s_top_bt : NULL };
+    lv_obj_t *icons[4] = { s_sound ? s_top_sound : NULL, s_muted ? s_top_mute : NULL,
+                           s_wifi_state != TOP_OFF ? s_top_wifi : NULL, s_bt_state != TOP_OFF ? s_top_bt : NULL };
     int total = g->batt_w + g->nub_gap + g->nub_w;
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         if (icons[i]) total += lv_image_get_src_width(icons[i]) + g->top_gap;
     }
     int x = (int)lround(s_w / 2.0 - total / 2.0);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 4; i++) {
         if (!icons[i]) continue;
         int iw = lv_image_get_src_width(icons[i]), ih = lv_image_get_src_height(icons[i]);
         lv_obj_set_pos(icons[i], x, g->batt_top + (g->batt_h - ih) / 2);
@@ -323,6 +336,9 @@ static void top_layout(void)
 
 static void top_show(void)
 {
+    if (s_top_sound) {
+        lv_obj_set_flag(s_top_sound, LV_OBJ_FLAG_HIDDEN, !s_sound);
+    }
     if (s_top_mute) {
         lv_obj_set_flag(s_top_mute, LV_OBJ_FLAG_HIDDEN, !s_muted);   /* steady, never flashing */
     }
@@ -373,14 +389,19 @@ static void top_tick(void)
                                                                              : TOP_FLASH;
     }
     bool muted = s_top_mute && muse_vol_muted(muse_settings_speaker_on(), muse_settings_volume());
+    bool sound = s_top_sound && !muted && muse_voice_sound_playing();   /* muted says it alone */
     bool relayout = (bt == TOP_OFF) != (s_bt_state == TOP_OFF) || (wifi == TOP_OFF) != (s_wifi_state == TOP_OFF) ||
-                    muted != s_muted;
+                    muted != s_muted || sound != s_sound;
     if (muted != s_muted) {
         ESP_LOGI(TAG, "top row: muted icon %s", muted ? "on" : "off");
+    }
+    if (sound != s_sound) {
+        ESP_LOGI(TAG, "top row: sound icon %s", sound ? "on" : "off");
     }
     s_bt_state = bt;
     s_wifi_state = wifi;
     s_muted = muted;
+    s_sound = sound;
     if (relayout) {
         top_layout();
     }
@@ -405,6 +426,8 @@ static void build_top_row(lv_obj_t *p)
     s_top_bt = top_icon(p, MUSE_ICON_BLUETOOTH);
     s_top_mute = muse_board->audio_init ? top_icon(p, MUSE_ICON_VOLUME_OFF) : NULL;   /* a muted speaker */
     s_muted = false;
+    s_top_sound = muse_board->audio_init ? top_icon(p, MUSE_ICON_VOLUME_UP) : NULL;   /* Muse's sound playing */
+    s_sound = false;
     /* The charging bolt: an 18 px box at 360 px (5 % of S), #C8C8C8. */
     s_bolt = NULL;
     const lv_image_dsc_t *bolt = muse_icon(MUSE_ICON_CHARGING, (int)lround(18.0 * s_g.short_side / 360.0));
@@ -452,9 +475,11 @@ void muse_ui_notify_low_battery(int pct, muse_battery_level_t level)
 {
     (void)pct;
     if (level == MUSE_BATTERY_LEVEL_WARN10) {
-        muse_state_set_caption("Low battery");
+        /* Once per discharge: an owner's caption, which research activity and
+         * a pending hint never cost the user (muse_state.h). */
+        (void)muse_state_set_caption_owned("Low battery");
     } else if (level == MUSE_BATTERY_LEVEL_CRITICAL) {
-        muse_state_set_caption("Battery empty, turning off");
+        (void)muse_state_set_caption_owned("Battery empty, turning off");
     }
 }
 
@@ -1221,13 +1246,29 @@ void muse_home_tick(const muse_home_state_t *st)
     }
     set_label(s_time, buf);
 
-    /* The state line: a fresh caption, else the link's state, else the date. */
+    /* The state line: a fresh caption, else the link's state, else the date.
+     * The read stays unconditional, so a reply caption's turn flag is taken
+     * when it is written (the locked home hides a turn's reply whenever it
+     * shows); covered (Settings, the keypad, an app, an image over the face),
+     * the display window and a pending hint's stay start at the first show,
+     * and a repeated write of the same text re-arms the window. */
     uint32_t now = lv_tick_get();
+    static bool s_caption_waiting;
+    static uint32_t s_caption_writes_seen;
+    uint32_t writes = muse_state_caption_writes();
+    bool rewritten = writes != s_caption_writes_seen;
+    s_caption_writes_seen = writes;
     if (muse_state_caption(s_caption, sizeof(s_caption), &s_caption_version)) {
-        s_caption_at = now;
         muse_mode_t m = muse_state_mode(NULL);
         s_caption_turn = m == MUSE_MODE_THINKING || m == MUSE_MODE_SPEAKING;
         muse_text_sentence_case(s_caption);   /* captions in sentence case */
+        s_caption_waiting = true;
+    } else if (rewritten && s_caption[0]) {
+        s_caption_waiting = true;   /* written again, the same text: asked again */
+    }
+    if (st->on_show && s_caption_waiting) {
+        s_caption_at = now;
+        s_caption_waiting = false;
     }
     const char *line;
     uint32_t color = COLOR_DIM;
@@ -1240,6 +1281,9 @@ void muse_home_tick(const muse_home_state_t *st)
     if (s_caption[0] && lv_tick_diff(now, s_caption_at) < CAPTION_SHOW_MS && !(s_locked && s_caption_turn)) {
         line = s_caption;
         color = COLOR_TEXT;
+        if (st->on_show) {
+            muse_state_caption_shown();   /* the state line has it on show: a pending hint's stay runs */
+        }
     } else if (!st->token) {
         line = "";   /* not set up: the name has the date line */
     } else if (st->link) {

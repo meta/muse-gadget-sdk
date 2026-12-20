@@ -33,6 +33,7 @@
 #include "esp_system.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "mbedtls/platform_util.h"
 #include "sdkconfig.h"
 #if CONFIG_ESP_HOSTED_ENABLED
 #include "esp_wifi.h"
@@ -64,6 +65,7 @@
 #include "muse_voice.h"
 #include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
+#include "muse_wifi_portal.h"
 #include "network_proxy.h"
 #if CONFIG_MUSE_APP_VIEW
 #include "muse_app_view.h"
@@ -229,6 +231,18 @@ static int s_text_scale = 466;
 static lv_obj_t *s_tile;
 static lv_obj_t *s_current;
 static lv_obj_t *s_proxy;
+#if CONFIG_MUSE_WIFI_PORTAL
+static lv_obj_t *s_portal, *s_phone_list;
+static muse_portal_state_t s_phone_state;
+static unsigned s_phone_left;
+static bool s_phone_started;
+static lv_obj_t *s_phone_timer;
+/* The proposal the page asks about (muse_portal_view_t.proposal), whether its Join is on show for it (a showing
+ * reported, muse_portal_shown) or asked to be (muse_ui_settings_prompt_ask), and Join's touch under way: down as one
+ * that may approve, where it was last seen up, on which proposal (on_phone_confirm). */
+static uint32_t s_phone_proposal, s_join_seq, s_join_proposal;
+static bool s_phone_on_show, s_phone_asked, s_join_down;
+#endif
 static char s_proxy_ssid[MUSE_SSID_MAX + 1];
 static network_proxy_config_t s_proxy_edit;
 static lv_obj_t *s_proxy_mode, *s_proxy_host, *s_proxy_port, *s_proxy_user, *s_proxy_pass, *s_proxy_status;
@@ -929,6 +943,11 @@ static lv_obj_t *dev_row(lv_obj_t *list, const char *text)
     return label(c, s_font_value, COLOR_ACCENT, "");
 }
 
+/* ---- The firmware's last reset and restart ----
+ * With CONFIG_MUSE_SETTINGS_RESTART_HOOKS the firmware defines both, in any of its files, and there are no defaults
+ * here: a default would satisfy the link, and hooks in a file nothing else needs would be left out. Off, as on every
+ * board here, these: */
+#if !CONFIG_MUSE_SETTINGS_RESTART_HOOKS
 /* Why the chip last reset, for About. */
 static const char *reset_name(esp_reset_reason_t r)
 {
@@ -946,16 +965,16 @@ static const char *reset_name(esp_reset_reason_t r)
     }
 }
 
-/* The firmware's own record (muse_restart) may replace this with more detail. */
-__attribute__((weak)) const char *muse_settings_ui_last_reset(void)
+const char *muse_settings_ui_last_reset(void)
 {
     return reset_name(esp_reset_reason());
 }
 
-__attribute__((weak)) void muse_settings_ui_restart(void)
+void muse_settings_ui_restart(void)
 {
     muse_restart_soon(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one, off LVGL's stack */
 }
+#endif
 
 /* ---------- navigation ---------- */
 
@@ -979,6 +998,9 @@ static void drop(lv_obj_t *p)
     lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
                                  &s_facep, &s_proxy,
+#if CONFIG_MUSE_WIFI_PORTAL
+                                 &s_portal,
+#endif
 #if CONFIG_MUSE_UI_THEME
                                  &s_appearance,
 #endif
@@ -1006,6 +1028,9 @@ static void drop_all_but(lv_obj_t *keep)
     lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
                                  &s_facep, &s_proxy,
+#if CONFIG_MUSE_WIFI_PORTAL
+                                 &s_portal,
+#endif
 #if CONFIG_MUSE_UI_THEME
                                  &s_appearance,
 #endif
@@ -1026,6 +1051,9 @@ static void show(lv_obj_t *p)
     if (prev == p) {
         return;
     }
+#if CONFIG_MUSE_WIFI_PORTAL
+    if (prev && prev == s_portal) muse_portal_cancel();
+#endif
     if (prev) {
         lv_obj_add_flag(prev, LV_OBJ_FLAG_HIDDEN);
     }
@@ -1067,6 +1095,12 @@ static void go_back(void)
 {
     if (s_current == s_text) {
         close_text();
+#if CONFIG_MUSE_WIFI_PORTAL
+    } else if (s_current == s_portal) {
+        lv_obj_t *prev = s_portal;
+        show(s_wifi);
+        drop(prev);
+#endif
     } else if (s_current == s_proxy) {
         lv_obj_t *prev = s_proxy;
         network_proxy_wipe(&s_proxy_edit, sizeof(s_proxy_edit));
@@ -1144,7 +1178,7 @@ static void on_text_ready(lv_event_t *e)
         done(text);
     }
     if (text) {
-        memset(text, 0, strlen(text));
+        mbedtls_platform_zeroize(text, strlen(text));
         free(text);
     }
 }
@@ -1348,6 +1382,182 @@ static void open_text(const char *title, const char *initial, bool password, int
 }
 
 /* ---------- Wi-Fi ---------- */
+
+#if CONFIG_MUSE_WIFI_PORTAL
+static const char *phone_message(muse_portal_state_t state)
+{
+    switch (state) {
+    case PORTAL_REQUEST: return "Starting phone setup...";
+    case PORTAL_SCAN: return "Looking for nearby networks...";
+    case PORTAL_JOIN: return "Checking the connection...";
+    case PORTAL_SAVED: return "Connected and saved.\nYour phone can leave setup.";
+    case PORTAL_FAILED: return "Could not connect. Check the network name and password, then try again.";
+    case PORTAL_EXPIRED: return "Setup timed out. Go back and start again for a new code.";
+    case PORTAL_CANCELLED: return "Setup cancelled.";
+    case PORTAL_BUSY: return "Turn on Wi-Fi and finish any calls or scans before trying again.";
+    case PORTAL_STORAGE: return "Could not save the network.";
+    default: return "Could not start setup. Go back and try again.";
+    }
+}
+
+/* Join takes a tap, as a setup prompt's Confirm does (muse_ui.c on_pair_ok): a finger on the panel that went down
+ * on it and lifts on it, never a bench press, a Nordic UART line's or the cable mirror's (on a release build), and only
+ * if it went down after this proposal's Join was on show (muse_portal_confirm). */
+static void on_phone_confirm(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        s_join_down = muse_ui_touch_confirms(&s_join_seq);
+        s_join_proposal = s_phone_proposal;
+        if (!s_join_down) {
+            ESP_LOGW("muse_settings_ui", "phone setup: a real press is needed");
+        }
+        return;
+    }
+    bool down = s_join_down;
+    s_join_down = false;
+    uint32_t seq;
+    if (code != LV_EVENT_CLICKED || !down || !muse_ui_touch_confirms(&seq)) {
+        return;   /* PRESS_LOST, or not a real touch's tap */
+    }
+    lv_point_t pt;
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) {
+        return;
+    }
+    lv_indev_get_point(indev, &pt);
+    if (!lv_obj_hit_test(lv_event_get_current_target(e), &pt)) {
+        return;   /* let go off the control: no tap */
+    }
+    if (muse_ui_settings_prompt_covered() || !muse_portal_confirm(s_join_proposal, s_join_seq)) {
+        ESP_LOGI("muse_settings_ui", "phone setup: a press that began before Join was on show approves nothing");
+    }
+}
+
+/* Join is on the panel for the proposal the page shows, as of showing seq (muse_ui_settings_prompt_ask). */
+static void on_phone_join_shown(uint32_t seq)
+{
+    s_phone_asked = false;
+    if (s_current != s_portal || s_phone_state != PORTAL_CONFIRM) {
+        return;
+    }
+    s_phone_on_show = true;
+    muse_portal_shown(s_phone_proposal, seq);
+}
+
+/* While the page asks: Join arms once it's on the panel, and disarms while anything covers it (a press then, or one
+ * that went down before it showed again, approves nothing). */
+static void sync_phone_join(void)
+{
+    if (s_phone_state != PORTAL_CONFIRM) {
+        if (s_phone_asked) {
+            muse_ui_settings_prompt_ask(NULL);
+        }
+        s_phone_on_show = s_phone_asked = false;
+    } else if (muse_ui_settings_prompt_covered()) {
+        if (s_phone_on_show || s_phone_asked) {
+            muse_portal_shown(s_phone_proposal, 0);
+            muse_ui_settings_prompt_ask(NULL);
+            s_phone_on_show = s_phone_asked = false;
+        }
+    } else if (!s_phone_on_show && !s_phone_asked) {
+        s_phone_asked = true;
+        muse_ui_settings_prompt_ask(on_phone_join_shown);
+    }
+}
+
+static void tick_phone(void)
+{
+    if (!s_phone_started) return;
+    muse_portal_view_t v;
+    muse_portal_view(&v);
+    // Input is on the phone. Reset the independent 30-second LVGL menu
+    // timer while setting up, and once on completion to show the result.
+    // The hotspot has its own fixed deadline and Back still cancels it.
+    // Another proposal asking is a new page too: Join is for the one it shows.
+    bool changed = v.state != s_phone_state || (v.state == PORTAL_CONFIRM && v.proposal != s_phone_proposal);
+    if (changed || muse_portal_active()) lv_display_trigger_activity(lv_display_get_default());
+    if (changed) {
+        s_phone_state = v.state;
+        lv_obj_clean(s_phone_list);
+        s_phone_timer = NULL;
+        if (s_phone_asked) {
+            muse_ui_settings_prompt_ask(NULL);   /* the last proposal's Join, if still waiting for its frame */
+        }
+        s_phone_on_show = s_phone_asked = s_join_down = false;
+        s_phone_proposal = v.state == PORTAL_CONFIRM ? v.proposal : 0;
+        if (v.state == PORTAL_READY && v.key[0]) {
+            s_phone_timer = note(s_phone_list, "");
+            s_phone_left = UINT32_MAX;
+            lv_obj_t *qr = lv_qrcode_create(s_phone_list);
+            char text[96];
+            snprintf(text, sizeof(text), "WIFI:T:WPA;S:%s;P:%s;;", v.ssid, v.key);
+            if (qr) {
+                lv_qrcode_set_size(qr, 192);
+                lv_qrcode_set_quiet_zone(qr, true);
+                lv_qrcode_set_dark_color(qr, lv_color_black());
+                lv_qrcode_set_light_color(qr, lv_color_white());
+                if (lv_qrcode_update(qr, text, strlen(text)) != LV_RESULT_OK) lv_obj_delete(qr);
+            }
+            snprintf(text, sizeof(text), "%s\nPassword: %s", v.ssid, v.key);
+            note(s_phone_list, text);
+            network_proxy_wipe(text, sizeof(text));
+            note(s_phone_list, "No page? Open http://192.168.4.1\nBack to cancel");
+        } else if (v.state == PORTAL_CONFIRM) {
+            note(s_phone_list, "Join this Wi-Fi network?");
+            note(s_phone_list, v.ssid);
+            note(s_phone_list, v.has_password ? "Password supplied" : "No password");
+            lv_obj_t *join = button(s_phone_list, "Join network", COLOR_ACCENT, on_phone_confirm, NULL);
+            lv_obj_add_event_cb(join, on_phone_confirm, LV_EVENT_PRESSED, NULL);
+            lv_obj_add_event_cb(join, on_phone_confirm, LV_EVENT_PRESS_LOST, NULL);
+            note(s_phone_list, "Back to cancel");
+            s_phone_timer = note(s_phone_list, "");
+            s_phone_left = UINT32_MAX;
+        } else {
+            note(s_phone_list, phone_message(v.state));
+        }
+    }
+    sync_phone_join();
+    // From the tap to the result the display stays awake, whatever its sleep
+    // setting: a setup queued behind the keeper's join, its scan, the QR,
+    // the confirmation and the join (asleep, the keeper takes it as cancelled).
+    if (v.state >= PORTAL_REQUEST && v.state <= PORTAL_JOIN) {
+        static int64_t next_poke;
+        int64_t now = esp_timer_get_time();
+        if (now >= next_poke) {
+            muse_state_poke();
+            next_poke = now + 1000000;
+        }
+    }
+    if (s_phone_timer && v.remaining != s_phone_left) {
+        s_phone_left = v.remaining;
+        char timer[56];
+        snprintf(timer, sizeof(timer), "%s  %u:%02u",
+                 v.state == PORTAL_CONFIRM ? "Confirm within" : "Join with your phone",
+                 v.remaining / 60, v.remaining % 60);
+        lv_label_set_text(s_phone_timer, timer);
+    }
+    network_proxy_wipe(&v, sizeof(v));
+}
+
+static void on_phone_portal(lv_event_t *e)
+{
+    (void)e;
+    s_portal = page(s_tile, "Phone setup", true, &s_phone_list);
+    lv_obj_set_style_pad_row(s_phone_list, 6, 0);
+    s_phone_state = PORTAL_IDLE;
+    s_phone_timer = NULL;
+    muse_ui_settings_prompt_ask(NULL);
+    s_phone_on_show = s_phone_asked = s_join_down = false;
+    show(s_portal);
+    s_phone_started = muse_settings_wifi_on() && muse_portal_start();
+    if (!s_phone_started) {
+        note(s_phone_list, muse_settings_wifi_on() ? phone_message(PORTAL_BUSY) : "Turn on Wi-Fi first.");
+        return;
+    }
+    tick_phone();
+}
+#endif
 
 static void on_wifi_sw(lv_event_t *e)
 {
@@ -1605,6 +1815,10 @@ static void build_wifi_page(lv_obj_t *tile)
     s_forget_armed = -1;
     s_wifi_sw = switch_row(list, "Wi-Fi", muse_settings_wifi_on(), on_wifi_sw);
     s_wifi_status = note(list, "");
+#if CONFIG_MUSE_WIFI_PORTAL
+    button(list, "Set up with phone", COLOR_ACCENT, on_phone_portal, NULL);
+    note(list, "Pauses Muse for up to 3 minutes.");
+#endif
 
     s_wifi_saved = column(list);
     s_wifi_scan_btn = button(list, LV_SYMBOL_REFRESH "  Scan for networks", COLOR_ACCENT, on_wifi_scan, &s_wifi_scan_lbl);
@@ -1725,7 +1939,7 @@ static void on_muse_token(lv_event_t *e)
 static void on_muse_test(lv_event_t *e)
 {
     (void)e;
-    muse_hatch_test();
+    muse_chat_test();
 }
 
 /* Two taps within a few seconds: this wipes Wi-Fi and the Muse app pairing. */
@@ -1760,22 +1974,22 @@ static void build_muse_page(lv_obj_t *tile)
 static void tick_muse(void)
 {
     char link[96];
-    const char *paired = !muse_link_hatch_linked()    ? "not paired"
+    const char *paired = !muse_link_vm_linked()    ? "not paired"
                          : muse_link_sdk_token_changed() ? "paired with another SDK token, pair again to use this one"
                                                          : "paired";
     snprintf(link, sizeof(link), T("Muse app: %s\n%s"), T(paired), T(muse_link_state_name(muse_link_state())));
     set_text(s_link_status, link);
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
+    muse_chat_status_t h;
+    muse_chat_status(&h);
     char buf[96];
     if (h.detail[0]) {
-        snprintf(buf, sizeof(buf), "%s\n%s", T(muse_hatch_state_name(h.state)), h.detail);
+        snprintf(buf, sizeof(buf), "%s\n%s", T(muse_chat_state_name(h.state)), h.detail);
     } else {
-        strlcpy(buf, muse_hatch_state_name(h.state), sizeof(buf));
+        strlcpy(buf, muse_chat_state_name(h.state), sizeof(buf));
     }
     set_text(s_muse_status, buf);
-    muse_theme_set_style_text_color(s_muse_status, lv_color_hex(h.state == MUSE_HATCH_REACHABLE ? COLOR_OK :
-                                                             h.state == MUSE_HATCH_UNREACHABLE ? COLOR_WARN : COLOR_DIM), 0);
+    muse_theme_set_style_text_color(s_muse_status, lv_color_hex(h.state == MUSE_CHAT_REACHABLE ? COLOR_OK :
+                                                             h.state == MUSE_CHAT_UNREACHABLE ? COLOR_WARN : COLOR_DIM), 0);
 
     char host[MUSE_HOST_MAX + 1], vm[MUSE_VM_MAX + 1];
     muse_settings_server_host(host);
@@ -1789,13 +2003,13 @@ static void tick_muse(void)
     /* One set here, else the one it connected to. */
     set_text(s_muse_vm, vm[0] ? vm : h.vm_id[0] ? h.vm_id : "Not set");
     /* The device token is a credential, so none of it shows. Pairing stores one
-     * (muse_link_hatch_linked); one typed in here overrides it. */
+     * (muse_link_vm_linked); one typed in here overrides it. */
     if (s_token_bad_us && esp_timer_get_time() - s_token_bad_us < 5000000) {
         set_text(s_muse_token, "Not saved");   /* the store refused it */
     } else {
         s_token_bad_us = 0;
         set_text(s_muse_token, muse_settings_device_token_len() ? "Set here" :
-                                muse_link_hatch_linked() ? "Set" : "Not set");
+                                muse_link_vm_linked() ? "Set" : "Not set");
     }
     /* None of the SDK token shows (a screenshot ends up in a transcript):
      * whether one is set, its length and the start of its SHA-256 on a second
@@ -3767,9 +3981,9 @@ static void tick_home(void)
         set_text(s_home_wifi, w.state == MUSE_WIFI_CONNECTED ? w.ssid : WIFI_VALUES[w.state]);
     }
 
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
-    set_text(s_home_muse, muse_hatch_state_name(h.state));
+    muse_chat_status_t h;
+    muse_chat_status(&h);
+    set_text(s_home_muse, muse_chat_state_name(h.state));
 
     muse_ble_status_t b;
     muse_ble_status(&b);
@@ -3964,6 +4178,9 @@ void muse_settings_ui_tick(bool visible)
         muse_voice_set_monitor(visible && s_current == s_sound && !muse_board->epaper && !screen_only());
     }
     if (!visible) {
+#if CONFIG_MUSE_WIFI_PORTAL
+        if (s_current && s_current == s_portal) muse_portal_cancel();
+#endif
         return;
     }
     if (s_current == s_home) {
@@ -3978,6 +4195,10 @@ void muse_settings_ui_tick(bool visible)
 #endif
     } else if (s_current == s_proxy) {
         tick_proxy();
+#if CONFIG_MUSE_WIFI_PORTAL
+    } else if (s_current && s_current == s_portal) {
+        tick_phone();
+#endif
     } else if (s_current == s_wifi) {
         tick_wifi();
     } else if (s_current == s_muse) {
