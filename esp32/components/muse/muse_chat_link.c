@@ -122,8 +122,9 @@ static char s_finals[LINK_QUEUED][80];
 /* Take-backs waiting for the voice task, apart from the finals' queue so none is pushed out by others. */
 static char s_retract[LINK_IDS][80];
 static unsigned s_retract_count;
-/* A final taken for the note's named another request since the voice task last looked: with nothing else of the reply
- * left by then (answered()), it was never the answer, and the turn waits on for one. */
+/* A final taken for the note's named another request this turn: when the voice task has nothing of the reply shown nor
+ * any final of it left (answered()), whenever it looks, the turn waits on for its answer. Kept until the turn ends,
+ * whatever comes or goes after it, so no order of rows and looks undoes it. */
 static bool s_unreplied;
 
 /* A list of n ids, the newest last. */
@@ -1369,23 +1370,25 @@ static void pump(void)
     }
     if (s_turn.phase == T_REPLY) {
         /* Take-backs and finals taken together, take-backs first: a final for the same message after one is its
-         * text again (an emptied row drops a waiting final of its message, so the one left came after it). A final
-         * that turned out another request's, leaving nothing else of the reply by now (a final waiting then may have
-         * been emptied since), leaves the turn waiting again. */
+         * text again (an emptied row drops a waiting final of its message, so the one left came after it). Once
+         * there's nothing left to take, every final taken has been shown or dropped, and under the same lock: after a
+         * final that turned out another request's, a reply with nothing of it shown and no final of it left was never
+         * answered, and the turn waits again. */
         static char retract_ids[LINK_IDS][80];   /* voice task only */
         static row_t finals[2];   /* avoid a large stack frame */
         for (;;) {
             xSemaphoreTake(s_rx_lock, portMAX_DELAY);
             unsigned retracts = s_retract_count, count = s_pending_count;
-            bool unreplied = s_unreplied && !answered();
+            bool unreplied = !retracts && !count && s_unreplied && !answered() && !s_turn.text[0];
             memcpy(retract_ids, s_retract, sizeof(retract_ids[0]) * retracts);
             memcpy(finals, s_pending, sizeof(finals[0]) * count);
             s_retract_count = s_pending_count = 0;
-            s_unreplied = false;
             xSemaphoreGive(s_rx_lock);
-            if (!retracts && !count && !unreplied) break;
+            if (!retracts && !count) {
+                if (unreplied) s_turn.replied = s_turn.quiet = false;
+                break;
+            }
             for (unsigned i = 0; i < retracts; i++) retract(retract_ids[i]);
-            if (unreplied) s_turn.replied = s_turn.quiet = false;
             for (unsigned i = 0; i < count; i++) on_row(&finals[i]);
         }
         if (closed && !s_turn.replied) {
