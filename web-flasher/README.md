@@ -54,6 +54,13 @@ AtomS3's 8 MB flash and has no PSRAM; replies are shown as text on its display.
 Choose **M5Stack AtomS3 + Atomic Voice Base (experimental)** in the board list
 to flash it from Chrome or Edge.
 
+## Temporary firmware download failures
+
+A failed network request or HTTP 5xx response for an install's firmware part
+gets two more attempts, after one and two seconds. Each attempt uses the
+same content-named URL. Missing parts (404) stop the install. No serial
+command, erase or write is retried.
+
 ## The SDK token
 
 The site's builds have no SDK token, and a gadget needs one to pair. After
@@ -78,13 +85,6 @@ gadget, and a reload fills it in; unticking, **Forget saved token** and
 (`muse-sdk-token`): that copy is deleted at load, never taken as consent.
 The token never reaches the session log or Save log, only its length and
 SHA-256 prefix.
-
-## Temporary firmware download failures
-
-A failed network request or HTTP 5xx response for an install's firmware part
-gets two more attempts, after one and two seconds. Each attempt uses the
-same content-named URL. Missing parts (404) stop the install. No serial
-command, erase or write is retried.
 
 ## Updates say what happened
 
