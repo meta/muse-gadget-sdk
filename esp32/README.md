@@ -222,7 +222,7 @@ port 443; it sends no data.
 
 ## Wi-Fi setup from a phone
 
-On the Waveshare S3-18, builds with `CONFIG_MUSE_WIFI_PORTAL=y` can
+On the Waveshare S3-18, S3-175 and S3-175C, builds with `CONFIG_MUSE_WIFI_PORTAL=y` can
 [add Wi-Fi from a phone](docs/wifi-portal.md) using a temporary hotspot.
 Confirm the network name on the gadget before joining. The on-screen
 keyboard remains available.

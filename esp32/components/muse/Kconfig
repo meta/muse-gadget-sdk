@@ -1090,7 +1090,8 @@ endif
 
     config MUSE_WIFI_PORTAL
         bool "Set up Wi-Fi with a phone"
-        depends on MUSE_BOARD_WAVESHARE_S3_18 && !MUSE_GADGET_BLE_STANDALONE
+        depends on MUSE_BOARD_WAVESHARE_S3_18 || MUSE_BOARD_WAVESHARE_S3_175 || MUSE_BOARD_WAVESHARE_S3_175C
+        depends on !MUSE_GADGET_BLE_STANDALONE
         depends on ESP_WIFI_SOFTAP_SUPPORT && LWIP_DHCPS && SPIRAM
         select LV_USE_QRCODE
         default n
