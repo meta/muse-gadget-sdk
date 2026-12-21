@@ -71,6 +71,7 @@ static atomic_uint s_yields;
 static atomic_size_t s_held;   /* what the worker holds that a yield frees: pack, scratch, decoder */
 static atomic_size_t s_pending;   /* a frame made and waiting for its time, not yet on show */
 static atomic_int s_want=-1;
+static atomic_int s_finished=-1;  /* don't restart a one-shot on every UI tick */
 static atomic_uint s_preview;
 static atomic_int_fast64_t s_preview_until;
 static atomic_int_fast64_t s_last_ui;
@@ -133,6 +134,9 @@ static void publish(frame_t *f) {
 }
 const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
     if(!muse_avatar_personal_allowed()) return NULL;
+    /* With no idle, let the personal still replace the last working frame. */
+    unsigned coverage=atomic_load(&s_coverage);
+    if(coverage && !(coverage&1u) && atomic_load(&s_want)<0) return NULL;
     portENTER_CRITICAL(&s_guard);
     frame_t *f=s_frame;
     if(!s_bound || !atomic_load(&s_enabled) || !f || f->epoch!=s_epoch) f=NULL;
@@ -144,7 +148,7 @@ void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32])
     portENTER_CRITICAL(&s_guard);
     bool bound=source && binding;
     if(bound!=s_bound || (bound && (memcmp(source,s_source,32)||memcmp(binding,s_binding,32)))) {
-        s_bound=bound;s_epoch++;
+        s_bound=bound;s_epoch++;atomic_store(&s_finished,-1);
         old=s_frame;s_frame=NULL;
         if(bound) {memcpy(s_source,source,32);memcpy(s_binding,binding,32);}
         atomic_store(&s_failed,false);atomic_store(&s_coverage,0);
@@ -336,7 +340,12 @@ static void run(void *arg) {
         const uint8_t *data;uint32_t size;
         if(frame==pack.clip[clip].frames) {
             /* No prediction across loop boundaries; every clip starts with an IDR. */
-            if(!pack.clip[clip].loop) {atomic_store(&s_want,MUSE_CLIP_IDLE);continue;}
+            if(!pack.clip[clip].loop) {
+                atomic_store(&s_finished,clip);
+                int expected=clip;
+                atomic_compare_exchange_strong(&s_want,&expected,(pack.coverage&1u)?MUSE_CLIP_IDLE:-1);
+                continue;
+            }
             muse_vdec_close(dec);dec=NULL;continue;
         }
         /* Call playback stretches the timeline to the paced rate instead of
@@ -432,6 +441,7 @@ static void run(void *arg) {
 }
 bool muse_avatar_motion_preview(unsigned clip) {
     if(clip>=MUSE_AVATAR_CLIPS || !(atomic_load(&s_coverage)&(1u<<clip)))return false;
+    atomic_store(&s_finished,-1);
     atomic_store(&s_preview,clip);atomic_store(&s_preview_until,esp_timer_get_time()+8000000);return true;
 }
 void muse_avatar_motion_tick(const muse_pose_t *pose) {
@@ -440,7 +450,12 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
     int clip=pose->mode==MUSE_MODE_BOOT && (coverage&(1u<<MUSE_CLIP_WAKING))?MUSE_CLIP_WAKING:
         pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;
     if(pose->mode==MUSE_MODE_IDLE && pose->happy<=0.01f && esp_timer_get_time()<atomic_load(&s_preview_until)) clip=(int)atomic_load(&s_preview);
+    if(atomic_load(&s_finished)==clip) clip=MUSE_CLIP_IDLE;
+    else atomic_store(&s_finished,-1);
+    /* A first load discovers coverage. A known gap can release the decoder. */
+    if(coverage && !(coverage&(1u<<clip))) clip=-1;
     atomic_store(&s_want,clip);atomic_store(&s_last_ui,esp_timer_get_time());
+    if(clip<0)return;
     if(((pose->mode==MUSE_MODE_LISTENING || pose->mode==MUSE_MODE_SPEAKING) && !call_playback(pose->mode)) ||
        pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
@@ -521,6 +536,8 @@ bool muse_avatar_motion_install_chunk(size_t off,const uint8_t *data,size_t size
 /* A new pack or none: the frame kept from the old one can't be shown again,
  * so it goes now rather than holding room the new pack's clips need. */
 static void new_epoch(void) {
+    atomic_store(&s_coverage,0);
+    atomic_store(&s_finished,-1);
     portENTER_CRITICAL(&s_guard);s_epoch++;frame_t *old=s_frame;s_frame=NULL;portEXIT_CRITICAL(&s_guard);
     if(old)release_frame(&old->view);
 }
