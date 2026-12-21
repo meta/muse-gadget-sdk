@@ -108,9 +108,9 @@ if(CONFIG_MUSE_ENABLED)
         endif()
         list(APPEND srcs "muse_lv_mem.c")
     endif()
-    if(CONFIG_MUSE_HATCH)
+    if(CONFIG_MUSE_VOICE_SESSION)
         list(APPEND srcs "muse_chat.c" "muse_account_api.c" "muse_chat_session.cpp" "muse_options_json.c")
-        list(APPEND embed "test_reply.mp3")   # muse_hatch_mp3_selftest
+        list(APPEND embed "test_reply.mp3")   # muse_chat_mp3_selftest
         if(CONFIG_MUSE_RESEND_NOTES)
             list(APPEND srcs "muse_resend.c")   # when a note that didn't send goes again
         endif()
@@ -119,6 +119,9 @@ if(CONFIG_MUSE_ENABLED)
         endif()
         if(CONFIG_MUSE_REALTIME_VOICE)
             list(APPEND srcs "muse_voice_call.cpp" "muse_voice_call_core.c")
+            if(CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER)
+                list(APPEND srcs "muse_call_register.c")   # a call registers the device on its own connection
+            endif()
             if(CONFIG_MUSE_VOICE_SOFTWARE_AEC)
                 list(APPEND srcs "muse_aec.c")
             endif()
@@ -255,6 +258,8 @@ if(CONFIG_MUSE_ENABLED)
         endif()
     elseif(CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV)
         list(APPEND srcs "boards/board_m5stack_cardputer_adv.c")
+    elseif(CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11)
+        list(APPEND srcs "boards/board_m5stack_cardputer_v11.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_ATOMS3)
         list(APPEND srcs "boards/board_m5stack_atoms3.c")
     elseif(CONFIG_MUSE_BOARD_M5STACK_STICKS3)
@@ -311,6 +316,8 @@ if(CONFIG_MUSE_ENABLED)
         if(CONFIG_MUSE_P4_CSI_CAMERA)
             list(APPEND srcs "boards/p4_csi_camera.c")
         endif()
+    elseif(CONFIG_MUSE_BOARD_WAVESHARE_P4_LCD43)
+        list(APPEND srcs "boards/board_waveshare_p4_lcd43.c")
     elseif(CONFIG_MUSE_BOARD_DEOTALAND_ROROLEE)
         list(APPEND srcs "boards/board_deotaland_rorolee.c")
     elseif(CONFIG_MUSE_BOARD_VIEWE_SMARTRING_PLUS)
@@ -385,6 +392,9 @@ elseif(CONFIG_HOMEHUB_VOICE)
     list(APPEND embed "test_reply.mp3")
     if(CONFIG_MUSE_REALTIME_VOICE)
         list(APPEND srcs "muse_voice_call.cpp" "muse_voice_call_core.c")
+        if(CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER)
+            list(APPEND srcs "muse_call_register.c")
+        endif()
     endif()
 endif()
 
@@ -480,6 +490,11 @@ elseif(CONFIG_MUSE_ENABLED)
     include("${COMPONENT_DIR}/../../cmake/lvgl_transform_fix.cmake")
     # And sizes a draw buffer in 32 bits (cmake/lvgl_draw_buf_fix.cmake).
     include("${COMPONENT_DIR}/../../cmake/lvgl_draw_buf_fix.cmake")
+    # esp_lvgl_adapter 0.6.4's pause handshake and interrupt-mode touch read
+    # (cmake/esp_lvgl_adapter_fix.cmake). Here rather than in the application's
+    # CMakeLists.txt, so a product that builds these components through
+    # cmake/project.cmake (docs/product-integration.md) gets both fixes too.
+    include("${COMPONENT_DIR}/../../cmake/esp_lvgl_adapter_fix.cmake")
     # esp_lvgl_adapter 0.6.4's ESP32-P4 PPA bridge includes LVGL's public
     # headers from src/, which LVGL 9.6 deprecates with a #warning: keep that
     # a warning in the adapter, not an error. Here rather than in the
