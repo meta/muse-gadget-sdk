@@ -398,6 +398,12 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 See [`devices/`](devices) for each board's hardware, features, and product
 page.
 
+On the Waveshare ESP32-S3-Touch-AMOLED-1.8, you can enable
+`CONFIG_MUSE_MOTION_GESTURES` in `idf.py menuconfig` and rebuild. The sensor
+orientation was checked on V2. Under **Settings > Auto-sleep**, turn on
+lift to wake or face-down quiet as needed. Both start off. Polling the
+accelerometer uses extra power. Lift wakes a sleeping display only.
+
 `tools/board.sh BOARD [build|flash|monitor|flash-monitor] [PORT]` builds each
 board in its own `build-<board>` directory with the right chip and settings.
 Boards that support images can show pictures Muse sends them:
