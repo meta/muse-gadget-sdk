@@ -220,7 +220,7 @@ outages, which Muse reads with `device.health`. After a silent drop, the device
 checks the internet by opening a TCP connection to 1.1.1.1 (then 8.8.8.8) on
 port 443; it sends no data.
 
-## Wi-Fi setup from a phone
+## Automatic display orientation
 
 On the Waveshare S3-175C, enable `CONFIG_MUSE_MOTION_GESTURES` and
 `CONFIG_MUSE_SCREEN_ROTATION` in a build without video for **Display →
@@ -228,6 +228,8 @@ Orientation**. Auto waits for half a second of stable tilt. Hold the screen
 upright and tap **Set upright** to calibrate. A fixed angle stops automatic
 rotation. The button hints follow the physical buttons. Lift to wake and
 face-down quiet remain separate settings.
+
+## Wi-Fi setup from a phone
 
 On the Waveshare S3-18, builds with `CONFIG_MUSE_WIFI_PORTAL=y` can
 [add Wi-Fi from a phone](docs/wifi-portal.md) using a temporary hotspot.
