@@ -139,8 +139,28 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
         if (problem === NO_MINIMUM) throw new LocalizedError("flash.noMinimum");
         if (problem) throw new LocalizedError("flash.tooSmall", problem);
         if (eraseSkipped) throw new LocalizedError("flash.notErased");
+        // Use the install dialog's manifest, even if the page has refreshed.
+        // Generated manifests have one build. ESP Web Tools uses "keep" for
+        // all flash parameters, so the original bytes are the expected ones.
+        const files = options.fileArray ?? [];
+        const parts = installing?._manifest?.builds?.[0]?.parts;
+        if (files.length && (parts?.length !== files.length || typeof value.flashMd5sum !== "function" ||
+            files.some(({ address, data }, i) => parts[i].offset !== address ||
+              !data.length || parts[i].bytes !== data.length || !/^[0-9a-f]{32}$/.test(parts[i].flash_md5)))) {
+          throw new LocalizedError("flash.invalidParts");
+        }
         onWrite?.();
         await writeFlash(options);
+        for (let i = 0; i < files.length; i++) {
+          const part = parts[i];
+          let checksum;
+          try {
+            checksum = await value.flashMd5sum(part.offset, part.bytes);
+          } catch {
+            throw new LocalizedError("flash.readbackFailed");
+          }
+          if (checksum !== part.flash_md5) throw new LocalizedError("flash.checksumMismatch");
+        }
         onInstalled?.(lastPort);
       };
     },
