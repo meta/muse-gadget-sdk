@@ -25,7 +25,7 @@
 #include "muse_video.h"
 #endif
 #include "config_store.h"
-#include "esp_random.h"
+#include "secure_random.h"
 #if !CONFIG_MUSE_AVATAR_SYNC
 #include "mg_face.h"
 #endif
@@ -257,8 +257,12 @@ static owner_result_t pairing_key_read_locked(uint8_t out[32]) {
     if(found==CONFIG_KEY_LOOKUP_ERROR)return OWNER_UNAVAILABLE;
     if(found==CONFIG_KEY_NOT_FOUND) {
         static const char digits[]="0123456789abcdef";
-        uint8_t id[32];char text[65];
-        esp_fill_random(id,sizeof(id));
+        uint8_t id[32]={0};char text[65]={0};
+        if(!secure_random(id,sizeof(id))) {
+            mbedtls_platform_zeroize(id,sizeof(id));
+            mbedtls_platform_zeroize(text,sizeof(text));
+            return OWNER_UNAVAILABLE;
+        }
         for(size_t i=0;i<sizeof(id);i++) {text[2*i]=digits[id[i]>>4];text[2*i+1]=digits[id[i]&15];}
         text[64]=0;
         bool stored=config_set_str(CONFIG_PIXEL_PAIR_ID_KEY,text);

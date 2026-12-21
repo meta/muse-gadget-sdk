@@ -71,7 +71,7 @@ int64_t esp_timer_get_time(void);
 void vTaskDelay(unsigned ticks);
 void vTaskDeleteWithCaps(TaskHandle_t task);
 void vTaskDelete(TaskHandle_t task);
-void esp_fill_random(void *p,size_t n);
+bool secure_random(void *p,size_t n);
 #define tskNO_AFFINITY 0x7fffffff
 int xTaskCreatePinnedToCore(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,int core);
 int xTaskCreateWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,unsigned caps);
@@ -270,7 +270,8 @@ bool config_is_provisioned(void) {return atomic_load(&paired);}
 bool config_setup_complete(void) {return atomic_load(&setup);}
 static atomic_bool setup_unreadable;
 bool config_setup_complete_or_unreadable(void) {return atomic_load(&setup) || atomic_load(&setup_unreadable);}
-config_key_lookup_t config_key_lookup(const char *key) {return !strcmp(key,CONFIG_PIXEL_PAIR_ID_KEY)?CONFIG_KEY_FOUND:CONFIG_KEY_NOT_FOUND;}
+static atomic_bool pairing_id_present=true,fail_secure_draw;
+config_key_lookup_t config_key_lookup(const char *key) {return !strcmp(key,CONFIG_PIXEL_PAIR_ID_KEY)&&atomic_load(&pairing_id_present)?CONFIG_KEY_FOUND:CONFIG_KEY_NOT_FOUND;}
 static atomic_bool test_offline;
 static atomic_uint test_flag_writes,owner_reads;
 static _Atomic(const char *) connected_vm="";   /* avatar_vm: the VM last connected to */
@@ -288,10 +289,10 @@ bool config_set_str(const char *key,const char *value) {
     if(!strcmp(key,"pix_test_off")) {atomic_store(&test_offline,value[0]=='1');atomic_fetch_add(&test_flag_writes,1);return true;}
     if(!strcmp(key,"pixel_style")) {atomic_fetch_add(&config_writes,1);atomic_store(&style,value[0]=='1');return true;}
     if(!strcmp(key,"pix_pack_src")) {assert(strlen(value)<sizeof(pixel_pack_source));strcpy(pixel_pack_source,value);return true;}
-    if(!strcmp(key,CONFIG_PIXEL_PAIR_ID_KEY)) {assert(strlen(value)<sizeof(pairing_identifier));strcpy(pairing_identifier,value);return true;}
+    if(!strcmp(key,CONFIG_PIXEL_PAIR_ID_KEY)) {assert(strlen(value)<sizeof(pairing_identifier));strcpy(pairing_identifier,value);atomic_store(&pairing_id_present,true);return true;}
     assert(!"unexpected config key");return false;
 }
-void esp_fill_random(void *p,size_t n) {memset(p,0x42,n);}
+bool secure_random(void *p,size_t n) {if(atomic_load(&fail_secure_draw)) {memset(p,0,n);return false;}memset(p,0x42,n);return true;}
 void muse_settings_server_host(char *out) {strcpy(out,"synthetic-host");}
 static char hand_set_vm[32];   /* the Muse VM set by hand (Settings or the console) */
 void muse_settings_vm_id(char *out) {strcpy(out,hand_set_vm);}
@@ -420,6 +421,10 @@ int main(int argc,char **argv) {
     memcpy(key_a,asset_a+24,32);memcpy(key_b,key_a,32);key_b[0]^=1;
     if(!strcmp(which,"local_pairing")) {
         uint8_t owner[32];unsigned reads=atomic_load(&owner_reads);worker_state_t state={1,0};
+        atomic_store(&pairing_id_present,false);atomic_store(&fail_secure_draw,true);
+        assert(pairing_key_read(owner)==OWNER_UNAVAILABLE && !atomic_load(&pairing_id_present));
+        atomic_store(&fail_secure_draw,false);
+        assert(pairing_key_read(owner)==OWNER_VALID && atomic_load(&pairing_id_present));
         atomic_store(&personal,false);atomic_store(&style,false);muse_pixel_avatar_identity_unavailable();muse_pixel_avatar_start();
         assert(muse_pixel_avatar_select_local_source(true));
         assert(atomic_load(&style) && atomic_load(&s_selected));   /* choosing Local enables rendering atomically */
@@ -863,7 +868,7 @@ class PixelBackend(unittest.TestCase):
         cls.stage = Path(cls.tmp.name)
         (cls.stage / 'fakes.h').write_text(FAKES)
         for name in ('muse_state.h', 'muse_settings.h', 'muse_voice.h', 'config_store.h', 'muse_avatar_motion.h',
-                     'esp_heap_caps.h', 'esp_timer.h', 'esp_random.h', 'mbedtls/md.h', 'mbedtls/base64.h', 'mbedtls/platform_util.h',
+                     'esp_heap_caps.h', 'esp_timer.h', 'secure_random.h', 'mbedtls/md.h', 'mbedtls/base64.h', 'mbedtls/platform_util.h',
                      'freertos/FreeRTOS.h', 'freertos/task.h', 'freertos/semphr.h',
                      'freertos/idf_additions.h'):
             path = cls.stage / name
