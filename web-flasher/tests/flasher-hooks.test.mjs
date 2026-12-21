@@ -232,35 +232,6 @@ test("the check uses the minimum of the manifest the dialog installs", async () 
   assert.deepEqual([calls.erases, calls.writes], [[], []]);
 });
 
-test("the dialog's install runs only when the page's beforeInstall doesn't say no", async () => {
-  let answer = false;
-  const asked = [];
-  const dialog = await dialogFixture(true, { dialog: { beforeInstall: async (d) => { asked.push(d); return answer; } } });
-  await dialog._confirmInstall();
-  assert.equal(dialog.installs, undefined, "false: no install");
-  answer = true;
-  await dialog._confirmInstall();
-  answer = undefined;
-  await dialog._confirmInstall();
-  assert.equal(dialog.installs, 2, "true or nothing: the install runs");
-  assert.deepEqual(asked, [dialog, dialog, dialog], "beforeInstall gets the dialog");
-});
-
-test("the page hears the dialog start to close, and every change of its screen", async () => {
-  const heard = [];
-  const dialog = await dialogFixture(true, {
-    dialog: {
-      onClosing: (d) => heard.push(["closing", d === dialog, d.closing ?? false]),
-      onDialogState: (d, state) => heard.push(["state", d === dialog, state]),
-    },
-  });
-  dialog.clickInstall();
-  dialog._state = "DASHBOARD";
-  dialog._closeDialog();
-  assert.deepEqual(heard, [["state", true, "ASK_ERASE"], ["state", true, "DASHBOARD"], ["closing", true, false]]);
-  assert.equal(dialog.closing, true, "and the dialog still closes");
-});
-
 test("a cached manifest without checksums cannot erase a working image", async () => {
   const manifest = { min_flash_bytes: MB, builds: [{ parts: [{ offset: 0, path: "old.bin" }] }] };
   const dialog = await dialogFixture(true, { size: 16 * MB, manifest });
@@ -295,4 +266,33 @@ test("report installed only after all written regions match their loader checksu
   await assert.rejects(loader.writeFlash({ fileArray: files }), /did not return/);
   assert.equal(calls.installed.length, 1);
   assert.equal(calls.writes.length, 3);
+});
+
+test("the dialog's install runs only when the page's beforeInstall doesn't say no", async () => {
+  let answer = false;
+  const asked = [];
+  const dialog = await dialogFixture(true, { dialog: { beforeInstall: async (d) => { asked.push(d); return answer; } } });
+  await dialog._confirmInstall();
+  assert.equal(dialog.installs, undefined, "false: no install");
+  answer = true;
+  await dialog._confirmInstall();
+  answer = undefined;
+  await dialog._confirmInstall();
+  assert.equal(dialog.installs, 2, "true or nothing: the install runs");
+  assert.deepEqual(asked, [dialog, dialog, dialog], "beforeInstall gets the dialog");
+});
+
+test("the page hears the dialog start to close, and every change of its screen", async () => {
+  const heard = [];
+  const dialog = await dialogFixture(true, {
+    dialog: {
+      onClosing: (d) => heard.push(["closing", d === dialog, d.closing ?? false]),
+      onDialogState: (d, state) => heard.push(["state", d === dialog, state]),
+    },
+  });
+  dialog.clickInstall();
+  dialog._state = "DASHBOARD";
+  dialog._closeDialog();
+  assert.deepEqual(heard, [["state", true, "ASK_ERASE"], ["state", true, "DASHBOARD"], ["closing", true, false]]);
+  assert.equal(dialog.closing, true, "and the dialog still closes");
 });
