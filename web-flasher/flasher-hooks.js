@@ -66,6 +66,7 @@ const MB = 1024 * 1024;
 // A manifest's min_flash_bytes if it is one (a positive whole number), else null.
 export const flashMinimum = (bytes) => (Number.isSafeInteger(bytes) && bytes > 0 ? bytes : null);
 // What the check finds with no minimum to check against.
+const NO_VERIFICATION = Object.freeze({ noVerification: true });
 const NO_MINIMUM = Object.freeze({ noMinimum: true });
 
 // getSelection() returns { usb: ["vid:pid", ...] or null, minFlashBytes (the
@@ -99,6 +100,13 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
         const minimum = flashMinimum(installing?._manifest ? installing._manifest.min_flash_bytes
           : getSelection().minFlashBytes);
         if (!minimum) return NO_MINIMUM;
+        // An older cached manifest can have the size guard but no checksums.
+        // Reject it before a requested erase, while the old image still boots.
+        const builds = installing?._manifest?.builds;
+        if (builds && (builds.length !== 1 || !Array.isArray(builds[0]?.parts) ||
+            !builds[0].parts.length || typeof value.flashMd5sum !== "function" ||
+            builds[0].parts.some((p) => !Number.isSafeInteger(p?.bytes) || p.bytes <= 0 ||
+              !/^[0-9a-f]{32}$/.test(p.flash_md5)))) return NO_VERIFICATION;
         if (checked?.minimum === minimum) return checked.problem;
         const id = await value.readFlashId();
         const size = value.flashSizeBytes(value.DETECTED_FLASH_SIZES[(id >> 16) & 0xff] ?? "");
@@ -136,6 +144,7 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
       const writeFlash = value.writeFlash.bind(value);
       value.writeFlash = async (options) => {
         const problem = await checkFlash();
+        if (problem === NO_VERIFICATION) throw new LocalizedError("flash.invalidParts");
         if (problem === NO_MINIMUM) throw new LocalizedError("flash.noMinimum");
         if (problem) throw new LocalizedError("flash.tooSmall", problem);
         if (eraseSkipped) throw new LocalizedError("flash.notErased");

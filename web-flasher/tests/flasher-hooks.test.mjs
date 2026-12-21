@@ -261,6 +261,17 @@ test("the page hears the dialog start to close, and every change of its screen",
   assert.equal(dialog.closing, true, "and the dialog still closes");
 });
 
+test("a cached manifest without checksums cannot erase a working image", async () => {
+  const manifest = { min_flash_bytes: MB, builds: [{ parts: [{ offset: 0, path: "old.bin" }] }] };
+  const dialog = await dialogFixture(true, { size: 16 * MB, manifest });
+  dialog._startInstall(true);
+  const { calls, loader } = dialog.hooks;
+  loader.flashMd5sum = async () => "a".repeat(32);
+  await loader.eraseFlash();
+  await assert.rejects(loader.writeFlash({ fileArray: [{ address: 0, data: new Uint8Array(3) }] }), /manifest/);
+  assert.deepEqual([calls.erases, calls.erasing, calls.writes, calls.installed], [[], 0, [], []]);
+});
+
 test("report installed only after all written regions match their loader checksums", async () => {
   const parts = [0, 65536].map((offset, i) => ({ offset, bytes: 3, flash_md5: String(i).repeat(32) }));
   const files = parts.map(({ offset }) => ({ address: offset, data: new Uint8Array(3) }));
