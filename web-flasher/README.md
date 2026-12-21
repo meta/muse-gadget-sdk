@@ -79,6 +79,13 @@ gadget, and a reload fills it in; unticking, **Forget saved token** and
 The token never reaches the session log or Save log, only its length and
 SHA-256 prefix.
 
+## Temporary firmware download failures
+
+A failed network request or HTTP 5xx response for an install's firmware part
+gets two more attempts, after one and two seconds. Each attempt uses the
+same content-named URL. Missing parts (404) stop the install. No serial
+command, erase or write is retried.
+
 ## Updates say what happened
 
 - **Done only after reading the version back.** Once ESP Web Tools has

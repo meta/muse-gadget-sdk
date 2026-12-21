@@ -260,3 +260,31 @@ test("the page hears the dialog start to close, and every change of its screen",
   assert.deepEqual(heard, [["state", true, "ASK_ERASE"], ["state", true, "DASHBOARD"], ["closing", true, false]]);
   assert.equal(dialog.closing, true, "and the dialog still closes");
 });
+
+test("retry only transient errors fetching this install's same-origin firmware", async (t) => {
+  const { withPartRetries } = await import("../flasher-hooks.js");
+  const old = globalThis.location;
+  t.after(() => { if (old) globalThis.location = old; else delete globalThis.location; });
+  globalThis.location = new URL("https://example.org/sdk/");
+  const path = "0123456789abcdef-app.bin";
+  const url = new URL("firmware/test/" + path, location).href;
+  let dialog = { manifestPath: "firmware/test/manifest.json", _manifest: { builds: [{ parts: [{ path }] }] } };
+  let count = 0;
+  const waits = [];
+  const fetchPart = withPartRetries(async () => {
+    count++;
+    if (count === 1) throw new TypeError("network");
+    return new Response(null, { status: count === 3 ? 200 : 522 });
+  }, () => dialog, async (delay) => waits.push(delay));
+  assert.equal((await fetchPart(url)).status, 200);
+  assert.deepEqual(waits, [1000, 2000]);
+  assert.equal((await fetchPart(url)).status, 522);
+  assert.equal(count, 6);
+  for (const other of [url + "?x", url.replace("example", "other"), "boards.json"]) await fetchPart(other);
+  await fetchPart(url, { method: "POST" });
+  assert.equal(count, 10);
+  const missing = withPartRetries(async () => ({status: 404}), () => dialog, () => assert.fail("retried a 404"));
+  assert.equal((await missing(url)).status, 404);
+  const changed = withPartRetries(async () => ({status: 503}), () => dialog, async () => { dialog = null; });
+  await assert.rejects(changed(url), {name: "AbortError"});
+});

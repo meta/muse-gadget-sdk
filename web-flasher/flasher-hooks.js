@@ -75,6 +75,9 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
   let installing = null;   // the dialog that started the last install
   patchInstallDialog(dialog, log, () => getSelection().erase !== false, (d) => (installing = d));
 
+  // ESP Web Tools owns the parallel part GETs. Leave every other fetch alone.
+  if (window.fetch) window.fetch = withPartRetries(window.fetch.bind(window), () => installing);
+
   let lastPort = null;
 
   const requestPort = navigator.serial.requestPort.bind(navigator.serial);
@@ -258,4 +261,33 @@ function patchInstallDialog({ onConnected, beforeInstall, onClosing, onDialogSta
       };
     }
   });
+}
+
+// The pinned installer calls fetch(absoluteURL) with no init. Only its
+// same-origin, content-named parts are safe to repeat across a deployment.
+export function withPartRetries(get, current, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  return function fetchPart(url, ...args) {
+    const dialog = current();
+    if (args.length || typeof url !== "string" || !dialog?.manifestPath ||
+        !dialog._manifest?.builds?.[0]?.parts?.length) return get(url, ...args);
+    const base = new URL(dialog.manifestPath, location.href);
+    const part = base.origin === location.origin && dialog._manifest.builds[0].parts.some(({ path }) =>
+      /^[a-f0-9]{16}-[a-zA-Z0-9._-]+\.bin$/.test(path) && new URL(path, base).href === url);
+    if (!part) return get(url);
+    return download();
+
+    async function download() {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const response = await get(url);
+          if (attempt === 2 || response.status < 500 || current() !== dialog) return response;
+          await response.body?.cancel();
+        } catch (error) {
+          if (attempt === 2 || !(error instanceof TypeError) || current() !== dialog) throw error;
+        }
+        await wait(1000 * (attempt + 1));
+        if (current() !== dialog) throw new DOMException("Install changed", "AbortError");
+      }
+    }
+  };
 }
