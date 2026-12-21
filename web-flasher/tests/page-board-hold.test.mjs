@@ -275,8 +275,28 @@ const settledNow = (promise) => Promise.race([promise.then(() => true, () => tru
 const PORT_ACTIONS = ["board", "install-activate", "send-token", "check-version", "settings-connect"];
 const actionsOn = () => PORT_ACTIONS.every((id) => !el(id).disabled);
 
+window.showSaveFilePicker = async () => { throw Error("cancel"); };
 await import(new URL("page.js", dir));
 const { DeviceSettingsSession } = await import(new URL("device-settings.js", dir));
+
+test("a cancelled picker or an existing file cannot silently skip a selected backup", async () => {
+  await idle();
+  const opt = el("backup-opt"), pick = el("backup-pick"), install = el("install-activate");
+  opt.checked = true;
+  await opt.dispatch("change");
+  assert.equal(install.disabled, true);
+  await pick.click();
+  assert.equal(install.disabled, true);
+  window.showSaveFilePicker = async () => ({ getFile: async () => ({ size: 100 }) });
+  await pick.click();
+  assert.equal(install.disabled, true);
+  window.showSaveFilePicker = async () => ({ getFile: async () => ({ size: 0 }) });
+  await pick.click();
+  assert.equal(install.disabled, false);
+  opt.checked = false;
+  await opt.dispatch("change");
+  await idle();
+});
 
 test("a port picker holds the board from its call until it's cancelled, or the port it gave fails to open", async (t) => {
   await idle();

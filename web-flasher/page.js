@@ -18,6 +18,7 @@
 import {
   createSessionLog, fingerprint, logFileName, stopMessage, transferLines, versionsMatch,
 } from "./flasher-core.js";
+import { saveBackup } from "./flash-backup.js";
 import { flashMinimum, installFlasherHooks } from "./flasher-hooks.js";
 import { installPacedSerial } from "./paced-serial.js";
 import { isSdkToken, sendSdkToken } from "./sdk-token.js";
@@ -162,6 +163,7 @@ let manifestFailed = false;
 const MANIFEST_WAIT_MS = 20000;
 // Redraws the page's buttons once they are set up (renderSettings, below).
 let renderControls = () => {};
+
 // Resolves to whether this was still the newest selection when its
 // manifest came in; false at once when no board matches the selection.
 const update = async () => {
@@ -205,6 +207,35 @@ const showBoardNote = () => {
   renderRich($("board-note"), key && hasString(key) ? t(key) : "");
 };
 redraws.push(() => board && showBoardNote());
+
+// A handle lives only in this tab and is consumed by one backup attempt.
+// Leave the choice on after use: continuing without a backup is explicit.
+const backupOpt = $("backup-opt");
+let backupFile = null;
+let choosingBackup = false;
+let backupProgress = null;
+if (backupOpt && window.showSaveFilePicker) {
+  $("backup-panel").hidden = false;
+  backupOpt.addEventListener("change", () => {
+    backupFile = null;
+    $("backup-choice").hidden = !backupOpt.checked;
+    $("backup-status").textContent = "";
+    renderControls();
+  });
+  $("backup-pick").addEventListener("click", async () => {
+    choosingBackup = true;
+    backupFile = null;
+    renderControls();
+    try {
+      const handle = await window.showSaveFilePicker({ suggestedName: "gadget-private.bin" });
+      if ((await handle.getFile()).size === 0) backupFile = handle;
+    } catch { /* cancellation leaves install disabled until the user decides */ }
+    choosingBackup = false;
+    $("backup-status").textContent = backupFile ? t("backup.ready") : t("backup.empty");
+    renderControls();
+  });
+}
+
 const selectBoard = async () => {
   if (await update()) log.add("page", `board ${board.board}: this page installs ${manifest?.version ?? "(no manifest)"}`);
 };
@@ -469,6 +500,32 @@ if (pacing) {
   customElements.whenDefined("ewt-install-dialog").then(() => renderControls());
   installFlasherHooks({
     getSelection: () => ({ usb: allPorts.checked ? null : board?.usb ?? null, minFlashBytes, erase: board?.erase ?? true }),
+    beforeChange: async (loader, size, dialog) => {
+      if (!backupOpt?.checked) return;
+      const run = installRun;
+      const handle = backupFile;
+      backupFile = null;
+      const check = () => {
+        if (!handle || !run || !run.started || run.dialog !== dialog || run !== installRun ||
+            closingDialogs.has(dialog) || unplugsOf(run.port) !== run.unplugs) throw new LocalizedError("backup.failed");
+      };
+      try {
+        await saveBackup(loader, size, handle, check, (fraction) => {
+          const percent = Math.floor(100 * fraction);
+          if (backupProgress !== percent) {
+            backupProgress = percent;
+            dialog.requestUpdate?.();
+          }
+        });
+        $("backup-status").textContent = t("backup.saved");
+      } catch {
+        $("backup-status").textContent = t("backup.failed");
+        throw new LocalizedError("backup.failed");
+      } finally {
+        backupProgress = null;
+        renderControls();
+      }
+    },
     onErase: () => {
       if (installRun) installRun.erased = true;
       log.add("install", "erasing the flash");
@@ -557,7 +614,8 @@ if (pacing) {
         }
       },
       // Drawn into the dialog, in the page's language.
-      transferLines: () => transferLines(board),
+      transferLines: () => backupProgress === null ? transferLines(board)
+        : [message("backup.progress", { percent: backupProgress })],
       onFinished: () => log.add("install", "written; closing the installer to check the version"),
     },
   });
@@ -825,6 +883,10 @@ const renderSettings = () => {
   // The button opens the port before the dialog that closes it: on only once the dialog is defined.
   const dialogDefined = Boolean(customElements.get("ewt-install-dialog"));
   $("install-activate").disabled = holding || tokenSending || installing || !minFlashBytes || !dialogDefined;
+  if (backupOpt) {
+    backupOpt.disabled = $("backup-pick").disabled = installing || choosingBackup;
+    if (choosingBackup || (backupOpt.checked && !backupFile)) $("install-activate").disabled = true;
+  }
   const dialogNote = $("install-dialog-failed");   // absent from an older cached index.html
   if (dialogNote) dialogNote.hidden = !dialogFailed || dialogDefined;
   $("send-token").disabled = !pacing || holding || tokenSending || installing;

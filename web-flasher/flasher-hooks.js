@@ -71,7 +71,7 @@ const NO_MINIMUM = Object.freeze({ noMinimum: true });
 // getSelection() returns { usb: ["vid:pid", ...] or null, minFlashBytes (the
 // page's manifest's, or null before it is in), erase }; erase false: the board
 // is never erased.
-export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrite, dialog = {}, log = () => {} }) {
+export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrite, beforeChange, dialog = {}, log = () => {} }) {
   let installing = null;   // the dialog that started the last install
   patchInstallDialog(dialog, log, () => getSelection().erase !== false, (d) => (installing = d));
 
@@ -109,9 +109,13 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
           while (needed < minimum) needed *= 2;
           problem = { needed: needed / MB, size: size / MB };
         }
-        checked = { minimum, problem };
+        checked = { minimum, problem, size };
         return problem;
       };
+      // One backup per loader, before the first destructive operation.
+      // Keep a rejection latched for the write that follows a skipped erase.
+      let prepared;
+      const prepare = () => prepared ??= Promise.resolve().then(() => beforeChange?.(value, checked.size, installing));
       const eraseFlash = value.eraseFlash.bind(value);
       value.eraseFlash = async (...args) => {
         if (getSelection().erase === false) {
@@ -130,6 +134,7 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
           eraseSkipped = true;
           return;
         }
+        try { await prepare(); } catch { return; }   // writeFlash surfaces the same failure
         onErase?.();
         return eraseFlash(...args);
       };
@@ -139,6 +144,7 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
         if (problem === NO_MINIMUM) throw new LocalizedError("flash.noMinimum");
         if (problem) throw new LocalizedError("flash.tooSmall", problem);
         if (eraseSkipped) throw new LocalizedError("flash.notErased");
+        await prepare();
         onWrite?.();
         await writeFlash(options);
         onInstalled?.(lastPort);
