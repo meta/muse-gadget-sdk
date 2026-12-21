@@ -378,6 +378,16 @@ menu "Muse"
             The StopWatch and the TriviaPOD: one board file
             (board_m5stack_stopwatch.c) and the StopWatch's controls.
 
+    config MUSE_SCREEN_ROTATION
+        bool "Rotate the display using the motion sensor"
+        depends on MUSE_MOTION_GESTURES && !MUSE_VIDEO
+        depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_18
+        default n
+        help
+            Adds automatic and fixed orientations to Settings > Display.
+            Auto samples the accelerometer while awake. Lift to wake and
+            face-down quiet stay independent. Off by default.
+
     config MUSE_MOTION_GESTURES
         bool "Lift to wake and face-down quiet (1.75C)"
         depends on MUSE_BOARD_WAVESHARE_S3_175C

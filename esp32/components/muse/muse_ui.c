@@ -107,6 +107,10 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #include "muse_text.h"
 #include "muse_wifi.h"
 #include "muse_voice.h"
+#if CONFIG_MUSE_SCREEN_ROTATION
+#include "muse_rotation.h"
+#include "muse_motion.h"
+#endif
 #include "muse_volume_swipe.h"
 #if CONFIG_MUSE_VIDEO
 #include "muse_video.h"
@@ -5144,9 +5148,55 @@ static void mode_watch(lv_timer_t *timer)
     turn_dot_sync();   /* within a refresh of the change, like the ring */
 }
 
+#if CONFIG_MUSE_SCREEN_ROTATION
+/* Hints point at real buttons. Map their native centres back to UI space
+ * instead of moving the microphone to the power button on inversion. */
+static void orient_hint(lv_obj_t *icon, const muse_button_hint_t *hint, unsigned turn)
+{
+    if (!icon) return;
+    if (hint->align == LV_ALIGN_RIGHT_MID) {
+        lv_obj_align(icon, turn == 2 ? LV_ALIGN_LEFT_MID : LV_ALIGN_RIGHT_MID,
+                     turn == 2 ? -hint->x : hint->x, turn == 2 ? -hint->y : hint->y);
+    } else {
+        muse_xy_t p = muse_inverse_vector(hint->x, hint->y, turn);
+        lv_obj_align(icon, LV_ALIGN_CENTER, p.x, p.y);
+    }
+}
+
+static void orient_screen(void)
+{
+    int next = muse_target_turn(muse_motion_edge(), muse_settings_upright(),
+                                muse_settings_orientation(), muse_board->round);
+    if (next < 0 || (unsigned)next == muse_display_turn() || s_dark || muse_state_asleep() ||
+        s_answer >= 0 || muse_voice_in_call() || muse_state_mode(NULL) != MUSE_MODE_IDLE ||
+        (s_indev && lv_indev_get_state(s_indev) == LV_INDEV_STATE_PRESSED) ||
+        s_volume_swiping || s_touch_talk_down || muse_link_state() == MUSE_LINK_CONFIRM) return;
+    muse_display_set_turn(next);
+    orient_hint(s_mic_icon, &muse_board->talk_hint, next);
+    orient_hint(s_aux_icon, &muse_board->aux_hint, next);
+    if (muse_board->round && s_speaker) {
+        /* Leave the top and bottom clear when both hints are on one row. */
+        int d = s_ring_in - (SPEAKER_PX + SPEAKER_GROW_PX) / 2 - 4;
+        int y = (next & 1) ? -64 : -s_ring_in * 5 / 8;
+        int x = -(int)sqrtf((float)(d * d - y * y));
+        lv_obj_align(s_speaker, LV_ALIGN_CENTER, x, y);
+    }
+    lv_obj_update_layout(lv_screen_active());
+    for (int i = 2; i < 4; i++) s_answers[ANSWER_READ].hides[i] = NULL;
+    memset(s_answers[ANSWER_HEARD].hides, 0, sizeof(s_answers[ANSWER_HEARD].hides));
+    add_hides(&s_answers[ANSWER_READ], 2);
+    add_hides(&s_answers[ANSWER_HEARD], 0);
+    lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+}
+#endif
+
 static void frame_tick(lv_timer_t *timer)
 {
     (void)timer;
+#if CONFIG_MUSE_SCREEN_ROTATION
+    orient_screen();
+#endif
 #if CONFIG_MUSE_PERF
     int64_t t0 = esp_timer_get_time();
     frame_tick_body();
