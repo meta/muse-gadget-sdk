@@ -1000,6 +1000,9 @@ static void drop(lv_obj_t *p)
     if (p == s_sound) {
         s_vol_live = s_gain_live = false;
     }
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_PIXEL_AVATAR
+    if (p == s_avatar_sources) s_avatar_source_error = NULL;
+#endif
     forget_controls(p);   /* the bench's named controls never point into a freed page */
     lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
@@ -3774,8 +3777,7 @@ static int avatar_source_choice(void) {
 static void on_avatar_source_choice(lv_event_t *e) {
     int choice = (int)(intptr_t)lv_event_get_user_data(e);
     bool local = choice == AVATAR_CHOICE_LOCAL;
-    if ((local && !muse_pixel_avatar_set_enabled(true)) ||
-        (local != muse_pixel_avatar_local_source() && !muse_pixel_avatar_select_local_source(local))) {
+    if (local != muse_pixel_avatar_local_source() && !muse_pixel_avatar_select_local_source(local)) {
         set_text(s_avatar_source_error, "Could not save avatar source");
         return;
     }

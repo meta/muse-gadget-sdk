@@ -420,8 +420,9 @@ int main(int argc,char **argv) {
     memcpy(key_a,asset_a+24,32);memcpy(key_b,key_a,32);key_b[0]^=1;
     if(!strcmp(which,"local_pairing")) {
         uint8_t owner[32];unsigned reads=atomic_load(&owner_reads);worker_state_t state={1,0};
-        atomic_store(&personal,false);muse_pixel_avatar_identity_unavailable();muse_pixel_avatar_start();
+        atomic_store(&personal,false);atomic_store(&style,false);muse_pixel_avatar_identity_unavailable();muse_pixel_avatar_start();
         assert(muse_pixel_avatar_select_local_source(true));
+        assert(atomic_load(&style) && atomic_load(&s_selected));   /* choosing Local enables rendering atomically */
         assert(muse_pixel_avatar_console("pixel.local.assets") && strstr(last_control,"@pixel_local_assets "));
         assert(pairing_key_read(owner)==OWNER_VALID && atomic_load(&owner_reads)==reads);
         uint8_t *local=malloc(asset_size),*bad=malloc(asset_size);assert(local && bad);

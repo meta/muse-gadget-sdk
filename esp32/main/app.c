@@ -1784,11 +1784,13 @@ static bool gadget_commit_prepare(bool token_only, const char *access_token,
 #endif
 
 #if !CONFIG_MUSE_GADGET_BLE_AUDIO
+static bool store_pixel_pair_id(void);
 // A Wi-Fi setup's commit from its staged mark's "commit" on (commit_setup(), or a boot that finds it cut short): what
 // was set by hand goes, then the setup marker, then the staged mark. False: not all of it, and the mark stays for the
 // next boot to finish.
 static bool finish_staged_commit(const char *why) {
     if (!owner_change_forget(why, true, false)) return false;   // no phone connected at boot: all bonds go
+    if (!store_pixel_pair_id()) return false;
     if (!config_mark_setup_complete()) return false;
     (void)config_erase_key(SETUP_STAGED_KEY);   // committed: the marker wins over it at boot
     passcode_forget(why);
@@ -1807,6 +1809,12 @@ static void setup_committed(void) {
 #endif
 }
 
+/* Keep a compiler-visible write when clearing temporary pairing material. */
+static void setup_zeroize(void *data, size_t size) {
+    volatile unsigned char *bytes = data;
+    while (size--) *bytes++ = 0;
+}
+
 /* A new pairing gets a new local-pack identity. Token refresh leaves it in
  * place, so local assets survive credential rotation and a reboot. */
 static bool store_pixel_pair_id(void) {
@@ -1820,8 +1828,8 @@ static bool store_pixel_pair_id(void) {
     }
     text[sizeof(text) - 1] = '\0';
     bool ok = config_set_str(CONFIG_PIXEL_PAIR_ID_KEY, text);
-    memset(id, 0, sizeof(id));
-    memset(text, 0, sizeof(text));
+    setup_zeroize(id, sizeof(id));
+    setup_zeroize(text, sizeof(text));
     return ok;
 }
 

@@ -225,6 +225,7 @@ static int64_t s_now = 1000000;
 static int64_t esp_timer_get_time(void) { return s_now; }
 static uint32_t s_random;   // what esp_random() returns: 0 leaves each backoff at its interval
 static uint32_t esp_random(void) { return s_random; }
+static void esp_fill_random(void *out, size_t n) { unsigned char *p=out; while(n--) *p++=(unsigned char)++s_random; }
 
 #define LED_STATE_ERROR 0
 static void led_status_set_state(int state) { (void)state; }

@@ -246,7 +246,8 @@ static owner_result_t owner_key_read(uint8_t out[32]) {
 static bool parse_hex(const char *text,uint8_t out[32]);
 /* This random id belongs to one committed pairing. Token updates do not write
  * it. Old pairings get one on first use after a firmware upgrade. */
-static owner_result_t pairing_key_read(uint8_t out[32]) {
+static atomic_flag s_pairing_key_guard=ATOMIC_FLAG_INIT;
+static owner_result_t pairing_key_read_locked(uint8_t out[32]) {
     if(!owner_journals_closed())return OWNER_UNAVAILABLE;
     if(config_is_provisioned() && !config_setup_complete() && config_setup_complete_or_unreadable())
         return OWNER_UNAVAILABLE;
@@ -276,6 +277,14 @@ static owner_result_t pairing_key_read(uint8_t out[32]) {
     mbedtls_platform_zeroize(id,sizeof(id));mbedtls_md_free(&md);
     return hash && owner_journals_closed()?OWNER_VALID:OWNER_UNAVAILABLE;
 }
+/* The first read after an upgrade may create the pairing id. Serialize the
+ * lookup/create/read sequence so concurrent callers cannot publish two ids. */
+static owner_result_t pairing_key_read(uint8_t out[32]) {
+    while(atomic_flag_test_and_set(&s_pairing_key_guard))vTaskDelay(pdMS_TO_TICKS(1));
+    owner_result_t result=pairing_key_read_locked(out);
+    atomic_flag_clear(&s_pairing_key_guard);
+    return result;
+}
 bool muse_pixel_avatar_owner_key(uint8_t out[32]) {return owner_key_read(out)==OWNER_VALID;}
 static void release_model(model_t *model) {
     if(!model)return;
@@ -285,20 +294,28 @@ static void release_model(model_t *model) {
 void muse_pixel_avatar_release(const muse_pixel_avatar_t *view) {release_model((model_t *)view);}
 /* s_guard held; caller releases the displaced ownership reference outside it. */
 static model_t *replace_locked(model_t *model) {model_t *old=s_model;s_model=model;return old;}
-static void local_owner_update(owner_result_t have,const uint8_t owner[32]) {
+static void local_owner_update(owner_result_t have,const uint8_t owner[32],unsigned *probe_epoch) {
     if(have==OWNER_UNAVAILABLE)return;
     portENTER_CRITICAL(&s_guard);
+    /* The NVS probe runs outside the spinlock. Do not let a probe which
+     * started before a journal/source invalidation restore the old pairing. */
+    if(*probe_epoch!=s_epoch) {portEXIT_CRITICAL(&s_guard);return;}
     bool valid=have==OWNER_VALID;
     bool changed=valid ? (!s_local_owner_known || memcmp(owner,s_local_owner,32)) : s_have_local_owner;
     model_t *old=NULL;
     if(valid) {
-        if(changed) {memcpy(s_local_owner,owner,32);s_local_owner_known=true;s_epoch++;}
+        if(changed) {
+            bool had_owner=s_local_owner_known;
+            memcpy(s_local_owner,owner,32);s_local_owner_known=true;
+            if(had_owner)s_epoch++;
+        }
         s_have_local_owner=true;
     } else {
         s_have_local_owner=false;
         if(changed)s_epoch++;
     }
     if(changed && s_model && s_model->local)old=replace_locked(NULL);
+    *probe_epoch=s_epoch;
     portEXIT_CRITICAL(&s_guard);
     release_model(old);
     if(changed) {atomic_fetch_or(&s_jobs,JOB_RELOAD);kick();}
@@ -515,11 +532,20 @@ bool muse_pixel_avatar_set_enabled(bool enabled) {
     return true;
 }
 bool muse_pixel_avatar_select_local_source(bool local) {
+    bool previous=atomic_load(&s_local_source);
     const char *value=local?"local":"avatar";char saved[8]={0};
-    if(!config_set_str("pix_pack_src",value) || !config_get_str("pix_pack_src",saved,sizeof(saved)) ||
-       strcmp(saved,value))return false;
+    if(!config_set_str("pix_pack_src",value) || !config_get_str("pix_pack_src",saved,sizeof(saved)) || strcmp(saved,value))return false;
+    bool enabled_changed=false;
+    if(local) {
+        memset(saved,0,sizeof(saved));
+        if(!config_set_str("pixel_style","1") || !config_get_str("pixel_style",saved,sizeof(saved)) || strcmp(saved,"1")) {
+            (void)config_set_str("pix_pack_src",previous?"local":"avatar");
+            return false;
+        }
+        enabled_changed=!atomic_exchange(&s_selected,true);
+    }
     bool changed=atomic_exchange(&s_local_source,local)!=local;
-    if(changed)muse_pixel_avatar_source_changed();
+    if(changed || enabled_changed)muse_pixel_avatar_source_changed();
     return true;
 }
 void muse_pixel_avatar_clear(void) {
@@ -572,14 +598,15 @@ static void worker_step(worker_state_t *state) {
     if(jobs&JOB_RELOAD) {state->next=0;state->delay_s=1;}
     uint8_t owner[32];
     owner_result_t have=local?pairing_key_read(owner):owner_key_read(owner);
-    if(local)local_owner_update(have,owner);
+    if(local)local_owner_update(have,owner,&probe_epoch);
     if(!cache_lock()) {atomic_fetch_or(&s_jobs,jobs);atomic_store(&s_status,"Storage busy");return;}
 #if !CONFIG_MUSE_AVATAR_SYNC
     /* A call that started while the mutex was awaited (up to 5 s): nothing touched, the jobs wait. */
     if(busy()) {cache_unlock();atomic_fetch_or(&s_jobs,jobs);return;}
 #endif
     if(jobs&JOB_CLEAR) {
-        bool cleared=muse_avatar_files_mount() && remove_cache_file(PIXEL_FILE) && remove_cache_file(PIXEL_TMP);
+        bool cleared=muse_avatar_files_mount() && remove_cache_file(PIXEL_FILE) && remove_cache_file(PIXEL_TMP) &&
+                     remove_cache_file(PIXEL_LOCAL_FILE) && remove_cache_file(PIXEL_LOCAL_TMP);
         files_done();
         if(!cleared) {
             atomic_fetch_or(&s_jobs,JOB_CLEAR);atomic_store(&s_status,"Storage unavailable");cache_unlock();return;
@@ -756,7 +783,14 @@ static bool worker_start(void) {
  * once there's work: the pack shown, a clear, or a pixel console command. */
 static atomic_bool s_wanted;
 static bool worker_wanted(void) {
-    return atomic_load(&s_selected) || atomic_load(&s_wanted) || (atomic_load(&s_jobs)&JOB_CLEAR);
+    if(atomic_load(&s_wanted) || (atomic_load(&s_jobs)&JOB_CLEAR))return true;
+    if(!atomic_load(&s_selected))return false;
+    portENTER_CRITICAL(&s_guard);
+    bool local=atomic_load(&s_local_source);
+    bool loaded=local ? s_have_local_owner && matches_locked(s_model)
+                      : s_have_owner && !s_clear_pending && matches_locked(s_model);
+    portEXIT_CRITICAL(&s_guard);
+    return !loaded;
 }
 /* A pixel command: the worker started, and its first pass (the owner, the
  * face's key) waited for, up to 3 s. */
@@ -808,7 +842,12 @@ void muse_pixel_avatar_start(void) {
     char selected[8]={0},source[8]={0};config_get_str("pixel_style",selected,sizeof(selected));
     config_get_str("pix_pack_src",source,sizeof(source));
     atomic_store(&s_local_source,!strcmp(source,"local"));
-    atomic_store(&s_selected,!strcmp(selected,"1"));atomic_store(&s_ready,true);kick();
+    bool enabled=!strcmp(selected,"1");
+    if(atomic_load(&s_local_source) && !enabled) {
+        (void)config_set_str("pixel_style","1");
+        enabled=true;
+    }
+    atomic_store(&s_selected,enabled);atomic_store(&s_ready,true);kick();
 }
 static bool parse_hex(const char *text,uint8_t out[32]) {
     if(strlen(text)!=64)return false;
@@ -980,12 +1019,15 @@ bool muse_pixel_avatar_console(const char *line) {
         printf("@pixel_source %s\n",ok?"ok":"error");return true;
     }
     if(!strcmp(line,"pixel.local.assets")) {
+        portENTER_CRITICAL(&s_guard);unsigned probe_epoch=s_epoch;portEXIT_CRITICAL(&s_guard);
         uint8_t key[32];owner_result_t have=pairing_key_read(key);
         if(have==OWNER_VALID) {
-            local_owner_update(have,key);
+            local_owner_update(have,key,&probe_epoch);
             char hex[65];for(unsigned i=0;i<32;i++)snprintf(hex+2*i,3,"%02x",key[i]);
             printf("@pixel_local_assets {\"pairing_key\":\"%s\"}\n",hex);
+            mbedtls_platform_zeroize(hex,sizeof(hex));
         } else printf("@pixel_export_error identity_unavailable\n");
+        mbedtls_platform_zeroize(key,sizeof(key));
         return true;
     }
     if(!strcmp(line,"pixel.abort")) {upload_lock();upload_release();upload_unlock();printf("@pixel_install ok\n");return true;}

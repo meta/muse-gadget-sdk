@@ -30,8 +30,8 @@ With avatar sync, the key hashes the URL and strong ETag of the still copy that 
 The key does not use the identity revision, so a rename keeps the pack.
 Without avatar sync, the key hashes `muse-pixel-face-v1`, its NUL terminator, and the stored JPEG bytes.
 The avatar-bound SDK installer reads the current key from the paired gadget
-before compilation or installation. It takes the key from `pixel.image`'
-`source_key` or `pixel.assets` and never computes it.
+before compilation or installation. It takes the key from `source_key` in
+`pixel.image` or `pixel.assets` and never computes it.
 
 A local pack uses SHA-256 of `muse-pixel-local-owner-v1`, its NUL terminator,
 and a random 32-byte identifier created when pairing completes. The device
