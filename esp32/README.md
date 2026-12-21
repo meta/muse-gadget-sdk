@@ -561,6 +561,10 @@ offered on boards with the full UI and PSRAM and on the Voice PE, reSpeaker
 Lite and reSpeaker XVF3800. The DevKitC-1 and other boards without a mic and
 speaker don't have it, and builds without it don't change. With it on:
 
+- **Classic Muse face on touchscreens** — enable `CONFIG_MUSE_TAP_TO_INTERRUPT`
+  with live calls to tap Muse during a hands-free reply. Playback stops and
+  the call stays open. A volume swipe or a long press won't interrupt.
+  The option starts off and leaves push-to-talk calls unchanged.
 - **StopWatch:** hold yellow to talk or interrupt playback; release to let Muse
   answer without ending the call. A capture tail of up to 120 ms preserves the
   last syllable. Tap blue to hang up. Yellow is the talk button and blue the
