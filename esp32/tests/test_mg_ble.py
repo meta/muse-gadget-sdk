@@ -257,7 +257,9 @@ class CreditFloorLeavesRoomForAReply(unittest.TestCase):
     ACL, L2CAP and ATT headers, then whole blocks) and the ATT header's block (ble_att_clt_tx_notify), while
     os_msys_num_free() counts msys_2 too. Before, the floors read that sum and two blocks a notification: with msys_1
     empty and the Watcher video profile's 48 msys_2 blocks free a credit went and the reply after it found nothing,
-    and a full notification takes 3 blocks on an S3, 4 on a C5 or C6."""
+    and a full notification takes 3 blocks on an S3, 4 on a C5 or C6. A stack that stops frees its pools (an S3's
+    os_msys_buf_free, a C5's or C6's os_msys_deinit, from nimble_port_deinit, before ble_server tells mg_ble the link
+    is gone) and one that starts again makes new ones: the floors count only the pools there are now."""
 
     # (name, msys_1 block size and count, msys_2 block size and count, headroom, ATT MTU), from sdkconfig.defaults and
     # devices/sdkconfig.* over ESP-IDF's defaults (msys_1 256 B x 12 on an S3, 128 B x 24 on a C5 or C6; msys_2
@@ -293,21 +295,39 @@ struct os_mbuf {
 #define OS_MBUF_HDR 16   /* sizeof(struct os_mbuf) on the 32-bit targets: a block's data is its size less this */
 #define OS_MBUF_TRAILINGSPACE(om) \
     ((uint16_t)(&(om)->om_databuf[0] + (om)->om_omp->omp_databuf_len - ((om)->om_data + (om)->om_len)))
-static struct os_mempool mp1, mp2;
-static struct os_mbuf_pool msys_1 = { 0, &mp1 }, msys_2 = { 0, &mp2 };
+/* The pools msys has, as os_msys_init makes them on the heap (an S3's os_msys_ctx): NULL while the stack is stopped,
+ * once it has freed them (os_msys_buf_free, then os_msys_reset). */
+struct msys { struct os_mbuf_pool omp; struct os_mempool mp; };
+static struct msys *msys_1, *msys_2;
+static struct msys *msys_new(int size, int count, int free_blocks)
+{
+    struct msys *m = calloc(1, sizeof(*m));
+    if (!m) {
+        abort();
+    }
+    m->omp.omp_databuf_len = (uint16_t)(size - OS_MBUF_HDR);
+    m->omp.omp_pool = &m->mp;
+    m->mp.mp_block_size = (uint32_t)size;
+    m->mp.mp_num_blocks = (uint16_t)count;
+    m->mp.mp_num_free = (uint16_t)free_blocks;
+    return m;
+}
 static int headroom;
-static int os_msys_num_free(void) { return mp1.mp_num_free + mp2.mp_num_free; }
+static int os_msys_num_free(void)
+{
+    return (msys_1 ? msys_1->mp.mp_num_free : 0) + (msys_2 ? msys_2->mp.mp_num_free : 0);
+}
 static struct os_mbuf *block(int lead)
 {
-    if (!mp1.mp_num_free) {
+    if (!msys_1 || !msys_1->mp.mp_num_free) {
         return NULL;
     }
-    struct os_mbuf *om = calloc(1, sizeof(*om) + msys_1.omp_databuf_len);
+    struct os_mbuf *om = calloc(1, sizeof(*om) + msys_1->omp.omp_databuf_len);
     if (!om) {
         abort();
     }
-    mp1.mp_num_free--;
-    om->om_omp = &msys_1;
+    msys_1->mp.mp_num_free--;
+    om->om_omp = &msys_1->omp;
     om->om_data = om->om_databuf + lead;
     return om;
 }
@@ -365,41 +385,64 @@ typedef struct { uint16_t mtu; } mg_proto_t;
 static mg_proto_t s_proto;
 @PAYLOAD@
 @FLOORS@
+static size_t reply, payload;
+static int credit_len;
+/* The floors with f of msys_1's blocks free (-1: no pools, a stopped stack), and what really fits there. */
+static void row(int f)
+{
+    if (msys_1) {
+        msys_1->mp.mp_num_free = (uint16_t)f;
+    }
+    int data = op_data_room(NULL), credit = op_credit_room(NULL), after = msys_1 ? msys_1->mp.mp_num_free : -1;
+    int credit_fits = notify((size_t)credit_len) && notify(reply);
+    release();
+    int data_fits = notify(payload) && notify((size_t)credit_len) && notify(reply);
+    release();
+    printf("%d %d %d %d %d %d\n", f, after, credit, credit_fits, data, data_fits);
+}
 int main(int argc, char **argv)
 {
-    if (argc != 9) {
+    if (argc != 10) {
         return 2;
     }
     int b1 = atoi(argv[1]), n1 = atoi(argv[2]), b2 = atoi(argv[3]), n2 = atoi(argv[4]);
     headroom = atoi(argv[5]);
     s_proto.mtu = (uint16_t)atoi(argv[6]);
-    int free2 = atoi(argv[7]), credit_len = atoi(argv[8]);
-    msys_1.omp_databuf_len = (uint16_t)(b1 - OS_MBUF_HDR);
-    msys_2.omp_databuf_len = (uint16_t)(b2 - OS_MBUF_HDR);
-    mp1.mp_block_size = (uint32_t)b1;
-    mp1.mp_num_blocks = (uint16_t)n1;
-    mp2.mp_block_size = (uint32_t)b2;
-    mp2.mp_num_blocks = (uint16_t)n2;
-    mp2.mp_num_free = (uint16_t)free2;
-    size_t reply = (size_t)s_proto.mtu - 3;   /* the longest Control reply: mg_proto's link_max */
+    int free2 = atoi(argv[7]), restart = atoi(argv[9]);
+    credit_len = atoi(argv[8]);
+    msys_1 = msys_new(b1, n1, n1);
+    msys_2 = msys_new(b2, n2, free2);
+    reply = (size_t)s_proto.mtu - 3;   /* the longest Control reply: mg_proto's link_max */
     if (reply > MG_MAX_ATT_VALUE) {
         reply = MG_MAX_ATT_VALUE;
     }
-    size_t payload = mg_proto_data_payload(&s_proto);
-    for (int f = 0; f <= n1; f++) {
-        mp1.mp_num_free = (uint16_t)f;
-        int data = op_data_room(NULL), credit = op_credit_room(NULL), after = mp1.mp_num_free;
-        int credit_fits = notify((size_t)credit_len) && notify(reply);
-        release();
-        int data_fits = notify(payload) && notify((size_t)credit_len) && notify(reply);
-        release();
-        printf("%d %d %d %d %d %d\n", f, after, credit, credit_fits, data, data_fits);
+    payload = mg_proto_data_payload(&s_proto);
+    struct msys *old_1 = NULL, *old_2 = NULL;
+    if (restart) {
+        /* A connection on these pools, then the stack stops while it's open: they're freed, and their heap goes to
+         * something else (here their counts are scribbled and their memory kept, so any build sees a read of them). */
+        row(n1);
+        old_1 = msys_1;
+        old_2 = msys_2;
+        old_1->mp.mp_num_free = old_2->mp.mp_num_free = UINT16_MAX;
+        msys_1 = msys_2 = NULL;
+        row(-1);
+        /* Started again, and a new connection: new pools, elsewhere. */
+        msys_1 = msys_new(b1, n1, n1);
+        msys_2 = msys_new(b2, n2, free2);
     }
+    for (int f = 0; f <= n1; f++) {
+        row(f);
+    }
+    free(old_1);
+    free(old_2);
+    free(msys_1);
+    free(msys_2);
     return 0;
 }
 """
 
-    def test_room_for_a_reply_after_a_credit(self) -> None:
+    def driver(self, t: str) -> Path:
         ble = (MG / "mg_ble.c").read_text()
         proto = (MG / "mg_proto.c").read_text()
 
@@ -418,32 +461,50 @@ int main(int argc, char **argv)
         src = (self.DRIVER.replace("@CONSTS@", "\n".join(consts))
                .replace("@PAYLOAD@", fn(proto, "size_t mg_proto_data_payload(const mg_proto_t *p)\n{"))
                .replace("@FLOORS@", floors))
-        with tempfile.TemporaryDirectory(prefix="mg-credit-") as t:
-            Path(t, "d.c").write_text(src)
-            cc = shlex.split(os.environ.get("CC", "cc"))
-            r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                                *sanitizer_flags(), str(Path(t, "d.c")), "-o", str(Path(t, "d"))],
-                               capture_output=True, text=True)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            for name, b1, n1, b2, n2, headroom, mtu in self.PROFILES:
-                for free2 in (n2, 0):
-                    with self.subTest(profile=name, msys_2_free=free2):
-                        r = subprocess.run([str(Path(t, "d")), *(str(x) for x in (b1, n1, b2, n2, headroom, mtu,
-                                                                                    free2, self.CREDIT))],
-                                           capture_output=True, text=True, timeout=60)
-                        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-                        rows = [tuple(int(x) for x in line.split()) for line in r.stdout.splitlines()]
-                        self.assertEqual(len(rows), n1 + 1, r.stdout)
-                        for free, after, credit, credit_fits, data, data_fits in rows:
-                            at = f"{free} of {n1} msys_1 blocks free, {free2} msys_2"
-                            self.assertEqual(after, free, f"{at}: the floors kept a block")
-                            self.assertEqual(bool(credit), bool(credit_fits),
-                                             f"{at}: credit {'sent' if credit else 'held'}, but a credit and a "
-                                             f"{mtu - 3} B reply {'do' if credit_fits else 'do not'} fit")
-                            self.assertEqual(bool(data), bool(data_fits),
-                                             f"{at}: held audio {'sent' if data else 'held'}, but it, a credit and a "
-                                             f"reply {'do' if data_fits else 'do not'} fit")
+        Path(t, "d.c").write_text(src)
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                            *sanitizer_flags(), str(Path(t, "d.c")), "-o", str(Path(t, "d"))],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return Path(t, "d")
 
+    def check(self, d: Path, restart: bool) -> None:
+        for name, b1, n1, b2, n2, headroom, mtu in self.PROFILES:
+            for free2 in (n2, 0):
+                with self.subTest(profile=name, msys_2_free=free2):
+                    r = subprocess.run([str(d), *(str(x) for x in (b1, n1, b2, n2, headroom, mtu, free2, self.CREDIT,
+                                                                   int(restart)))],
+                                       capture_output=True, text=True, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    rows = [tuple(int(x) for x in line.split()) for line in r.stdout.splitlines()]
+                    # Restarted: a full pool on the first connection, the stack stopped under it (-1: no pools),
+                    # then every count of the new pools.
+                    frees = ([n1, -1] if restart else []) + list(range(n1 + 1))
+                    self.assertEqual([row[0] for row in rows], frees, r.stdout)
+                    for k, (free, after, credit, credit_fits, data, data_fits) in enumerate(rows):
+                        stage = ("first connection, " if k == 0 else "stopped: ") if restart and k < 2 else ""
+                        at = (f"{stage}no pools" if free < 0 else
+                              f"{stage}{free} of {n1} msys_1 blocks free, {free2} msys_2")
+                        self.assertEqual(after, free, f"{at}: the floors kept a block")
+                        self.assertEqual(bool(credit), bool(credit_fits),
+                                         f"{at}: credit {'sent' if credit else 'held'}, but a credit and a "
+                                         f"{mtu - 3} B reply {'do' if credit_fits else 'do not'} fit")
+                        self.assertEqual(bool(data), bool(data_fits),
+                                         f"{at}: held audio {'sent' if data else 'held'}, but it, a credit and a "
+                                         f"reply {'do' if data_fits else 'do not'} fit")
+
+    def test_room_for_a_reply_after_a_credit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mg-credit-") as t:
+            self.check(self.driver(t), restart=False)
+
+    def test_a_stopped_and_restarted_stack(self) -> None:
+        """The stack stops under an open connection, freeing its pools (their memory reused), and starts again with
+        new ones: stopped, the floors find no room; on the next connection they count the new pools' blocks, never
+        the old ones'. Before, the pool found on a connection was kept for it: stopped, the floors read the freed
+        pool's count."""
+        with tempfile.TemporaryDirectory(prefix="mg-credit-") as t:
+            self.check(self.driver(t), restart=True)
 
 class VideoEchoWithItsCount(unittest.TestCase):
     """The decoder's report of a UI stream's pictures (mg_glue.c's ble_video_freed, through mg_ble.c) into the protocol

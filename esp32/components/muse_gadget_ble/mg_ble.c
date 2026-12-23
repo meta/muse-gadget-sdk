@@ -2667,51 +2667,52 @@ static void op_capq_free(void *ctx, void *buf)
  * never falls back to another when it's empty; a value longer than its first block takes whole blocks of the same
  * pool (os_mbuf_append). os_msys_num_free() adds every pool: with msys_1 empty it still says 12 to 48 (msys_2's
  * blocks, 48 on the Watcher video profile), so the floors below count this pool alone. A notification holds its blocks
- * until the controller takes it (a C5's or C6's until the peer has it). A probe mbuf finds the pool and its sizes,
- * afresh on each connection (a stack restarted since has new pools). Under mg_lock.
+ * until the controller takes it (a C5's or C6's until the peer has it). Each floor finds the pool and its sizes with a
+ * probe mbuf and reads it only while the probe holds its block: a stack that stops frees its pools (nimble_port_deinit,
+ * before ble_server tells mg_ble the link is gone) and one that starts makes new ones, so none is kept from an earlier
+ * call; a stopped stack has none, and no room. Under mg_lock.
  */
-static struct {
-    const struct os_mbuf_pool *pool;
-    uint16_t first;   /* value bytes a notification's first block holds, after the headroom NimBLE keeps there */
-    uint16_t block;   /* ...and each block after it */
-} s_msys;
+typedef struct {
+    int free_blocks;   /* the pool's */
+    uint16_t first;    /* value bytes a notification's first block holds, after the headroom NimBLE keeps there */
+    uint16_t block;    /* ...and each block after it */
+} msys_t;
 
-static bool msys_probe(void)
+static bool msys_probe(msys_t *m)
 {
-    if (!s_msys.pool) {
-        static const uint8_t none;
-        struct os_mbuf *om = ble_hs_mbuf_from_flat(&none, 0);
-        if (!om) {
-            return false;   /* not one block free */
-        }
-        s_msys.first = OS_MBUF_TRAILINGSPACE(om);
-        s_msys.block = om->om_omp->omp_databuf_len;
-        s_msys.pool = om->om_omp;
-        os_mbuf_free_chain(om);
+    static const uint8_t none;
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(&none, 0);
+    if (!om) {
+        return false;   /* not one block free, or no pool at all */
     }
+    m->first = OS_MBUF_TRAILINGSPACE(om);
+    m->block = om->om_omp->omp_databuf_len;
+    m->free_blocks = om->om_omp->omp_pool->mp_num_free + 1;   /* the probe's own block back */
+    os_mbuf_free_chain(om);
     return true;
 }
 
 /* The blocks a notification of n value bytes holds: the ATT header's, its value's first, and whole ones after. */
-static int msys_cost(size_t n)
+static int msys_cost(const msys_t *m, size_t n)
 {
-    size_t more = n > s_msys.first ? n - s_msys.first : 0;
-    return 2 + (int)((more + s_msys.block - 1) / s_msys.block);
+    size_t more = n > m->first ? n - m->first : 0;
+    return 2 + (int)((more + m->block - 1) / m->block);
 }
 
 /* Room in that pool for a notification of n value bytes, then a credit (credit), then a Control reply as long as the
  * link carries (stop_mic, a touch, the proof's answer, a request's): on a slow link several wait in the stack at once. */
 static bool msys_room(size_t n, bool credit)
 {
-    if (!msys_probe()) {
+    msys_t m;
+    if (!msys_probe(&m)) {
         return false;
     }
     size_t reply = s_proto.mtu > 3 ? (size_t)s_proto.mtu - 3 : 0;   /* mg_proto's link_max */
     if (reply > MG_MAX_ATT_VALUE) {
         reply = MG_MAX_ATT_VALUE;
     }
-    int need = msys_cost(n) + (credit ? msys_cost(MG_CREDIT_BYTES) : 0) + msys_cost(reply);
-    return s_msys.pool->omp_pool->mp_num_free >= need;
+    int need = msys_cost(&m, n) + (credit ? msys_cost(&m, MG_CREDIT_BYTES) : 0) + msys_cost(&m, reply);
+    return m.free_blocks >= need;
 }
 
 /* Held audio (a Data payload's worth) leaves room for a credit and a reply after it, so credit still goes while held
@@ -4377,7 +4378,6 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
             mg_lock();
             s_conn = ev->connect.conn_handle;
             s_conn_gen++;
-            s_msys.pool = NULL;   /* the stack's notification pool found afresh: it may have restarted since */
             s_capture.requested = false;
             struct ble_gap_conn_desc cd;
             bool found = ble_gap_conn_find(s_conn, &cd) == 0;
