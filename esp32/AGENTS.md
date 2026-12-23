@@ -3841,7 +3841,8 @@ The tests that compile cJSON find it by themselves (`tests/host_cjson.py`):
 1.7.x in ESP-IDF's component manager cache. Without one they fail, saying how
 to get it. Set `CC` or `CXX` to change compilers. Set `IDF_PATH` (activating
 ESP-IDF does) so the real-crypto tests, `test_link_pairing_handshake` and
-`test_mg_token_proof`, run instead of skipping.
+`test_mg_token_proof`, run instead of skipping, and `test_mg_ble`'s bond tests
+on NimBLE's own bond store with them (`tests/bond_store_harness.c`).
 
 The e-ink navigation and presentation tests use the pinned FreeInk source
 (`tests/host_freeink.py`): `FREEINK_SOURCE_DIR` if set, else

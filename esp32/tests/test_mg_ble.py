@@ -34,6 +34,7 @@ from host_opus import opus_dir  # noqa: E402 (libopus 1.6.1, fetched and checked
 from host_sanitizers import sanitizer_flags, sanitizers  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
+TESTS = ROOT / "tests"
 MG = ROOT / "components/muse_gadget_ble"
 PROTOCOLS = ROOT.parent / "protocols"
 PROOF_VECTORS = PROTOCOLS / "test-vectors/mg-token-proof-v1.json"
@@ -525,6 +526,24 @@ int main(void) {
         self.assertEqual(wrong, 0, out)
         self.assertGreaterEqual(inl, named, out)
         self.assertGreater(worker, 0, out)
+
+
+def bond_policy_source() -> tuple[str, str, str, str, str]:
+    """mg_ble.c's own bonding code, as text: the store's declaration at its top, the bond policy just above
+    mg_ble_configure_host, mg_ble_configure_host, mg_ble_host_synced, and mg_ble_gap_event's bonding block."""
+    ble = (MG / "mg_ble.c").read_text()
+    head = "#if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID\n"
+    t = ble.index(head)
+    top = ble[t:ble.index("#endif\n", t) + len("#endif\n")]
+    i = ble.index("void mg_ble_configure_host(void)\n{")
+    configure = ble[i:ble.index("\n}\n", i) + 3]
+    p = ble.rindex(head, 0, i)
+    policy = ble[p:i] if p != t else ""
+    g = ble.index("int mg_ble_gap_event(struct ble_gap_event *ev)\n{")
+    block = ble[ble.index("#if CONFIG_MUSE_GADGET_BLE_HID\n", g):ble.index("#if CONFIG_MUSE_GADGET_BLE_SMP\n", g)]
+    s = ble.index("void mg_ble_host_synced(void)\n{")
+    synced = ble[s:ble.index("\n}\n", s) + 3]
+    return top, policy, configure, synced, block
 
 
 class BondingInBleOnlyBuilds(unittest.TestCase):
@@ -1095,19 +1114,8 @@ room again, B pairs again after the proof: ignored; A1 B2 C3*; nvs A1 B2
 """
 
     def test_no_phone_loses_its_bond(self) -> None:
-        ble = (MG / "mg_ble.c").read_text()
-        head = "#if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID\n"
-        t = ble.index(head)
-        top = ble[t:ble.index("#endif\n", t) + len("#endif\n")]
-        i = ble.index("void mg_ble_configure_host(void)\n{")
-        configure = ble[i:ble.index("\n}\n", i) + 3]
-        p = ble.rindex(head, 0, i)
-        policy = ble[p:i] if p != t else ""   # the bond policy, just above mg_ble_configure_host
-        g = ble.index("int mg_ble_gap_event(struct ble_gap_event *ev)\n{")
-        block = ble[ble.index("#if CONFIG_MUSE_GADGET_BLE_HID\n", g):ble.index("#if CONFIG_MUSE_GADGET_BLE_SMP\n", g)]
+        top, policy, configure, synced, block = bond_policy_source()
         self.assertIn("BLE_GAP_EVENT_REPEAT_PAIRING", block)   # the block that answers it, whichever build
-        s = ble.index("void mg_ble_host_synced(void)\n{")
-        synced = ble[s:ble.index("\n}\n", s) + 3]
         src = (self.DRIVER.replace("@TOP@", top).replace("@POLICY@", policy).replace("@CONFIGURE@", configure)
                .replace("@SYNCED@", synced).replace("@BLOCK@", block))
         with tempfile.TemporaryDirectory(prefix="mg-bond-") as d:
@@ -1146,6 +1154,111 @@ room again, B pairs again after the proof: ignored; A1 B2 C3*; nvs A1 B2
                                capture_output=True, text=True)
         self.assertNotEqual(r.returncode, 0, "builds with NimBLE's own repeat-pairing deletion")
         self.assertIn("CONFIG_BT_NIMBLE_HANDLE_REPEAT_PAIRING_DELETION off", r.stderr)
+
+
+class BondsOnTheHostsStore(unittest.TestCase):
+    """A BLE-only gadget's bonds on ESP-IDF's own bond store: mg_ble.c's bond policy under NimBLE's ble_store.c,
+    ble_store_util.c, ble_store_config.c and ble_store_nvs.c, with the security manager's own use of the store
+    (ble_sm.c's capacity check at a Pairing Request, its repeat-pairing check and the key writes that end a pairing),
+    over an NVS kept in a file (tests/bond_store_harness.c). The store keeps a bond as two records in two tables, our
+    keys for the phone and the phone's own, each counted, written, restored and deleted by itself, with RAM changed
+    before NVS and NVS brought into line by count: what BondingInBleOnlyBuilds' one-record store can't show. Needs
+    ESP-IDF's NimBLE source (IDF_PATH; activating ESP-IDF sets it)."""
+
+    STORE = ["nimble/host/src/ble_store.c", "nimble/host/src/ble_store_util.c",
+             "nimble/host/store/config/src/ble_store_config.c", "nimble/host/store/config/src/ble_store_nvs.c"]
+    # The security manager's own code for the store, by function, in the order it is compiled here.
+    SM = ["ble_sm_fill_store_value", "ble_sm_persist_keys", "ble_sm_read_bond", "ble_sm_chk_repeat_pairing",
+          "ble_sm_chk_store_overflow_by_type", "ble_sm_chk_store_overflow"]
+    _temp: tempfile.TemporaryDirectory | None = None
+    _binary: Path | None = None
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if cls._temp:
+            cls._temp.cleanup()
+            cls._temp = None
+
+    def harness(self) -> Path:
+        cls = type(self)
+        if cls._binary:
+            return cls._binary
+        bt = Path(os.environ.get("IDF_PATH", "")) / "components/bt"
+        nimble = bt / "host/nimble/nimble"
+        if not os.environ.get("IDF_PATH") or not (nimble / self.STORE[0]).is_file():
+            self.skipTest("set IDF_PATH for NimBLE's bond store")
+        cls._temp = tempfile.TemporaryDirectory(prefix="mg-bond-store-")
+        d = Path(cls._temp.name)
+        top, policy, configure, synced, block = bond_policy_source()
+        Path(d, "bond_policy.inc").write_text(top + policy + configure + synced)
+        Path(d, "bond_gap.inc").write_text(block)
+        sm = (nimble / "nimble/host/src/ble_sm.c").read_text()
+        functions = []
+        for name in self.SM:
+            m = re.search(rf"^static (?:int|void)\n{name}\(.*?^}}\n", sm, re.M | re.S)
+            self.assertIsNotNone(m, f"ble_sm.c has no {name}")
+            functions.append(m.group(0))
+        Path(d, "ble_sm_store.inc").write_text("\n".join(functions))
+        cccds = re.search(r"^CONFIG_BT_NIMBLE_MAX_CCCDS=(\d+)$",
+                          (ROOT / "devices/sdkconfig.muse-waveshare-c6-18-ble").read_text(), re.M)
+        self.assertIsNotNone(cccds, "the BLE-only overlay sets no CONFIG_BT_NIMBLE_MAX_CCCDS")
+        # NimBLE as the BLE-only builds configure it, where the store's code depends on it (sdkconfig: three bonds,
+        # CONFIG_BT_NIMBLE_MAX_BONDS's default; the store's tables on the heap; connection events deferred; privacy).
+        flags = ["-std=gnu11", "-g", "-O1",
+                 "-DMYNEWT_VAL_BLE_STORE_CONFIG_PERSIST=1", "-DMYNEWT_VAL_BLE_STORE_MAX_BONDS=3",
+                 f"-DMYNEWT_VAL_BLE_STORE_MAX_CCCDS={cccds.group(1)}", "-DMYNEWT_VAL_BLE_STORE_MAX_CSFCS=3",
+                 "-DMYNEWT_VAL_BLE_GATT_CSFC_SIZE=1", "-DMYNEWT_VAL_BLE_STATIC_TO_DYNAMIC=1",
+                 "-DMYNEWT_VAL_BLE_SM_BONDING=1", "-DMYNEWT_VAL_BLE_HS_DEBUG=0", "-DMYNEWT_VAL_BLE_DEFER_CONN_EVENTS=1",
+                 "-DMYNEWT_VAL_BLE_HS_PVCY=1", "-DCONFIG_BT_NIMBLE_NVS_PERSIST=1",
+                 "-DCONFIG_MUSE_GADGET_BLE_SESSION=1", "-DCONFIG_MUSE_GADGET_BLE_HID=0",
+                 "-include", str(TESTS / "bond_store_fakes/esp_err.h"),
+                 f"-I{d}", f"-I{TESTS / 'bond_store_fakes'}",
+                 *(f"-isystem{nimble / sub}" for sub in (
+                     "nimble/include", "nimble/host/include", "nimble/host/src", "nimble/host/store/config/include",
+                     "nimble/host/store/config/src", "nimble/transport/include", "porting/nimble/include",
+                     "porting/npl/dummy/include")),
+                 f"-isystem{bt / 'host/nimble/port/include'}", f"-isystem{bt / 'porting/include'}",
+                 *sanitizer_flags()]
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        objects = []
+        for source, warnings in [(TESTS / "bond_store_harness.c", ["-Wall", "-Wextra", "-Werror"]),
+                                 *((nimble / name, []) for name in self.STORE)]:
+            objects.append(str(d / (source.stem + ".o")))
+            built = subprocess.run([*cc, *flags, *warnings, "-c", str(source), "-o", objects[-1]],
+                                   capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stdout[-8000:] + built.stderr[-8000:])
+        out = d / "bond_store_harness"
+        built = subprocess.run([*cc, *sanitizer_flags(), *objects, "-o", str(out)], capture_output=True, text=True)
+        self.assertEqual(built.returncode, 0, built.stdout[-8000:] + built.stderr[-8000:])
+        cls._binary = out
+        return out
+
+    def boots(self, *boots: str) -> list[str]:
+        """Each boot's output, the boots run in order over one NVS: a restart is a new process."""
+        harness = self.harness()
+        outs = []
+        with tempfile.TemporaryDirectory(prefix="mg-bond-nvs-") as d:
+            for boot in boots:
+                done = subprocess.run([str(harness), str(Path(d, "nvs")), *boot.split()], capture_output=True,
+                                      text=True, timeout=60)
+                self.assertEqual(done.returncode, 0, f"{boot}\n{done.stdout[-8000:]}{done.stderr[-8000:]}")
+                outs.append(done.stdout)
+        return outs
+
+    def test_bonds_are_kept_refused_and_replaced_as_on_the_one_record_store(self) -> None:
+        first, restarted = self.boots(
+            "boot connect:A:proven pair connect:B:proven pair connect:C:proven pair connect:D:proven pair dump"
+            " connect:B pair connect:B:proven pair:nobond connect:B:proven pair dump",
+            "boot dump")
+        # Each bond is its phone and the number of the pairing its keys came from. Three phones bond and a fourth is
+        # refused; B pairing again is ignored before its token proof and when it wouldn't bond, and once proven gets
+        # a fresh bond, both records, in RAM and NVS, which a restart loads again.
+        self.assertEqual(first,
+                         "A pairs: paired\nB pairs: paired\nC pairs: paired\nD pairs: refused\n"
+                         "ram: ours A1 B2 C3 | theirs A1 B2 C3\nnvs: ours A1 B2 C3 | theirs A1 B2 C3\n"
+                         "B pairs: ignored\nB pairs: ignored\nB pairs: paired\n"
+                         "ram: ours A1 C3 B4 | theirs A1 C3 B4\nnvs: ours A1 B4 C3 | theirs A1 B4 C3\n")
+        self.assertEqual(restarted, "ram: ours A1 C3 B4 | theirs A1 C3 B4\nnvs: ours A1 B4 C3 | theirs A1 B4 C3\n")
 
 
 class MgBleTest(unittest.TestCase):
