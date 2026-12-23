@@ -3863,10 +3863,11 @@ static int session_store_status(struct ble_store_status_event *ev, void *arg)
  * renumber the record in RAM, which NVS never takes, with the same result), and one that moves a signed write's
  * counter on is refused: NVS would never take it either (the signed write fails; these builds ask for no signing
  * keys, though NimBLE keeps any a peer sends). A bond's record that reaches RAM but not NVS (NVS full) leaves them
- * disagreeing until the next restart reloads RAM from NVS, as does a delete that fails; until then no bond is deleted
- * (session_repeat_pairing) or written, since a delete or a write by count would land on the wrong record. */
+ * disagreeing until the next restart reloads RAM from NVS, as do a delete that fails and a start that didn't load
+ * every bond (session_store_check); until then no bond is deleted (session_repeat_pairing) or written, since a
+ * delete or a write by count would land on the wrong record. */
 static ble_store_write_fn *s_store_write;
-static bool s_store_unsynced;   /* a record in RAM that NVS didn't take (host task only) */
+static bool s_store_unsynced;   /* the bonds in RAM aren't the ones in NVS (host task only) */
 
 static bool same_keys(const struct ble_store_value_sec *a, const struct ble_store_value_sec *b)
 {
@@ -3916,6 +3917,62 @@ static void session_store_guard(void)
         s_store_write = ble_hs_cfg.store_write_cb;
         ble_hs_cfg.store_write_cb = session_store_write;
     }
+}
+
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+/* How many of a bond table's records NVS holds, read as NimBLE's restore reads them (ble_store_nvs.c: the namespace
+ * nimble_bond, "our_sec_1" to "our_sec_<MAX_BONDS>" and "peer_sec_1" on); -1 with one that can't be read. */
+static int sec_nvs_count(const char *table)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
+    if (err != ESP_OK) {
+        return err == ESP_ERR_NVS_NOT_FOUND ? 0 : -1;   /* never written: none */
+    }
+    int n = 0;
+    for (int i = 1; i <= MYNEWT_VAL(BLE_STORE_MAX_BONDS) && n >= 0; i++) {
+        char key[16];
+        size_t len = 0;
+        snprintf(key, sizeof(key), "%s_%d", table, i);
+        err = nvs_get_blob(h, key, NULL, &len);
+        if (err == ESP_OK && len == sizeof(struct ble_store_value_sec)) {
+            n++;
+        } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+            n = -1;
+        }
+    }
+    nvs_close(h);
+    return n;
+}
+
+/* A bond table's record at an index, ours or the phones' (a key with no address reads any bond's). */
+static bool sec_at(int theirs, int idx, struct ble_store_value_sec *rec)
+{
+    struct ble_store_key_sec key = { .idx = (uint8_t)idx };
+    return (theirs ? ble_store_read_peer_sec : ble_store_read_our_sec)(&key, rec) == 0;
+}
+#endif
+
+/* At the host's sync, the store fresh from NVS (mg_ble_host_synced). NimBLE's restore stops at the first record it
+ * can't read and reports nothing (ble_store_config_conf_init), so RAM can start with fewer bonds than NVS holds: a
+ * delete or a write would then bring NVS into line with RAM by count, erasing the record of a phone that was never
+ * loaded. A start like that holds every bond write and replacement, as a write NVS refused does. */
+static void session_store_check(void)
+{
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+    static const char *const table[] = { "our_sec", "peer_sec" };
+    struct ble_store_value_sec rec;
+    for (int t = 0; t < 2 && !s_store_unsynced; t++) {
+        int n = 0;
+        while (sec_at(t, n, &rec)) {
+            n++;
+        }
+        if (n != sec_nvs_count(table[t])) {
+            s_store_unsynced = true;
+            ESP_LOGW(TAG, "NVS holds bonds that didn't load: no bond is written or replaced until the next restart");
+        }
+    }
+#endif
 }
 
 /* A bonded phone pairs again (it forgot its bond, or another device uses its address): its bond goes and NimBLE
@@ -3975,6 +4032,7 @@ void mg_ble_host_synced(void)
 {
 #if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID
     session_store_guard();   /* the host's start put the store's own write callback back */
+    session_store_check();   /* and loaded the store again */
 #endif
 }
 

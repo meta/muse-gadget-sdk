@@ -1271,6 +1271,22 @@ class BondsOnTheHostsStore(unittest.TestCase):
                          "A pairs: paired\n"
                          "ram: ours B2 A3 | theirs B2 A3\nnvs: ours A3 B2 | theirs A3 B2\n")
 
+    def test_a_start_that_loads_only_some_bonds_changes_none(self) -> None:
+        all_three = "ours A1 B2 C3 | theirs A1 B2 C3\n"
+        _, cut_short, again = self.boots(
+            "boot connect:A:proven pair connect:B:proven pair connect:C:proven pair",
+            "nvs:fail-read:peer_sec_2:2 boot dump connect:A:proven pair dump",
+            "boot dump")
+        # A start whose restore can't read B's record (twice: the store loads before the host starts and again as
+        # it does) stops there, with A's alone of the phones' records in RAM. A, proven, pairs again: its delete and
+        # its new records would bring NVS into line with RAM by count, at the cost of B's record. Nothing is
+        # replaced, and the next start loads all three.
+        self.assertEqual(cut_short,
+                         "ram: ours A1 B2 C3 | theirs A1\nnvs: " + all_three +
+                         "A pairs: ignored\n"
+                         "ram: ours A1 B2 C3 | theirs A1\nnvs: " + all_three)
+        self.assertEqual(again, "ram: " + all_three + "nvs: " + all_three)
+
 
 class MgBleTest(unittest.TestCase):
     def test_protocol_queue_and_routing(self) -> None:
