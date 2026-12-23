@@ -3121,7 +3121,8 @@ static bool app_sound_muted(void)
 
 /* Plays an app's tone in 20 ms chunks at the speaker's volume. A newer tone
  * takes over at the next chunk from the same phase and level, so an app can
- * glide from note to note; a press waiting cuts it short, faded out. */
+ * glide from note to note; a press waiting cuts it short, faded out. What
+ * else cuts it (app_sound_cut) leaves a newer tone waiting, to play after. */
 static void play_tone(void)
 {
     enum { FADE = MUSE_AUDIO_RATE / 200, PEAK = 8000 };   /* 5 ms in and out, so it doesn't click */
@@ -3129,7 +3130,7 @@ static void play_tone(void)
     float phase = 0, level = 0, step = 0, amp = 0;
     app_playing(true);
     muse_wakeword_set_playback(true);
-    while (s_tone && !app_sound_yields() && !held_due() && !input_waiting()) {
+    while (s_tone && !app_sound_yields() && !held_due() && !input_waiting() && !app_sound_cut()) {
         taskENTER_CRITICAL(&s_tone_lock);
         if (!s_tone) {   /* stopped since */
             taskEXIT_CRITICAL(&s_tone_lock);

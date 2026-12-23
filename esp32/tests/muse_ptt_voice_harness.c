@@ -718,6 +718,7 @@ static void (*on_write)(void);   /* after each write, as the speaker takes it */
 static bool speaker_fails;   /* 253: the codec refuses every write */
 static int16_t write_first[64];  /* each write's first sample */
 static int fail_write_at;        /* this write fails (0: none) */
+static int write_peak;           /* the write's loudest sample, for on_write (342) */
 esp_err_t muse_audio_write(const int16_t *p,size_t n) {
     if(speaker_fails) { ++writes; return ESP_FAIL; }
     assert(n && (!muse_voice_ptt_call() || !held || !p[0]));
@@ -725,6 +726,8 @@ esp_err_t muse_audio_write(const int16_t *p,size_t n) {
     if(scenario==13 && ended_event && tail_reads==1 && p[0]) push(MUSE_PTT_DOWN);
     ++writes; if(frame<128) speaker_at[frame]=p[0];
     if(writes<=64) write_first[writes-1]=p[0];
+    write_peak=0;
+    for(size_t i=0;i<n;i++) write_peak=(p[i]<0?-p[i]:p[i])>write_peak?(p[i]<0?-p[i]:p[i]):write_peak;
     if(on_write) on_write();
     return writes==fail_write_at?ESP_FAIL:ESP_OK;
 }
@@ -1167,13 +1170,27 @@ static void press_then_sound(void) {
     post(MUSE_PTT_DOWN,false);
     assert(muse_voice_play_sound(late_pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL)==1);   /* Muse idle: taken */
 }
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+/* 342: as an app's tone plays its first chunk, the app asks for the next and a client's reply starts (held under the
+ * tone's claim); the loudest of the app's writes before the reply plays, and the next tone's writes after it. */
+static int tone_peak, peak_before_reply, next_tone_writes;
+static void next_tone_and_reply_at_first_write(void) {
+    if(writes==1) {
+        tone_peak=write_peak;
+        assert(muse_voice_request_tone(660,40,100));   /* taken: nothing else has the speaker */
+        client_start();
+    }
+    if(release_frame<0) peak_before_reply=write_peak>peak_before_reply?write_peak:peak_before_reply;
+    else if(frame>=client_stops_at && s_app_playing) ++next_tone_writes;
+}
+#endif
 #endif
 int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
     if((scenario>=252 && scenario<=254) || scenario==256 || scenario==258 || (scenario>=260 && scenario<=262) ||
-       (scenario>=270 && scenario<=274) || scenario==330 || scenario==331 || (scenario>=334 && scenario<=341)) {
+       (scenario>=270 && scenario<=274) || scenario==330 || scenario==331 || (scenario>=334 && scenario<=342)) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -1470,6 +1487,25 @@ int main(int argc,char **argv) {
                 fprintf(stderr,"341: client held %d, refused %d\n",client_holds,client_refused);
             assert(!s_chirp && client_holds==1 && !client_refused && release_frame==hold_frame);
             assert(!claim_aborts && app_dones==1 && app_played && app_last_write_frame>=client_stops_at);
+#else
+            assert(0);
+#endif
+        } else if(scenario==342) {
+            /* A client's reply held for an app's tone (338), the app's next tone asked for just before it: the tone
+             * fades out at its own level, the reply plays, and the next tone plays whole after it. */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            assert(muse_voice_request_tone(440,2000,10));
+            on_write=next_tone_and_reply_at_first_write;
+            on_read=client_stops;
+            terminate_task=true; terminate_after=frame+40;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL; on_read=NULL;
+            if(!(peak_before_reply<=tone_peak+tone_peak/10 && next_tone_writes==2))
+                fprintf(stderr,"342: loudest before the reply %d (the tone's %d), the next tone's writes %d\n",
+                        peak_before_reply,tone_peak,next_tone_writes);
+            assert(client_holds==1 && release_frame==hold_frame && !client_refused && !claim_aborts);
+            assert(tone_peak>0 && peak_before_reply<=tone_peak+tone_peak/10);   /* no louder than the tone it ends */
+            assert(next_tone_writes==2 && !s_tone);   /* 40 ms: two chunks, after the reply */
 #else
             assert(0);
 #endif
