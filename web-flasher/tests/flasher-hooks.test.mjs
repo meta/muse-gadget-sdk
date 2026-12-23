@@ -232,6 +232,42 @@ test("the check uses the minimum of the manifest the dialog installs", async () 
   assert.deepEqual([calls.erases, calls.writes], [[], []]);
 });
 
+test("a cached manifest without checksums cannot erase a working image", async () => {
+  const manifest = { min_flash_bytes: MB, builds: [{ parts: [{ offset: 0, path: "old.bin" }] }] };
+  const dialog = await dialogFixture(true, { size: 16 * MB, manifest });
+  dialog._startInstall(true);
+  const { calls, loader } = dialog.hooks;
+  loader.flashMd5sum = async () => "a".repeat(32);
+  await loader.eraseFlash();
+  await assert.rejects(loader.writeFlash({ fileArray: [{ address: 0, data: new Uint8Array(3) }] }), /manifest/);
+  assert.deepEqual([calls.erases, calls.erasing, calls.writes, calls.installed], [[], 0, [], []]);
+});
+
+test("report installed only after all written regions match their loader checksums", async () => {
+  const parts = [0, 65536].map((offset, i) => ({ offset, bytes: 3, flash_md5: String(i).repeat(32) }));
+  const files = parts.map(({ offset }) => ({ address: offset, data: new Uint8Array(3) }));
+  const dialog = await dialogFixture(true, { size: 16 * MB, manifest: { min_flash_bytes: MB, builds: [{ parts }] } });
+  dialog._startInstall(false);
+  const { calls, loader } = dialog.hooks;
+  const ranges = [];
+  loader.flashMd5sum = async (address, size) => {
+    ranges.push([address, size]);
+    return parts.find((p) => p.offset === address).flash_md5;
+  };
+  await assert.rejects(loader.writeFlash({ fileArray: files.slice(1) }), /manifest/);
+  await assert.rejects(loader.writeFlash({ fileArray: files.toReversed() }), /manifest/);
+  assert.equal(calls.writes.length, 0);
+  await loader.writeFlash({ fileArray: files });
+  assert.deepEqual(ranges, [[0, 3], [65536, 3]]);
+  assert.equal(calls.installed.length, 1);
+  loader.flashMd5sum = async () => parts[0].flash_md5;
+  await assert.rejects(loader.writeFlash({ fileArray: files }), /differs/);
+  loader.flashMd5sum = async () => { throw Error("disconnected"); };
+  await assert.rejects(loader.writeFlash({ fileArray: files }), /did not return/);
+  assert.equal(calls.installed.length, 1);
+  assert.equal(calls.writes.length, 3);
+});
+
 test("the dialog's install runs only when the page's beforeInstall doesn't say no", async () => {
   let answer = false;
   const asked = [];

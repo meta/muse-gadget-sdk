@@ -21,7 +21,7 @@ over Web Serial, using [ESP Web Tools](https://esphome.github.io/esp-web-tools/)
 The ESP32 CI (`.github/workflows/esp32.yml`) packages the boards listed in
 `boards.json` from its own builds, assembles the site on every run, and deploys
 it when it runs on `main` (each push, or a run started by hand) of the public
-`facebookincubator/muse-gadget-sdk` repository (never from a fork or a private
+`meta/muse-gadget-sdk` repository (never from a fork or a private
 copy).
 
 ## Scripts from this site only
@@ -159,6 +159,14 @@ it doesn't after an install, the page skips the version read back and the token,
 and says to unplug the gadget and use Check version and Send token. These limits
 cover stopping the read and closing the port, not the read back and token send
 that follow.
+
+## Checking the write
+
+After writing, the installer asks the ESP loader to checksum each region
+before reporting completion. The manifest includes the length and MD5
+checksum supported by the loader. This detects accidental transfer and flash
+errors. It does not authenticate the publisher. A missing response or a
+mismatch stops the install without repeating the write.
 
 ## Device settings
 

@@ -1,3 +1,16 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
 """The test-rig console on boards without the Muse UI (CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE, main/pair_confirm_console.c):
 ">pair.confirm" is the setup button's short press, answered as tools/mg_confirm.py expects, and ">crash" a deliberate
 panic. Only a dev build can have it: no profile turns it on, and a build without the option compiles none of it."""
@@ -91,10 +104,10 @@ class TheButtonsPress(unittest.TestCase):
         press = body(app, "static void on_button_short_press(void) {")
         branch = press[press.index("if (link_pairing_confirmation_required()) {"):press.index("if (!config_setup_complete())")]
         console = body(app, "const char *app_console_pair_confirm(void) {").split("{", 1)[1]   # its body
-        button = [c for c in calls(branch) if c != "button_pressed_after_us"]
-        self.assertEqual([c for c in calls(console) if c != "esp_timer_get_time"], button,
+        button = [c for c in calls(branch) if c != "button_press_up_seq"]
+        self.assertEqual([c for c in calls(console) if c != "link_pairing_confirm_seq"], button,
                          "the console confirm makes the button's pairing-branch calls, in order")
-        self.assertIn("link_pairing_confirm_active_session(esp_timer_get_time())", console,
+        self.assertIn("link_pairing_confirm_active_session(link_pairing_confirm_seq())", console,
                       "the press is taken as now: it confirms only a prompt already showing")
         self.assertIn('return "confirmed";', console)
 
@@ -123,7 +136,10 @@ class TheWords(unittest.TestCase):
 #define pdMS_TO_TICKS(ms) (ms)
 static void vTaskDelay(int ms) { (void)ms; }
 static int presses;
-static const char *app_console_pair_confirm(void) { return presses++ == 0 ? "confirmed" : "not_waiting"; }
+static const char *app_console_pair_confirm(void) {
+    int p = presses++;
+    return p == 0 ? "not_confirmed" : p == 1 ? "confirmed" : "not_waiting";
+}
 @COMMAND@
 @PENDING@
 #define CONFIRM_LINE_MAX 64
@@ -135,6 +151,7 @@ int main(int argc, char **argv) {
     (void)argv;
     if (argc > 1) { line(&r, ">crash\n"); return 0; }
     pair_confirm_console_pending();
+    line(&r, ">pair.confirm\r\n");
     line(&r, ">pair.confirm\r\n");
     line(&r, ">pair.confirm\n");
     line(&r, "pair.confirm\n");
@@ -162,9 +179,10 @@ int main(int argc, char **argv) {
         with tempfile.TemporaryDirectory(prefix="pair-confirm-") as folder:
             r = subprocess.run([str(self.build(folder))], text=True, capture_output=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.splitlines(), ["@pair.pending", "@pair.confirm confirmed", "@pair.confirm none",
-                                                 "presses 2"],
-                         "a confirm, then nothing waiting; bare, longer and overlong lines do nothing")
+        self.assertEqual(r.stdout.splitlines(), ["@pair.pending", "@pair.confirm consumed", "@pair.confirm confirmed",
+                                                 "@pair.confirm none", "presses 3"],
+                         "not yet on show, then a confirm, then nothing waiting; bare, longer and overlong lines do nothing")
+        self.assertIn("pair.confirm confirmed nothing (not_confirmed)", r.stderr, "the log says why")
         self.assertIn("pair.confirm confirmed nothing (not_waiting)", r.stderr, "the log says why")
 
     def test_crash_panics(self) -> None:

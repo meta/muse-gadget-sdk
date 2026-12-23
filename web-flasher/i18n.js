@@ -183,6 +183,9 @@ export const STRINGS = Object.freeze({
 
     "flash.tooSmall": "This build needs {needed} MB of flash, but this board has {size} MB. Check you picked the right board; nothing was changed on it.",
     "flash.noMinimum": "The installer doesn't know how much flash this build needs, so nothing was changed on the board. Reload the page and install again.",
+    "flash.invalidParts": "The firmware files do not match the install manifest or verification is unavailable. Reload the page and reconnect.",
+    "flash.readbackFailed": "Firmware written, but the board did not return a checksum. Check the USB connection before trying again.",
+    "flash.checksumMismatch": "The checksum on the board differs from the firmware. Reconnect in download mode and reinstall.",
     "flash.notErased": "The installer couldn't check this board's flash before erasing it, so it erased and wrote nothing. Unplug the board, plug it back in and install again.",
 
     "footer.boot.before": "Board not showing up? Some boards need you to hold ",
@@ -367,6 +370,9 @@ export const STRINGS = Object.freeze({
 
     "flash.tooSmall": "このビルドには {needed} MB のフラッシュメモリが必要ですが、このボードには {size} MB しかありません。正しいボードを選択したか確認してください。ボードの内容は変更されていません。",
     "flash.noMinimum": "このビルドに必要なフラッシュメモリの容量が分からないため、ボードの内容は変更されていません。ページを再読み込みして、もう一度インストールしてください。",
+    "flash.invalidParts": "ファームウェアのファイルがマニフェストと一致しないか、検証できません。ページを再読み込みして再接続してください。",
+    "flash.readbackFailed": "書き込み後にボードからチェックサムを取得できませんでした。USB 接続を確認してください。",
+    "flash.checksumMismatch": "書き込んだファームウェアのチェックサムが一致しません。ダウンロードモードで再接続し、再インストールしてください。",
     "flash.notErased": "消去の前にこのボードのフラッシュメモリを確認できなかったため、消去も書き込みも行っていません。ボードのUSBを抜き差ししてから、もう一度インストールしてください。",
 
     "footer.boot.before": "ボードが表示されない場合：ボードによっては、",
