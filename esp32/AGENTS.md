@@ -1736,8 +1736,8 @@ its constants.
   test is busy even if the test's stop went first. A live
   turn's own frames (change_data_type, Data, stop_mic) pass queued replies,
   and button_down / button_up go at once when no capture control is queued;
-  2 notification slots stay free while capturing (data_room; the stack's own
-  keep is 4 msys blocks after the capture's own 2, room for a credit and a reply). `test_ptt_ordering`: request_status bursts during talk
+  held audio goes only while the stack keeps room after it for a credit and a
+  Control reply as long as the link carries (data_room, in blocks of msys_1, the pool NimBLE builds notifications from). `test_ptt_ordering`: request_status bursts during talk
   holds on a ready link, a slow link (audio held at the release) and a
   4-buffer stack: every frame, every reply in order, the gestures at once.
 - **Security draws**: every key, nonce or passkey an
@@ -2101,9 +2101,9 @@ its constants.
   50 ms on with any change (`MG_PLAY_UPDATE_CHANGE_MS`), never before the
   stack has taken the last Control notification, and the worker runs video
   credit first, so when both are due video goes first. At least every
-  250 ms either way, and never when it would leave the stack fewer than 2 msys blocks
-  (`CREDIT_MSYS_KEEP`, after the 2 a notification holds: they stay for Control replies; credit is cumulative, so
-  the next one carries the whole grant). `test_mg_ble`'s av credit case: a whole-buffer reply
+  250 ms either way, and never when it would leave the stack no room for a Control reply as long as the link
+  carries (`op_credit_room`, in blocks of msys_1, the pool NimBLE builds every notification from; credit is
+  cumulative, so the next one carries the whole grant). `test_mg_ble`'s av credit case: a whole-buffer reply
   beside 300 kb/s video with 3 KB in flight, no video credit stall over
   40 ms (no longer than video alone) and 0 reply underruns. Live depth (mgcommands.h parameter 6 and capability 7)
   is the client's choice: the
@@ -2492,8 +2492,8 @@ its constants.
   PSRAM in internal RAM (`CONFIG_MUSE_GADGET_BLE_CAPTURE_HOLD_INTERNAL_KB`,
   8 KB, while 32 KB stays free), allocated at the capture's start and given
   back once everything has gone; it drains as the link takes it (the voice
-  task's slices and the worker's 5 ms rounds, leaving the stack 4 msys blocks
-  for control messages), and the voice task never waits on the link. Control
+  task's slices and the worker's 5 ms rounds, leaving the stack room for a
+  credit and a Control reply), and the voice task never waits on the link. Control
   messages are never dropped, only retried until they go or the link drops;
   only an overflowing buffer drops audio, the oldest whole frames. Logged on
   `mg.voice`: `capture over: ... still held for the link` and, once stop_mic
@@ -2825,7 +2825,7 @@ its constants.
   ring (per frame, before its decode) or received, else 20 ms after any news, at least 5 ms apart
   (gated on its own last update's NOTIFY_TX, which NimBLE reports as it queues), 250 ms keepalive, a still UI
   stream silent (its worker keeps ticking while a credit waits for room), none that would leave the stack
-  fewer than 2 msys blocks (`CREDIT_MSYS_KEEP`)
+  no room for a Control reply (`op_credit_room`)
   (`mg_proto_video_tick`). The Phone camera item and `>video` / `>video=0` ask
   the BLE client for a stream too; `>video.itvl=N[,ce]` tunes the link a
   stream asks for. The client is `../android/musegadgetstest` (Muse Gadgets Test,

@@ -2613,13 +2613,6 @@ static bool op_notify(void *ctx, mg_ch_t ch, const uint8_t *data, size_t len)
  * it, and given back once everything has gone.
  */
 #define CAPQ_INTERNAL_KEEP (32 * 1024)
-/* A notification holds this many msys blocks until the controller takes it: its data (ble_hs_mbuf_from_flat) and
- * the ATT header ble_att_clt_tx_notify prepends. */
-#define MG_MSYS_PER_NOTIFY 2
-/* Held audio leaves the stack this many msys blocks after its own for control messages
- * (stop_mic, buffer_update, the session): audio waits in the hold buffer, not
- * in the stack's pool. */
-#define CAPQ_MSYS_KEEP 4
 
 static void *op_capq_alloc(void *ctx, size_t want, size_t *got)
 {
@@ -2673,23 +2666,74 @@ static void op_capq_free(void *ctx, void *buf)
     free(buf);
 }
 
+/*
+ * The stack's buffers for notifications. NimBLE builds every notification from one msys pool: the value's first mbuf
+ * (ble_hs_mbuf_from_flat) and the ATT header's (ble_att_clt_tx_notify) are packet headers asked for with no payload,
+ * os_msys_get_pkthdr(0, ...), so _os_msys_find_pool takes the pool with the smallest blocks (msys_1) and os_mbuf_get
+ * never falls back to another when it's empty; a value longer than its first block takes whole blocks of the same
+ * pool (os_mbuf_append). os_msys_num_free() adds every pool: with msys_1 empty it still says 12 to 48 (msys_2's
+ * blocks, 48 on the Watcher video profile), so the floors below count this pool alone. A notification holds its blocks
+ * until the controller takes it (a C5's or C6's until the peer has it). A probe mbuf finds the pool and its sizes,
+ * afresh on each connection (a stack restarted since has new pools). Under mg_lock.
+ */
+static struct {
+    const struct os_mbuf_pool *pool;
+    uint16_t first;   /* value bytes a notification's first block holds, after the headroom NimBLE keeps there */
+    uint16_t block;   /* ...and each block after it */
+} s_msys;
+
+static bool msys_probe(void)
+{
+    if (!s_msys.pool) {
+        static const uint8_t none;
+        struct os_mbuf *om = ble_hs_mbuf_from_flat(&none, 0);
+        if (!om) {
+            return false;   /* not one block free */
+        }
+        s_msys.first = OS_MBUF_TRAILINGSPACE(om);
+        s_msys.block = om->om_omp->omp_databuf_len;
+        s_msys.pool = om->om_omp;
+        os_mbuf_free_chain(om);
+    }
+    return true;
+}
+
+/* The blocks a notification of n value bytes holds: the ATT header's, its value's first, and whole ones after. */
+static int msys_cost(size_t n)
+{
+    size_t more = n > s_msys.first ? n - s_msys.first : 0;
+    return 2 + (int)((more + s_msys.block - 1) / s_msys.block);
+}
+
+/* Room in that pool for a notification of n value bytes, then a credit (credit), then a Control reply as long as the
+ * link carries (stop_mic, a touch, the proof's answer, a request's): on a slow link several wait in the stack at once. */
+static bool msys_room(size_t n, bool credit)
+{
+    if (!msys_probe()) {
+        return false;
+    }
+    size_t reply = s_proto.mtu > 3 ? (size_t)s_proto.mtu - 3 : 0;   /* mg_proto's link_max */
+    if (reply > MG_MAX_ATT_VALUE) {
+        reply = MG_MAX_ATT_VALUE;
+    }
+    int need = msys_cost(n) + (credit ? msys_cost(MG_CREDIT_BYTES) : 0) + msys_cost(reply);
+    return s_msys.pool->omp_pool->mp_num_free >= need;
+}
+
+/* Held audio (a Data payload's worth) leaves room for a credit and a reply after it, so credit still goes while held
+ * audio waits: audio waits in the hold buffer, not in the stack's pool. */
 static bool op_data_room(void *ctx)
 {
     (void)ctx;
-    return os_msys_num_free() >= CAPQ_MSYS_KEEP + MG_MSYS_PER_NOTIFY;
+    return msys_room(mg_proto_data_payload(&s_proto), true);
 }
 
-/* Credits (a reply's buffer_update every 10 ms of playout during a live reply, video's on every 1 KB) leave the stack
- * this many msys blocks after their own for Control replies (stop_mic, the proof's answer, request answers): each
- * notification the controller hasn't taken yet holds MG_MSYS_PER_NOTIFY, and on a slow link several can wait at once.
- * Held audio leaves room for a credit and a reply, so credit still goes while held audio waits. */
-#define CREDIT_MSYS_KEEP 2
-_Static_assert(CAPQ_MSYS_KEEP >= CREDIT_MSYS_KEEP + MG_MSYS_PER_NOTIFY, "held audio leaves a credit room");
-
+/* Credits (a reply's buffer_update every 10 ms of playout during a live reply, video's on every 1 KB) leave room for
+ * a Control reply after them. */
 static bool op_credit_room(void *ctx)
 {
     (void)ctx;
-    return os_msys_num_free() >= CREDIT_MSYS_KEEP + MG_MSYS_PER_NOTIFY;
+    return msys_room(MG_CREDIT_BYTES, false);
 }
 
 /* Logs an end of utterance the outbox delivered since the last call, on
@@ -4339,6 +4383,7 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
             mg_lock();
             s_conn = ev->connect.conn_handle;
             s_conn_gen++;
+            s_msys.pool = NULL;   /* the stack's notification pool found afresh: it may have restarted since */
             s_capture.requested = false;
             struct ble_gap_conn_desc cd;
             bool found = ble_gap_conn_find(s_conn, &cd) == 0;

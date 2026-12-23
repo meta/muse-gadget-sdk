@@ -374,12 +374,17 @@ gestures were sent once, lost if the stack was full. Now:
 - It drains as fast as the link takes it: the voice task's each 20 ms slice
   and the worker's 5 ms rounds (5 ms while anything is held, and the link
   counts as busy with push-to-talk capture until it's empty), whole frames,
-  as many as fit a notification. Held audio leaves the stack 4 msys blocks
-  after its own (`CAPQ_MSYS_KEEP`), room for a credit and a Control reply, and
-  credits 2 after theirs (`CREDIT_MSYS_KEEP`; a notification holds 2,
-  `MG_MSYS_PER_NOTIFY`: its data and NimBLE's ATT header), so a control
-  message finds one. Nothing in it
-  blocks the voice task.
+  as many as fit a notification. Held audio goes only while the stack keeps
+  room after it for a credit and a Control reply as long as the link carries,
+  and a credit only while such a reply still fits after it (`op_data_room`,
+  `op_credit_room`), so a control message finds room. The room is counted in
+  msys_1, the one pool NimBLE builds every notification from
+  (`os_msys_num_free()` adds msys_2, which it never takes one from), in its
+  blocks: a notification holds its ATT header's block and its value's (the
+  first past NimBLE's headroom, then whole blocks), 3 for a full one at MTU
+  247 on an S3 and 4 on a C5 or C6 (128-byte blocks). A credit so needs 5 of
+  the W175's 12 blocks free and held audio 8; 6 and 10 of a C6 gadget's 24.
+  Nothing in it blocks the voice task.
 - Control messages wait in place between the audio and are never dropped,
   only retried at every pump until they go or the link drops. Only when the
   buffer overflows is the oldest audio dropped, whole frames; a gesture or the
@@ -443,8 +448,8 @@ rows. With it off nothing below happens: the turn goes exactly as before.
 - At N or more the turn is released (`mg_proto_turn_rise`): its `button_down`
   goes, then its claim (`stop_streaming` drop, or a Live call's flush), then
   `change_data_type` and the held audio from the touch-down on, as a burst in
-  whole frames per notification (at most MTU - 3, 4 msys blocks kept for
-  control: the outbox's own pacing), then the live audio, `button_up` and
+  whole frames per notification (at most MTU - 3, room for a credit and a
+  Control reply kept: the outbox's own pacing), then the live audio, `button_up` and
   `stop_mic` as for any turn. The link turn and the haptic interruption a
   `button_down` brings happen then too. Logged `ptt: rose 23.4 dB over its
   floor at 0.82 s (>= 15): turn released, N bytes held go first`.
@@ -794,8 +799,8 @@ Voice PE doesn't offer it yet.
   `mg_proto_control_sent`; after 40 ms regardless). NimBLE reports NOTIFY_TX
   from inside the send, as it queues the notification, not when it goes on
   air, so this isn't one per connection event: a link slower than 10 ms
-  carries several in one. Credits leave the stack's last 2 msys blocks
-  (`CREDIT_MSYS_KEEP`) for Control replies, after the 2 each one holds: one
+  carries several in one. A credit goes only while a Control reply as long
+  as the link carries still fits in the stack after it (`op_credit_room`): one
   that finds no room goes at a later round with the whole grant. (On the Watcher,
   an app pausing at queued 100 ms underran 270 times in 70 s on the
   100 ms cadence.) Writes the client sent past the depth are kept, just not
@@ -1142,8 +1147,8 @@ the frame format, decoding and drawing are the Wi-Fi path's;
   apart, each once the stack has taken video's own last update
   (`video.update_seq`: its NOTIFY_TX, `mg_proto_control_sent`, which wakes
   the worker, or 40 ms; NimBLE reports it from inside the send, so this is
-  no per-connection-event limit), none that would leave the stack fewer than
-  2 msys blocks (`CREDIT_MSYS_KEEP`), at least every 250 ms for camera
+  no per-connection-event limit), none that would leave the stack no room
+  for a Control reply (`op_credit_room`), at least every 250 ms for camera
   video, nothing while a UI stream is still (one whose credit found no room
   keeps the worker's 5 ms rounds until an update carries it, a refused one too,
   `mg_proto_video_credit_waiting`);

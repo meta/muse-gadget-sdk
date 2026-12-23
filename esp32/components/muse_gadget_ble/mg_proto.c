@@ -2512,6 +2512,7 @@ static bool send_buffer_update(mg_proto_t *p)
     /* Credits, then queued ms (mgcommands.h, A/V sync): the audio held ahead
      * of the speaker, output path included (0xffff unknown). */
     uint8_t m[12] = { mg_command_stream_audio, mg_stream_audio_buffer_update };
+    _Static_assert(sizeof(m) <= MG_CREDIT_BYTES, "a credit fits what ops.credit_room makes room for");
     uint32_t avail = play_credit(p);
     uint32_t rx = mg_play_received(p->cfg.play);
     put32(m + 2, avail);
@@ -2848,6 +2849,7 @@ static void cmd_stream_audio(mg_proto_t *p, const uint8_t *a, size_t n)
 static bool video_send_update(mg_proto_t *p)
 {
     uint8_t m[19] = { mg_command_stream_video, mg_stream_video_buffer_update };
+    _Static_assert(sizeof(m) <= MG_CREDIT_BYTES, "a credit fits what ops.credit_room makes room for");
     uint32_t avail = muse_vstream_available(p->cfg.vstream);
     put32(m + 2, avail);
     put32(m + 6, muse_vstream_received(p->cfg.vstream));

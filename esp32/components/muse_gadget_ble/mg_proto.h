@@ -88,6 +88,8 @@ void mg_settings_defaults(mg_settings_t *s);
 
 #include "mg_subs.h"   /* Live call subtitles' types */
 
+/* The longest credit: video's buffer_update (a stream's is 12 bytes; ops.credit_room). */
+#define MG_CREDIT_BYTES 19
 
 typedef struct {
     void *ctx;
@@ -108,9 +110,9 @@ typedef struct {
      * Control replies never ask: they're what the reserves are for. */
     bool (*data_room)(void *ctx);
     /* The stack has buffers to spare for a credit now (a stream's or video's
-     * buffer_update from its tick; NULL: always). Below data_room's reserve,
-     * so credit still goes while held audio waits; a credit that waits goes
-     * at a later tick with the whole grant. */
+     * buffer_update from its tick, at most MG_CREDIT_BYTES; NULL: always).
+     * Below data_room's reserve, so credit still goes while held audio waits;
+     * a credit that waits goes at a later tick with the whole grant. */
     bool (*credit_room)(void *ctx);
     /* set_mic_gain's level (1-100) for this connection's captures, or 0: the
      * connection ended, back to the device's own gain (the user's Settings

@@ -249,55 +249,200 @@ int main(void) {
 
 class CreditFloorLeavesRoomForAReply(unittest.TestCase):
     """mg_ble.c's msys floors (op_data_room for held audio, op_credit_room for credits), compiled from the glue itself
-    with the stack's free msys count faked: a credit they let go leaves room for a Control reply after it, held audio
-    they let go leaves room for a credit and a reply (credit still goes while held audio waits), and a credit goes
-    whenever a reply still fits after it. NimBLE holds two msys blocks for each notification until the controller
-    takes it: its data (ble_hs_mbuf_from_flat) and the ATT header ble_att_clt_tx_notify prepends."""
+    against NimBLE's msys pools as ESP-IDF 6.0.3 builds them for each BLE gadget profile: a credit they let go leaves
+    room for a Control reply as long as the link carries (stop_mic, a touch, the proof's answer) after it, held audio
+    they let go leaves room for a credit and a reply after it, and neither waits while that room is there. NimBLE
+    builds every notification from msys_1 alone (os_msys_get_pkthdr(0, ...) takes the smallest blocks, with no other
+    pool when it's empty): its value's chain (ble_hs_mbuf_from_flat: a packet header block past the headroom for the
+    ACL, L2CAP and ATT headers, then whole blocks) and the ATT header's block (ble_att_clt_tx_notify), while
+    os_msys_num_free() counts msys_2 too. Before, the floors read that sum and two blocks a notification: with msys_1
+    empty and the Watcher video profile's 48 msys_2 blocks free a credit went and the reply after it found nothing,
+    and a full notification takes 3 blocks on an S3, 4 on a C5 or C6."""
 
-    def test_room_for_a_reply_after_a_credit(self) -> None:
-        ble = (MG / "mg_ble.c").read_text()
+    # (name, msys_1 block size and count, msys_2 block size and count, headroom, ATT MTU), from sdkconfig.defaults and
+    # devices/sdkconfig.* over ESP-IDF's defaults (msys_1 256 B x 12 on an S3, 128 B x 24 on a C5 or C6; msys_2
+    # 320 B x 24; MTU 256). Headroom: the packet header (8 B, and on a C5 or C6 its 20 B ble_mbuf_hdr) and
+    # ble_hs_mbuf_att_pkt's leading space (ACL 4 + L2CAP 4 + prepare write 5 + 1, and on a C5 or C6 the 4 B
+    # controller header).
+    PROFILES = (
+        ("W175 bench gadget (S3)", 256, 12, 320, 24, 8 + 14, 247),
+        ("Watcher video (S3)", 252, 24, 320, 48, 8 + 14, 247),
+        ("Waveshare C6 BLE gadget", 128, 24, 320, 24, 8 + 20 + 18, 247),
+        ("default C5", 128, 24, 320, 24, 8 + 20 + 18, 256),
+    )
+    CREDIT = 19   # the longest credit: video's buffer_update
 
-        def fn(head: str) -> str:
-            i = ble.index(head)
-            return ble[i:ble.index("\n}\n", i) + 3]
-        defs = "".join(l + "\n" for l in ble.splitlines()
-                       if l.startswith(("#define CREDIT_MSYS_", "#define CAPQ_MSYS_KEEP", "#define MG_MSYS_PER_NOTIFY")))
-        drv = r"""
+    DRIVER = r"""
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
-static int free_blocks;
-static int os_msys_num_free(void) { return free_blocks; }
-@DEFS@
-@DATA@
-@CREDIT@
-int main(void) {
-    for (free_blocks = 0; free_blocks <= 16; free_blocks++) {
-        printf("%d:%d:%d\n", free_blocks, op_data_room(NULL) ? 1 : 0, op_credit_room(NULL) ? 1 : 0);
+#include <stdlib.h>
+@CONSTS@
+/* NimBLE's msys pools (os_mempool.h, os_mbuf.h): the fields the glue reads. */
+struct os_mempool { uint32_t mp_block_size; uint16_t mp_num_blocks; uint16_t mp_num_free; };
+struct os_mbuf_pool { uint16_t omp_databuf_len; struct os_mempool *omp_pool; };
+struct os_mbuf {
+    uint8_t *om_data;
+    uint8_t om_flags, om_pkthdr_len;
+    uint16_t om_len;
+    struct os_mbuf_pool *om_omp;
+    struct os_mbuf *om_next;
+    uint8_t om_databuf[];
+};
+#define OS_MBUF_HDR 16   /* sizeof(struct os_mbuf) on the 32-bit targets: a block's data is its size less this */
+#define OS_MBUF_TRAILINGSPACE(om) \
+    ((uint16_t)(&(om)->om_databuf[0] + (om)->om_omp->omp_databuf_len - ((om)->om_data + (om)->om_len)))
+static struct os_mempool mp1, mp2;
+static struct os_mbuf_pool msys_1 = { 0, &mp1 }, msys_2 = { 0, &mp2 };
+static int headroom;
+static int os_msys_num_free(void) { return mp1.mp_num_free + mp2.mp_num_free; }
+static struct os_mbuf *block(int lead)
+{
+    if (!mp1.mp_num_free) {
+        return NULL;
+    }
+    struct os_mbuf *om = calloc(1, sizeof(*om) + msys_1.omp_databuf_len);
+    if (!om) {
+        abort();
+    }
+    mp1.mp_num_free--;
+    om->om_omp = &msys_1;
+    om->om_data = om->om_databuf + lead;
+    return om;
+}
+static void os_mbuf_free_chain(struct os_mbuf *om)
+{
+    while (om) {
+        struct os_mbuf *next = om->om_next;
+        om->om_omp->omp_pool->mp_num_free++;
+        free(om);
+        om = next;
+    }
+}
+/* ble_hs_mbuf_from_flat: a packet header block of msys_1 past its headroom, then whole blocks of the same pool
+ * (os_mbuf_append); NULL, nothing kept, once the pool runs out. */
+static struct os_mbuf *ble_hs_mbuf_from_flat(const void *buf, uint16_t len)
+{
+    (void)buf;
+    struct os_mbuf *head = block(headroom), *last = head;
+    size_t left = len;
+    while (last) {
+        size_t room = OS_MBUF_TRAILINGSPACE(last), n = left < room ? left : room;
+        last->om_len = (uint16_t)(last->om_len + n);
+        left -= n;
+        if (!left) {
+            return head;
+        }
+        last = last->om_next = block(0);
+    }
+    os_mbuf_free_chain(head);
+    return NULL;
+}
+/* A notification of n bytes as NimBLE builds it, held until release(): its value's chain, then the ATT header's
+ * block (ble_att_cmd_get); false, nothing kept, when msys_1 can't give both. */
+static struct os_mbuf *held[8];
+static int nheld;
+static bool notify(size_t n)
+{
+    struct os_mbuf *v = ble_hs_mbuf_from_flat("", (uint16_t)n), *h = v ? block(headroom) : NULL;
+    if (!h) {
+        os_mbuf_free_chain(v);
+        return false;
+    }
+    h->om_len = 3;
+    h->om_next = v;
+    held[nheld++] = h;
+    return true;
+}
+static void release(void)
+{
+    while (nheld) {
+        os_mbuf_free_chain(held[--nheld]);
+    }
+}
+typedef struct { uint16_t mtu; } mg_proto_t;
+static mg_proto_t s_proto;
+@PAYLOAD@
+@FLOORS@
+int main(int argc, char **argv)
+{
+    if (argc != 9) {
+        return 2;
+    }
+    int b1 = atoi(argv[1]), n1 = atoi(argv[2]), b2 = atoi(argv[3]), n2 = atoi(argv[4]);
+    headroom = atoi(argv[5]);
+    s_proto.mtu = (uint16_t)atoi(argv[6]);
+    int free2 = atoi(argv[7]), credit_len = atoi(argv[8]);
+    msys_1.omp_databuf_len = (uint16_t)(b1 - OS_MBUF_HDR);
+    msys_2.omp_databuf_len = (uint16_t)(b2 - OS_MBUF_HDR);
+    mp1.mp_block_size = (uint32_t)b1;
+    mp1.mp_num_blocks = (uint16_t)n1;
+    mp2.mp_block_size = (uint32_t)b2;
+    mp2.mp_num_blocks = (uint16_t)n2;
+    mp2.mp_num_free = (uint16_t)free2;
+    size_t reply = (size_t)s_proto.mtu - 3;   /* the longest Control reply: mg_proto's link_max */
+    if (reply > MG_MAX_ATT_VALUE) {
+        reply = MG_MAX_ATT_VALUE;
+    }
+    size_t payload = mg_proto_data_payload(&s_proto);
+    for (int f = 0; f <= n1; f++) {
+        mp1.mp_num_free = (uint16_t)f;
+        int data = op_data_room(NULL), credit = op_credit_room(NULL), after = mp1.mp_num_free;
+        int credit_fits = notify((size_t)credit_len) && notify(reply);
+        release();
+        int data_fits = notify(payload) && notify((size_t)credit_len) && notify(reply);
+        release();
+        printf("%d %d %d %d %d %d\n", f, after, credit, credit_fits, data, data_fits);
     }
     return 0;
 }
 """
-        src = (drv.replace("@DEFS@", defs).replace("@DATA@", fn("static bool op_data_room(void *ctx)\n{"))
-               .replace("@CREDIT@", fn("static bool op_credit_room(void *ctx)\n{")))
+
+    def test_room_for_a_reply_after_a_credit(self) -> None:
+        ble = (MG / "mg_ble.c").read_text()
+        proto = (MG / "mg_proto.c").read_text()
+
+        def fn(text: str, head: str) -> str:
+            i = text.index(head)
+            return text[i:text.index("\n}\n", i) + 3]
+        # The floors and what they use: everything between the hold buffer's free and the outbox's end log, and the
+        # defines they took from above it.
+        i = ble.index("static void op_capq_free(void *ctx, void *buf)\n{")
+        floors = ble[ble.index("\n}\n", i) + 3:ble.index("/* Logs an end of utterance the outbox delivered")]
+        consts = [l for l in ble.splitlines() if l.startswith(("#define CAPQ_MSYS_KEEP", "#define MG_MSYS_PER_NOTIFY"))]
+        consts += [l for l in (MG / "mg_proto.h").read_text().splitlines() if l.startswith("#define MG_CREDIT_BYTES")]
+        consts += [l for l in (PROTOCOLS / "mgcommands.h").read_text().splitlines()
+                   if l.startswith("#define MG_MAX_ATT_VALUE")]
+        consts += [l for l in proto.splitlines() if l.startswith("#define MG_DATA_PAYLOAD_MAX")]
+        src = (self.DRIVER.replace("@CONSTS@", "\n".join(consts))
+               .replace("@PAYLOAD@", fn(proto, "size_t mg_proto_data_payload(const mg_proto_t *p)\n{"))
+               .replace("@FLOORS@", floors))
         with tempfile.TemporaryDirectory(prefix="mg-credit-") as t:
             Path(t, "d.c").write_text(src)
             cc = shlex.split(os.environ.get("CC", "cc"))
-            r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
-                                str(Path(t, "d.c")), "-o", str(Path(t, "d"))], capture_output=True, text=True)
+            r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                                *sanitizer_flags(), str(Path(t, "d.c")), "-o", str(Path(t, "d"))],
+                               capture_output=True, text=True)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        per_notification = 2
-        credit_at = {}
-        rows = [tuple(int(x) for x in line.split(":")) for line in r.stdout.split()]
-        for free, _, credit in rows:
-            credit_at[free] = bool(credit)
-        for free, data, credit in rows:
-            fits = free - per_notification >= per_notification   # the credit, then a Control reply
-            self.assertEqual(bool(credit), fits, f"{free} msys blocks free: credit {'sent' if credit else 'held'}")
-            if data:   # held audio's notification, then a credit must still go
-                self.assertTrue(credit_at.get(free - per_notification, False),
-                                f"{free} msys blocks free: held audio sent, leaving no room for a credit")
+            for name, b1, n1, b2, n2, headroom, mtu in self.PROFILES:
+                for free2 in (n2, 0):
+                    with self.subTest(profile=name, msys_2_free=free2):
+                        r = subprocess.run([str(Path(t, "d")), *(str(x) for x in (b1, n1, b2, n2, headroom, mtu,
+                                                                                    free2, self.CREDIT))],
+                                           capture_output=True, text=True, timeout=60)
+                        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                        rows = [tuple(int(x) for x in line.split()) for line in r.stdout.splitlines()]
+                        self.assertEqual(len(rows), n1 + 1, r.stdout)
+                        for free, after, credit, credit_fits, data, data_fits in rows:
+                            at = f"{free} of {n1} msys_1 blocks free, {free2} msys_2"
+                            self.assertEqual(after, free, f"{at}: the floors kept a block")
+                            self.assertEqual(bool(credit), bool(credit_fits),
+                                             f"{at}: credit {'sent' if credit else 'held'}, but a credit and a "
+                                             f"{mtu - 3} B reply {'do' if credit_fits else 'do not'} fit")
+                            self.assertEqual(bool(data), bool(data_fits),
+                                             f"{at}: held audio {'sent' if data else 'held'}, but it, a credit and a "
+                                             f"reply {'do' if data_fits else 'do not'} fit")
 
 
 class OfflineClipsAfterAForget(unittest.TestCase):

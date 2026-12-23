@@ -9132,7 +9132,7 @@ static void test_notify_tx_in_send(void)
 }
 
 /*
- * Credits keep off the stack's last buffers (ops.credit_room; mg_ble: CREDIT_MSYS_KEEP msys blocks): while it says
+ * Credits keep off the stack's last buffers (ops.credit_room; mg_ble: room for a Control reply after them): while it says
  * no, a live reply's, the whole-buffer path's and video's buffer_updates wait, a Control reply still goes, and the
  * first credit after it carries the whole grant.
  */
