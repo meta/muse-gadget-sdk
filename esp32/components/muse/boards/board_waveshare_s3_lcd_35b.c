@@ -21,7 +21,8 @@
  * PMIC, TCA9554 I/O expander (P1 = panel reset), BOOT on GPIO0, OV5640
  * camera (unused), native USB-Serial-JTAG. NOT the non-B 3.5 (ST7796/FT6336).
  *
- * Pins, expander reset pulse, I2S and panel init table (verbatim): Waveshare's vendor
+ * Pins, expander reset pulse, I2S and panel init table (verbatim, plus DISPON:
+ * see s_lcd_init): Waveshare's vendor
  * repo waveshareteam/ESP32-S3-Touch-LCD-3.5B, examples/esp-idf/01_factory
  * (components/esp_bsp: bsp_display, bsp_touch, bsp_es8311, bsp_i2c;
  * main/main.cpp io_expander_init). QSPI CS12 SCLK5 D0-3=1,2,3,4 BL6, 40 MHz;
@@ -94,6 +95,7 @@ static i2c_master_dev_handle_t s_pmic;
 static bool s_pmu;
 static i2c_master_dev_handle_t s_exp;
 static i2c_master_dev_handle_t s_tp;
+static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_panel_handle_t s_panel;
 static lv_display_t *s_disp;
 static lv_indev_t *s_indev;
@@ -105,6 +107,14 @@ static SemaphoreHandle_t s_started;
 static esp_err_t s_start_err;
 static muse_gpio_button_t s_talk;
 
+/*
+ * The vendor's table ends without DISPON (0x29): its bsp_display.c turns the
+ * panel on afterwards with esp_lcd_panel_disp_on_off(panel, false), since
+ * esp_lcd_axs15231b's disp_on_off (2.1.1: panel_axs15231b_disp_off) sends
+ * DISPOFF for true and DISPON for false. The table sends DISPON itself
+ * instead, after sleep-out as the Guition JC3248W535's and the S3 LCD-3.49's
+ * tables do, so nothing here calls disp_on_off.
+ */
 static const axs15231b_lcd_init_cmd_t s_lcd_init[] = {
     {0xBB, (uint8_t[]){0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5A, 0xA5}, 8, 0},
     {0xA0, (uint8_t[]){0xC0, 0x10, 0x00, 0x02, 0x00, 0x00, 0x04, 0x3F, 0x20, 0x05, 0x3F, 0x3F, 0x00, 0x00, 0x00, 0x00, 0x00}, 17, 0},
@@ -137,8 +147,16 @@ static const axs15231b_lcd_init_cmd_t s_lcd_init[] = {
     {0xBB, (uint8_t[]){0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00}, 8, 0},
     {0x13, (uint8_t[]){0x00}, 0, 0},
     {0x11, (uint8_t[]){0x00}, 0, 120},
+    {0x29, (uint8_t[]){0x00}, 0, 100},
     {0x2C, (uint8_t[]){0x00, 0x00, 0x00, 0x00}, 4, 0},
 };
+
+/* A bare command over QSPI, framed as the component's tx_param frames it
+ * (write opcode 0x02, the command in bits 8-15). */
+static esp_err_t lcd_cmd(uint8_t cmd)
+{
+    return esp_lcd_panel_io_tx_param(s_io, (0x02 << 24) | (cmd << 8), NULL, 0);
+}
 
 static esp_err_t reg_write(i2c_master_dev_handle_t dev, uint8_t reg, uint8_t val)
 {
@@ -391,10 +409,9 @@ static esp_err_t lcd_start(void)
 
     const spi_bus_config_t bus = AXS15231B_PANEL_BUS_QSPI_CONFIG(LCD_SCLK, LCD_D0, LCD_D1, LCD_D2, LCD_D3, CHUNK_BYTES);
     ESP_RETURN_ON_ERROR(spi_bus_initialize(LCD_HOST, &bus, SPI_DMA_CH_AUTO), TAG, "lcd bus");
-    esp_lcd_panel_io_handle_t io;
     esp_lcd_panel_io_spi_config_t io_cfg = AXS15231B_PANEL_IO_QSPI_CONFIG(LCD_CS, on_chunk_sent, NULL);
     io_cfg.pclk_hz = 40 * 1000 * 1000;   /* vendor EXAMPLE_LCD_PIXEL_CLOCK_HZ */
-    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi(LCD_HOST, &io_cfg, &io), TAG, "lcd io");
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_io_spi(LCD_HOST, &io_cfg, &s_io), TAG, "lcd io");
     axs15231b_vendor_config_t vendor_cfg = {
         .init_cmds = s_lcd_init,
         .init_cmds_size = sizeof(s_lcd_init) / sizeof(s_lcd_init[0]),
@@ -406,10 +423,10 @@ static esp_err_t lcd_start(void)
         .bits_per_pixel = 16,
         .vendor_config = &vendor_cfg,
     };
-    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_axs15231b(io, &panel_cfg, &s_panel), TAG, "lcd panel");
+    ESP_RETURN_ON_ERROR(esp_lcd_new_panel_axs15231b(s_io, &panel_cfg, &s_panel), TAG, "lcd panel");
     ESP_RETURN_ON_ERROR(esp_lcd_panel_reset(s_panel), TAG, "lcd reset");
+    /* Ends in DISPON (s_lcd_init): no esp_lcd_panel_disp_on_off(), whose true sends DISPOFF. */
     ESP_RETURN_ON_ERROR(esp_lcd_panel_init(s_panel), TAG, "lcd init");
-    ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_panel, true), TAG, "lcd on");
 
     lv_init();
     lv_tick_set_cb(tick_ms);
@@ -480,11 +497,6 @@ static void set_brightness(int pct)
     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
-static void panel_sleep(bool sleep)
-{
-    esp_lcd_panel_disp_sleep(s_panel, sleep);
-}
-
 /* One ES8311 does both directions over a duplex I2S bus, MCLK from its pin. */
 static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic)
 {
@@ -543,14 +555,26 @@ static esp_err_t read_power(muse_power_t *out)
     return s_pmu ? muse_pmu_read_power(out) : ESP_ERR_INVALID_STATE;
 }
 
+/*
+ * No power switch or latch: the chip deep-sleeps until BOOT is pressed, which
+ * restarts it (init pulses the panel's reset again). The AXP2101 keeps the
+ * panel's rails up meanwhile, so the panel gets DISPOFF and SLPIN rather than
+ * driving its last frame behind the dark backlight: sent as bare commands,
+ * since disp_on_off(false) sends DISPON (s_lcd_init) and the component has no
+ * disp_sleep. Under LVGL's lock, kept, so neither lands between a frame's
+ * pieces and nothing is drawn after them; past a stuck lock it sleeps anyway.
+ */
 static esp_err_t power_off(void)
 {
     set_brightness(0);
-    esp_lcd_panel_disp_on_off(s_panel, false);
     while (gpio_get_level(TALK_GPIO) == 0) {
         vTaskDelay(pdMS_TO_TICKS(20));
     }
     ESP_RETURN_ON_ERROR(esp_sleep_enable_ext0_wakeup(TALK_GPIO, 0), TAG, "wake button");
+    if (s_io && display_lock(500)) {
+        lcd_cmd(0x28);   /* DISPOFF */
+        lcd_cmd(0x10);   /* SLPIN */
+    }
     esp_deep_sleep_start();
     return ESP_FAIL;
 }
@@ -582,7 +606,9 @@ static const muse_board_t s_board = {
     .display_lock = display_lock,
     .display_unlock = display_unlock,
     .set_brightness = set_brightness,
-    .panel_sleep = panel_sleep,
+    /* No panel_sleep: the screen goes dark with the backlight only, as on the
+     * Guition JC3248W535 and the S3 LCD-3.49. A touch wakes it, and on the
+     * S3 LCD-3.49's AXS15231B DISPOFF stops the touch scan. */
     .safe_display_off = safe_display_off,
     .audio_init = audio_init,
     .mic_slot = 0,
