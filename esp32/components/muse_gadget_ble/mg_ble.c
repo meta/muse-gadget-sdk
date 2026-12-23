@@ -5189,7 +5189,9 @@ static void worker(void *arg)
          * a Live call's depth is capped at 100 ms, and a pending notification keeps a ready link
          * listening at every event), so the worker looks every 5 ms while one plays. */
         bool video = mg_proto_video_active(&s_proto);
+#if CONFIG_MUSE_GADGET_BLE_VIDEO
         bool video_credit_owed = mg_proto_video_credit_waiting(&s_proto);   /* no room for it at the last tick */
+#endif
         bool session = mg_proto_session_pump(&s_proto);   /* what a full stack held back */
         /* A capture's held audio and its end (mg_capq_t): sent as the link takes them, every 5 ms; a
          * token proof answer the stack refused goes ahead of it (busy after 1 s). */
