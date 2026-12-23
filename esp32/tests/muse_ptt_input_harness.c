@@ -90,10 +90,12 @@ static muse_talk_mode_t talk_mode = MUSE_TALK_BOTH;   /* Settings > Talk */
 static bool hold_region;   /* the home's hold region (with a talk key: the Talk setting applies) */
 muse_talk_mode_t muse_settings_talk_mode(void) { return talk_mode; }
 bool muse_ui_has_hold_region(void) { return hold_region; }
-static int ups_at_shutdown = -1;   /* MUSE_PTT_UPs posted by the time the shutdown began (its waits follow) */
+static int ups_at_shutdown = -1, downs_at_shutdown = -1;   /* MUSE_PTT_UPs and DOWNs posted by the time the shutdown
+                                                               * began (its waits follow) */
 void muse_voice_shutdown(int ms) {
     assert(ms==3000); ++shutdown; call=false;
-    ups_at_shutdown=0; for(int i=0;i<queue.n;i++) ups_at_shutdown+=queue.items[i].type==MUSE_PTT_UP;
+    ups_at_shutdown=downs_at_shutdown=0;
+    for(int i=0;i<queue.n;i++) { ups_at_shutdown+=queue.items[i].type==MUSE_PTT_UP; downs_at_shutdown+=queue.items[i].type==MUSE_PTT_DOWN; }
 }
 static int cancels;
 void muse_voice_cancel_shutdown(void) { assert(shutdown > cancels); ++cancels; }   /* undoes a shutdown */
@@ -235,7 +237,7 @@ static void release_during_read(int n) { if(n==0) muse_input_touch_talk(false); 
  * edges, each once (65). */
 static unsigned latched_keys, stale_calls;
 static unsigned latched_poll(void) { unsigned e = latched_keys; latched_keys = 0; return e; }
-static void board_keys_stale(void) { ++stale_calls; }
+static void board_keys_stale(void) { ++stale_calls; latched_keys &= ~(unsigned)MUSE_BTN_TALK_PRESS; }   /* drained: no press counts */
 static const muse_board_t low_keys_board={.touch=true,.talk_button="power",.power_off=board_off,.mic_init=board_mic,
     .read_power=fresh_read,.power_off_low_battery=board_low_off,.battery_shutdown_below_pct=5,
     .poll_buttons=latched_poll,.keys_stale=board_keys_stale};
@@ -244,6 +246,8 @@ static const muse_board_t low_keys_board={.touch=true,.talk_button="power",.powe
 static void arm_during_goodbye(int n) {
     if(n==1) { latched_keys=MUSE_BTN_TALK_PRESS|MUSE_BTN_TALK_RELEASE; muse_input_prompt_armed(); }
 }
+/* The key pressed and let go during the goodbye, latched by the board: a toggled note's stop press (66). */
+static void stop_during_goodbye(int n) { if(n==1) latched_keys=MUSE_BTN_TALK_PRESS|MUSE_BTN_TALK_RELEASE; }
 
 /* What one poll of the input task reaches (input_poll): quiet, on battery, nothing else under way. */
 void esp_restart(void) { assert(0); }
@@ -926,6 +930,33 @@ int main(int argc,char **argv) {
         assert(shutdown==1 && cancels==1 && stale_calls==1);
         assert(!(s_armed_events & MUSE_BTN_TALK_PRESS) && (s_armed_events & MUSE_BTN_TALK_RELEASE));
         recheck_hook=NULL; s_input=NULL;
+#if CONFIG_MUSE_VOICE_NOTE_TOGGLE
+    } else if(scenario==66) {
+        /* A toggled note recording (CONFIG_MUSE_VOICE_NOTE_TOGGLE: talk let go, the next press stops it) when a
+         * low-battery power-off begins: its stop press, a press and its release, is posted before the shutdown waits
+         * out the calls and the goodbye, so it records nothing past it. A stop press made during the goodbye is of
+         * unknown age once the power-off is called off (USB) and goes with the board's latch, so it can't be what
+         * ends the note. Held still, its release goes first. A person's power-off does the same. */
+        muse_board=&low_keys_board; mode=MUSE_MODE_LISTENING;
+        talk_button(MUSE_BTN_TALK_PRESS); talk_button(MUSE_BTN_TALK_RELEASE);   /* the press that started it */
+        muse_input_note_toggled(true); queue.n=0;
+        fresh[0]=pw(false,4,false); fresh[1]=pw(true,4,false); fresh_failed[0]=fresh_failed[1]=false;
+        recheck_hook=stop_during_goodbye;
+        fresh_n=shutdown=cancels=stale_calls=0; low_off_asked(); shut_down(true);
+        assert(shutdown==1 && cancels==1 && stale_calls==1 && latched_keys==MUSE_BTN_TALK_RELEASE);
+        assert(downs_at_shutdown==1 && ups_at_shutdown==1 && !s_talk_down);
+        assert(queue.n==2 && queue.items[0].type==MUSE_PTT_DOWN && queue.items[1].type==MUSE_PTT_UP);
+        recheck_hook=NULL; latched_keys=0;
+        queue.n=0; talk_button(MUSE_BTN_TALK_PRESS);   /* held still */
+        fresh_n=shutdown=cancels=0; low_off_asked(); shut_down(true);
+        assert(downs_at_shutdown==2 && ups_at_shutdown==2 && !s_talk_down && queue.n==4);
+        assert(queue.items[1].type==MUSE_PTT_UP && queue.items[2].type==MUSE_PTT_DOWN && queue.items[3].type==MUSE_PTT_UP);
+        queue.n=0; shutdown=cancels=powered_off=0; power_off();
+        assert(powered_off==1 && downs_at_shutdown==1 && ups_at_shutdown==1 && queue.n==2);
+        /* No toggled note: nothing is posted. */
+        muse_input_note_toggled(false); queue.n=0; shutdown=cancels=powered_off=0; power_off();
+        assert(powered_off==1 && !queue.n);
+#endif
     } else {
         fprintf(stderr, "unknown input scenario %d\n", scenario);
         return 2;

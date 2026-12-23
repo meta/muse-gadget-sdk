@@ -653,6 +653,10 @@ int main(void)
     def test_toggled_note_blocks_menu_and_sleep(self):
         self.run_case('input', 23, board=3, realtime=0)
 
+    def test_a_toggled_note_ends_when_a_shutdown_begins(self):
+        # Its stop press is posted before the shutdown's waits: a stop press made then may be drained unread.
+        self.run_case('input', 66, board=3, realtime=0)
+
     def test_blue_shutdown_hold_and_remote_end_cancel_capture_tail(self):
         for scenario in (24, 25, 26, 27):
             self.run_case('voice', scenario)
