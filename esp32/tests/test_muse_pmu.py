@@ -385,9 +385,8 @@ static esp_err_t muse_pmu_poll_key_witnessed(unsigned *seen) {
     arrive = 0;
     return applied_fault ? ESP_FAIL : ESP_OK;
 }
-""" + "static bool s_keys_stale, s_stale_release_sent;   /* the board's own (with its statics) */\n"
-          + "static int64_t s_key_read_us;\n" + "static bool s_hold_wanted = true;\nstatic int s_hold_applied = -1;\n"
-          + stale + hold + sync + edges + drain + poll + r"""
+FAKE bool muse_pmu_key_press_due(void) { return false; }   /* this latch reports each edge at the read that saw it */
+""" + self.key_statics(source) + stale + hold + sync + edges + drain + poll + r"""
 /* One PMU read's worth of polls, the latch holding key first; a press that goes out is never older than
  * KEY_FRESH_MS (from when it was latched). */
 static int64_t pressed_at;
@@ -408,17 +407,17 @@ int main(int argc, char **argv) {
     assert(poll_pmu(MUSE_PMU_KEY_PRESS) == MUSE_BTN_TALK_PRESS && !shutdown_on);
     assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE && shutdown_on);
     /* Held, then both edges inside one fresh read: the PMU reports a release and a new press still down apart, at
-     * two reads (muse_pmu_poll_key_witnessed), so this is the latch's short press (let go, pressed and let go, or
-     * the held one itself short: it can't tell). The turn goes as on the CoreS3: the new press takes it and lets it
-     * go at the next poll. The hold-to-off stays off until a release of its own. */
+     * two reads (muse_pmu_poll_key_witnessed), so this is the latch's short press: PWR counts as up after it. The
+     * turn goes as on the CoreS3: the new press takes it and lets it go at the next poll, and the hold-to-off is
+     * back on. */
     assert(poll_pmu(MUSE_PMU_KEY_PRESS) == MUSE_BTN_TALK_PRESS && !shutdown_on);
     s_latch = MUSE_PMU_KEY_RELEASE | MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_CLICK;
     unsigned both = 0;
     while (s_latch) { now_us += 10000; both = poll_buttons(); }   /* up to the poll that reads the PMU */
-    assert(both == (MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS) && !shutdown_on);
+    assert(both == (MUSE_BTN_TALK_RELEASE | MUSE_BTN_TALK_PRESS) && shutdown_on);
     now_us += 10000;
-    assert(poll_buttons() == MUSE_BTN_TALK_RELEASE && !shutdown_on);
-    assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == MUSE_BTN_TALK_RELEASE && shutdown_on);
+    assert(poll_buttons() == MUSE_BTN_TALK_RELEASE && shutdown_on);
+    assert(poll_pmu(0) == 0 && shutdown_on);
     /* A prompt shows between reads: its first poll (its arming's) reads the key. */
     now_us += 10000;
     assert(poll_buttons() == 0);
@@ -580,6 +579,138 @@ int main(int argc, char **argv) {
         assert(poll_pmu(MUSE_PMU_KEY_RELEASE) == 0 && s_keys_stale);
         assert(poll_pmu(0) == MUSE_BTN_TALK_RELEASE && !s_keys_stale);   /* the next read sees it */
     }
+    return 0;
+}
+""", str(case))
+
+    def test_m5stack_stackchan_pwr_hold_off_after_a_long_hold_and_a_click(self):
+        """On the AXP2101's own latch (muse_pmu.c's read and clear of INTSTS2): held past the long press, then
+        let go and clicked (pressed and let go) between two reads, INTSTS2 0x0B. PWR is up after it and no
+        release is left to come, so the hardware hold-to-off is back on at that read, as on the CoreS3."""
+        self.stackchan_latch(0)
+
+    def test_m5stack_stackchan_pwr_a_held_back_press_ages_from_its_own_read(self):
+        """On the AXP2101's own latch: held, then let go and pressed again between two reads. The PMU reports
+        the release at that read and holds the press back for the next; the press was latched by the first of
+        those reads, so its age runs from the read before it, not from the read that reports it: with complete
+        reads at 0, 200 and 360 ms and the new press at 80 ms, it is 280 ms old and counts for nothing (the latch
+        is drained); with reads at 0, 100 and 200 ms it goes out, 120 ms old."""
+        self.stackchan_latch(1)
+
+    @staticmethod
+    def key_statics(source):
+        """The board's own statics for its power key's reads, as declared there."""
+        start, end = "static bool s_keys_stale, s_stale_release_sent;", "static int s_hold_applied = -1;\n"
+        return source[source.index(start):source.index(end) + len(end)]
+
+    def stackchan_latch(self, case):
+        source = self.board("board_m5stack_stackchan.c")
+        pmu = (MUSE / "muse_pmu.c").read_text()
+        board_fns = "".join(functions(source, name)[0] for name in
+                            ("keys_stale", "key_hold_follows", "key_hold_sync", "stale_edges", "stale_keys_drain",
+                             "poll_buttons"))
+        statics = self.key_statics(source)
+        # muse_pmu.c's key read as it is, but muse_pmu_poll_key() (FAKES has a fake of it): poll_key() and what
+        # follows muse_pmu_poll_key_witnessed() up to the power reading.
+        read = pmu[pmu.index("/* PWR down after the edges reported so far"):pmu.index("\nunsigned muse_pmu_poll_key(void)")]
+        read += pmu[pmu.index("esp_err_t muse_pmu_poll_key_witnessed("):
+                    pmu.index("/* The reading, and in *has_battery")]
+        self.build_and_run("stackchan_latch%d" % case, defines(source, r"PMU_KEY_EVERY|KEY_FRESH_MS")
+                           + "\n" + defines(pmu, r"REG_INTSTS2|PKEY_\w+") + r"""
+#include <stdint.h>
+#define TAG "stackchan"
+#define ESP_ERR_INVALID_ARG 0x102
+#define ESP_ERR_INVALID_STATE 0x103
+#define ESP_LOGW(tag, ...) ((void)(tag))
+#define ESP_LOGE(tag, ...) ((void)(tag))
+FAKE const char *esp_err_to_name(esp_err_t e) { (void)e; return "error"; }
+static bool s_pmu = true;
+static int64_t now_us;
+static int64_t esp_timer_get_time(void) { return now_us; }
+/* The AXP2101's INTSTS2 on a bus that never fails: write 1 to clear. */
+static const void *s_dev = &s_dev;
+static uint8_t s_intsts2;
+static int reads;
+static esp_err_t rd(uint8_t reg, uint8_t *val) { assert(reg == REG_INTSTS2); reads++; *val = s_intsts2; return ESP_OK; }
+static esp_err_t wr(uint8_t reg, uint8_t val) { assert(reg == REG_INTSTS2); s_intsts2 &= (uint8_t)~val; return ESP_OK; }
+static uint32_t muse_link_prompt_seq(void) { return 0; }
+static uint32_t s_key_read_seq;
+""" + read + statics + board_fns + r"""
+/* The press a report may carry was made at pressed_at: none goes out more than KEY_FRESH_MS after it. */
+static int64_t pressed_at;
+static unsigned poll(void) {
+    unsigned ev = poll_buttons();
+    assert(!(ev & MUSE_BTN_TALK_PRESS) || now_us - pressed_at <= KEY_FRESH_MS * 1000);
+    return ev;
+}
+/* Polls 10 ms apart up to ms (the input task as it runs): what they reported. */
+static unsigned run_to(int64_t ms) {
+    unsigned ev = 0;
+    while (now_us < ms * 1000) { now_us += 10000; ev |= poll(); }
+    return ev;
+}
+/* The input task back at ms after a hold-up: its polls there up to the one that reads the PMU. */
+static unsigned read_at(int64_t ms) {
+    unsigned ev = 0;
+    now_us = ms * 1000;
+    for (int before = reads; reads == before;) ev |= poll();
+    return ev;
+}
+int main(int argc, char **argv) {
+    (void)argc;
+    /* Boot: the first read's edges are of unknown age, drained. */
+    assert(run_to(1000) == 0 && !s_keys_stale && shutdown_on);
+    /* PWR pressed and held past the PMU's long press: the hold-to-off goes off. */
+    s_intsts2 = PKEY_NEG_EDGE; pressed_at = now_us;
+    assert(run_to(1100) == MUSE_BTN_TALK_PRESS && !shutdown_on);
+    run_to(3500);
+    s_intsts2 = PKEY_LONG;
+    assert(run_to(4000) == 0 && !shutdown_on);
+    if (argv[1][0] == '0') {
+        /* Let go, then a click, between two reads: INTSTS2 0x0B. The click's press and release, the held turn let
+         * go at the next poll; PWR is up and nothing more comes: the hold-to-off is on, and stays on. */
+        s_intsts2 = PKEY_POS_EDGE | PKEY_NEG_EDGE | PKEY_SHORT; pressed_at = now_us;
+        assert(s_intsts2 == 0x0B);
+        assert(run_to(4100) == (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE) && shutdown_on);
+        assert(run_to(6000) == 0 && shutdown_on);
+        /* A tap from up, the same bits: the hold-to-off stays on. */
+        s_intsts2 = PKEY_NEG_EDGE | PKEY_POS_EDGE | PKEY_SHORT; pressed_at = now_us;
+        assert(run_to(6100) == (MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE) && shutdown_on);
+        /* Held, then let go and pressed again with no short press (a new press still down): its release at one
+         * read, the new press at the next, off again until its own release. */
+        s_intsts2 = PKEY_NEG_EDGE; pressed_at = now_us;
+        assert(run_to(6200) == MUSE_BTN_TALK_PRESS && !shutdown_on);
+        run_to(8700);
+        s_intsts2 = PKEY_LONG;
+        run_to(9000);
+        s_intsts2 = PKEY_POS_EDGE | PKEY_NEG_EDGE; pressed_at = now_us;
+        assert(read_at(9010) == MUSE_BTN_TALK_RELEASE);
+        assert(read_at(9030) == MUSE_BTN_TALK_PRESS && !shutdown_on);
+        s_intsts2 = PKEY_POS_EDGE;
+        assert(run_to(9100) == MUSE_BTN_TALK_RELEASE && shutdown_on);
+        return 0;
+    }
+    /* The last complete read began at t0 (nothing latched); let go and pressed again at t0 + 80 ms, the input
+     * task held up until t0 + 200 ms: that read reports the release, the press is held back for the next. */
+    int64_t t0 = s_key_read_us / 1000;
+    s_intsts2 = PKEY_POS_EDGE | PKEY_NEG_EDGE; pressed_at = (t0 + 80) * 1000;
+    assert(read_at(t0 + 200) == MUSE_BTN_TALK_RELEASE);
+    /* Held up again until t0 + 360 ms: the press, 280 ms old, counts for nothing, the latch is drained. PWR is
+     * still down: the hold-to-off is off. */
+    assert(read_at(t0 + 360) == 0 && s_keys_stale && !shutdown_on);
+    assert(read_at(t0 + 380) == 0 && !s_keys_stale);
+    s_intsts2 = PKEY_POS_EDGE;
+    assert(run_to(t0 + 450) == MUSE_BTN_TALK_RELEASE && shutdown_on);
+    /* The same with reads at t1, t1 + 100 and t1 + 200 ms: the press goes out at the last, 120 ms old. */
+    s_intsts2 = PKEY_NEG_EDGE; pressed_at = now_us;
+    assert(run_to(t0 + 550) == MUSE_BTN_TALK_PRESS);
+    run_to(t0 + 3500);
+    s_intsts2 = PKEY_LONG;
+    run_to(t0 + 4000);
+    int64_t t1 = s_key_read_us / 1000;
+    s_intsts2 = PKEY_POS_EDGE | PKEY_NEG_EDGE; pressed_at = (t1 + 80) * 1000;
+    assert(read_at(t1 + 100) == MUSE_BTN_TALK_RELEASE);
+    assert(read_at(t1 + 200) == MUSE_BTN_TALK_PRESS && !s_keys_stale && !shutdown_on);
     return 0;
 }
 """, str(case))

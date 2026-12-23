@@ -162,10 +162,12 @@ static unsigned s_motion_gen;   /* the power-offs' (input task) */
  * holds edges of unknown age until stale_keys_drain() empties it
  * (muse_board_t.keys_stale, a failed read or one too long after the last).
  * s_key_read_us: when the last complete read (read, and cleared) began;
- * 0: none yet. s_stale_release_sent: a release reported since it went
- * stale. */
+ * 0: none yet. s_press_due_us: a press that read latched and held back for
+ * the next (muse_pmu_key_press_due): when the read before it began, where
+ * that press's age runs from; 0: none. s_stale_release_sent: a release
+ * reported since it went stale. */
 static bool s_keys_stale, s_stale_release_sent;
-static int64_t s_key_read_us;
+static int64_t s_key_read_us, s_press_due_us;
 /* The PMU's hold-to-off follows the power key (key_hold_sync()):
  * s_hold_wanted, off while PWR is down (a talk can outlast it) and on while
  * it's up; s_hold_applied, what the PMU last took: 1 on, 0 off, -1 not known
@@ -1176,21 +1178,20 @@ static void keys_stale(void)
 {
     s_keys_stale = true;
     s_stale_release_sent = false;
+    s_press_due_us = 0;   /* a press held back is drained too */
 }
 
 /* The hold-off follows the key, as for any edge a read saw: off at a lone
- * press, on at a lone release. Both edges in one read after a good clear
- * leave it as it was (a tap from up; from down, the latch's short press:
+ * press, on at a release. Both edges in one read leave the key up: a tap, a
+ * click after the release of a press held (the latch's short press;
  * muse_pmu_poll_key_witnessed reports a release and a new press still down
- * at two reads, but with a short press latched it can't tell whether the
- * new press is still down, so the hold-to-off stays off until a release of
- * its own). In the drain (stale) they leave it up: a press already seen
- * (its clear failed) and its release after it, and no press counts there;
- * the hold-to-off, the hardware's own way off, comes back on. */
-static void key_hold_follows(unsigned key, bool stale)
+ * at two reads), or in the drain a press already seen (its clear failed) and
+ * its release after it. The hold-to-off, the hardware's own way off, comes
+ * back on, as poll_buttons() counts PWR as up. */
+static void key_hold_follows(unsigned key)
 {
     bool press = key & MUSE_PMU_KEY_PRESS, release = key & MUSE_PMU_KEY_RELEASE;
-    if (press != release || (press && stale)) {
+    if (press || release) {
         s_hold_wanted = release;
     }
 }
@@ -1236,8 +1237,8 @@ static unsigned stale_keys_drain(void)
             err = ESP_ERR_INVALID_STATE;   /* latched since the first read: not empty yet */
         }
     }
-    key_hold_follows(key, true);
-    key_hold_follows(again, true);
+    key_hold_follows(key);
+    key_hold_follows(again);
     key_hold_sync();
     unsigned ev = stale_edges(key);
     ev |= stale_edges(again);
@@ -1268,17 +1269,19 @@ static unsigned poll_buttons(void)
     int64_t at = esp_timer_get_time();
     unsigned key = 0;
     esp_err_t err = muse_pmu_poll_key_witnessed(&key);
-    key_hold_follows(key, false);
+    key_hold_follows(key);
     key_hold_sync();
     /* The last step before a press goes out, after everything here that may block: a failed read or clear, or
      * edges that may be older than a press may be by now, are drained first, so none of them counts as a
-     * press. */
-    if (err != ESP_OK || !s_key_read_us || esp_timer_get_time() - s_key_read_us > (int64_t)KEY_FRESH_MS * 1000) {
+     * press. A press the last read held back was latched by it: its age runs from the read before that one. */
+    int64_t since = s_press_due_us ? s_press_due_us : s_key_read_us;
+    if (err != ESP_OK || !s_key_read_us || esp_timer_get_time() - since > (int64_t)KEY_FRESH_MS * 1000) {
         keys_stale();
         unsigned seen = stale_edges(key);
         held = held && !(seen & MUSE_BTN_TALK_RELEASE);
         return ev | seen;
     }
+    s_press_due_us = muse_pmu_key_press_due() ? s_key_read_us : 0;
     s_key_read_us = at;
     bool press = key & MUSE_PMU_KEY_PRESS, release = key & MUSE_PMU_KEY_RELEASE;
     if (press && release) {
@@ -1286,7 +1289,7 @@ static unsigned poll_buttons(void)
          * release, a new press and that one's release too (a new press still down comes at the next read:
          * muse_pmu_poll_key). Either way PWR counts as up after it: held, the new press takes the turn
          * (talk_button's order) and lets it go at the next poll, so a turn never stays open with PWR up (one still
-         * held talks again at its next press). The hold-to-off stays as it was (key_hold_follows). */
+         * held talks again at its next press). The hold-to-off is back on (key_hold_follows). */
         ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE;
         click_down = held;
         held = false;

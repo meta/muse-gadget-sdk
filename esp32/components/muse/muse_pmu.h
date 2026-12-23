@@ -60,6 +60,9 @@ unsigned muse_pmu_poll_key(void);
  * *seen is what a read that succeeded saw, even when its clear then failed (a clear that fails may or may not have
  * taken effect, and nothing it saw counts as pressed after this read), 0 when the read failed. */
 esp_err_t muse_pmu_poll_key_witnessed(unsigned *seen);
+/* Whether a read held a press back for the next complete one (PWR down, then its release and a new press still down):
+ * that press was latched by the read that held it back, so it was made after the read before that one began. */
+bool muse_pmu_key_press_due(void);
 /* Whether poll_buttons() reads the key on this call: every `every` calls (tick, the board's count), and on every call
  * from a new showing until a read has worked under it, so a showing's arming reads the key itself. */
 bool muse_pmu_key_due(unsigned *tick, unsigned every);

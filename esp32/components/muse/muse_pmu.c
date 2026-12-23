@@ -325,6 +325,11 @@ esp_err_t muse_pmu_poll_key_witnessed(unsigned *seen)
     return err;
 }
 
+bool muse_pmu_key_press_due(void)
+{
+    return s_press_due;
+}
+
 /* The reading, and in *has_battery whether the AXP2101 sees a battery (REG00[3]). */
 static esp_err_t read_power(muse_power_t *out, bool *has_battery)
 {
