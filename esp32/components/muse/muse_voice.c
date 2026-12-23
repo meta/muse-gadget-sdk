@@ -463,6 +463,14 @@ static void clip_drop_muted(const char *why, bool mute)
 #define clip_drop_for_capture() ((void)0)
 #define clip_drop_for_call() ((void)0)
 #endif
+/* A talk press stops sounds for good, whichever loop takes it: Muse's (one waiting to go on after a reply too) and
+ * an app's, told as cut (EV_SOUND b 0): one stopped mid-buffer for a client's reply too, so none plays on after the
+ * press's turn. */
+#if CONFIG_CAPABILITIES_REGISTRY
+#define sounds_drop_for_press() (clip_drop_for_press(), muse_voice_stop_sound())
+#else
+#define sounds_drop_for_press() clip_drop_for_press()
+#endif
 static atomic_int s_call_view;
 static atomic_bool s_ptt_call;
 static atomic_bool s_shutdown;
@@ -818,7 +826,7 @@ static bool got_event(muse_ptt_t type)
                 s_press_mark = ev.mark;
                 note_press(&ev);
                 note_press_synthetic(&ev);
-                clip_drop_for_press();
+                sounds_drop_for_press();
             }
             return true;
         }
@@ -877,12 +885,12 @@ void muse_voice_talk_pressed(void)
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     mg_voice_barge_pause(true);
 #endif
-    clip_drop_for_press();   /* at the press, whichever loop takes it (a call's, a reply's) */
+    sounds_drop_for_press();   /* at the press, whichever loop takes it (a call's, a reply's) */
 }
 
 void muse_voice_clip_pressed(void)
 {
-    clip_drop_for_press();
+    sounds_drop_for_press();
 }
 
 static void barge_resume(void)
@@ -2298,7 +2306,7 @@ static void call_input(call_ui_t *c)
         if (ev.epoch != c->input_epoch) continue;
         if (c->hung_up) continue;
         if (ev.type == MUSE_PTT_DOWN) {
-            clip_drop_for_press();   /* a press in a call stops a sound waiting for it to end, as any does */
+            sounds_drop_for_press();   /* a press in a call stops a sound waiting for it to end, as any does */
         }
         if (ev.type == MUSE_PTT_END_CALL || (!c->ptt && ev.type == MUSE_PTT_DOWN)) {
             c->hung_up = true;
@@ -3643,7 +3651,7 @@ static void voice_task(void *arg)
             synthetic = ev_synthetic(&ev);
         }
         s_barge_owed = true;   /* this press is being decided: its touch-down's pause is ours to end */
-        clip_drop_for_press();
+        sounds_drop_for_press();
         bool ptt = muse_voice_ptt_enabled();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         /* The voice transport, picked at the press: the BLE client, the

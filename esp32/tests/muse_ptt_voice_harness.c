@@ -1143,14 +1143,37 @@ static void client_starts_during_app_sound(void) {
     else if(client_held) ++app_writes_held;
     if(s_app_playing) app_last_write_frame=frame;
 }
+/* 339: a talk press, as the input task posts it, held 400 ms, three reads into the client's reply that stopped the
+ * app's buffer (338); the app's writes from the press on. */
+static int press_frame = -1, app_writes_after_press;
+static void press_during_reply(void) {
+    client_stops();
+    if(press_frame<0 && client_playing && release_frame>=0 && frame==release_frame+3) {
+        press_frame=frame; post(MUSE_PTT_DOWN,false); up_at_frame=frame+20;
+    }
+}
+static void app_write_after_press(void) {
+    client_starts_during_app_sound();
+    if(press_frame>=0 && s_app_playing) ++app_writes_after_press;
+}
 #endif
+/* 340: a talk press, as the input task posts it, and an app's sound queued just after it, both before the voice task
+ * takes the press (its read before the queue's look). */
+static bool press_and_sound_posted;
+static int16_t late_pcm[2*MUSE_AUDIO_CHUNK];
+static void press_then_sound(void) {
+    if(press_and_sound_posted || frame<3) return;
+    press_and_sound_posted=true;
+    post(MUSE_PTT_DOWN,false);
+    assert(muse_voice_play_sound(late_pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL)==1);   /* Muse idle: taken */
+}
 #endif
 int main(int argc,char **argv) {
     assert(argc==2); scenario=atoi(argv[1]); s_queue=input_queue=&queue; ready=true;
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
     if((scenario>=252 && scenario<=254) || scenario==256 || scenario==258 || (scenario>=260 && scenario<=262) ||
-       (scenario>=270 && scenario<=274) || scenario==330 || scenario==331 || (scenario>=334 && scenario<=338)) {
+       (scenario>=270 && scenario<=274) || scenario==330 || scenario==331 || (scenario>=334 && scenario<=340)) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -1397,6 +1420,41 @@ int main(int argc,char **argv) {
 #else
             assert(0);
 #endif
+        } else if(scenario==339) {
+            /* A client's reply held for an app's sound stops it mid-buffer (338). A talk press while that reply plays
+             * is taken outside the sound's pass and goes to the phone: the rest of the buffer is told cut at the
+             * press (EV_SOUND b 0), and none of it plays once the phone's turn is over. */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            client_ready=true;   /* the phone takes the press */
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            on_write=app_write_after_press;
+            on_read=press_during_reply;
+            terminate_task=true; terminate_after=frame+60;
+            if(!setjmp(finish)) voice_task(NULL);
+            assert(client_holds==1 && press_frame>release_frame && mg_begins==1 && mg_ends==1 && gestures_up==1);
+            s_face_pending=-1; mode=MUSE_MODE_IDLE;   /* the phone's turn shown and over */
+            terminate_after=frame+20;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL; on_read=NULL;
+            if(!(app_dones==1 && !app_played && app_left==0 && !s_sounds && !app_writes_after_press))
+                fprintf(stderr,"339: dones %d played %d left %d queued %d writes after the press %d\n",
+                        app_dones,app_played,app_left,s_sounds,app_writes_after_press);
+            assert(app_dones==1 && !app_played && app_left==0 && !s_sounds && !app_writes_after_press);
+#else
+            assert(0);
+#endif
+        } else if(scenario==340) {
+            /* An app's sound queued after a talk press, before the voice task takes it: the press cuts it there
+             * (EV_SOUND b 0), so it doesn't wait to play after the press's turn. */
+            on_read=press_then_sound;
+            terminate_task=true; terminate_after=frame+40;
+            int how=setjmp(finish);
+            if(!how) voice_task(NULL);
+            terminate_task=false; on_read=NULL;
+            if(!(how==2 && notes==1 && app_dones==1 && !app_played && app_left==0 && !s_sounds))
+                fprintf(stderr,"340: how %d notes %d dones %d played %d queued %d\n",how,notes,app_dones,app_played,s_sounds);
+            assert(how==2 && notes==1);   /* the press's note began */
+            assert(app_dones==1 && !app_played && app_left==0 && !s_sounds);
         } else if(scenario==261) {
             /* A phone's turn shows Muse thinking: a sound already queued waits for it to end. */
             assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
