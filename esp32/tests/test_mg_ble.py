@@ -1260,6 +1260,17 @@ class BondsOnTheHostsStore(unittest.TestCase):
                          "ram: ours A1 C3 B4 | theirs A1 C3 B4\nnvs: ours A1 B4 C3 | theirs A1 B4 C3\n")
         self.assertEqual(restarted, "ram: ours A1 C3 B4 | theirs A1 C3 B4\nnvs: ours A1 B4 C3 | theirs A1 B4 C3\n")
 
+    def test_a_subscription_nvs_cannot_take_holds_no_bond(self) -> None:
+        out, = self.boots("boot connect:A:proven pair nvs:fail-write:1 subscribe:20 connect:B:proven pair dump"
+                          " connect:A:proven pair dump")
+        # A's subscription record fails to reach NVS (the write's error is its answer: 28, BLE_HS_ESTORE_FAIL). It is
+        # no bond's keys: B still bonds, and A, proven, still replaces its bond.
+        self.assertEqual(out,
+                         "A pairs: paired\nA subscribes: rc 28\nB pairs: paired\n"
+                         "ram: ours A1 B2 | theirs A1 B2\nnvs: ours A1 B2 | theirs A1 B2\n"
+                         "A pairs: paired\n"
+                         "ram: ours B2 A3 | theirs B2 A3\nnvs: ours A3 B2 | theirs A3 B2\n")
+
 
 class MgBleTest(unittest.TestCase):
     def test_protocol_queue_and_routing(self) -> None:
