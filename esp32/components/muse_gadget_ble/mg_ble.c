@@ -3946,6 +3946,7 @@ static int sec_nvs_count(const char *table)
     nvs_close(h);
     return n;
 }
+#endif
 
 /* A bond table's record at an index, ours or the phones' (a key with no address reads any bond's). */
 static bool sec_at(int theirs, int idx, struct ble_store_value_sec *rec)
@@ -3953,17 +3954,22 @@ static bool sec_at(int theirs, int idx, struct ble_store_value_sec *rec)
     struct ble_store_key_sec key = { .idx = (uint8_t)idx };
     return (theirs ? ble_store_read_peer_sec : ble_store_read_our_sec)(&key, rec) == 0;
 }
-#endif
 
 /* At the host's sync, the store fresh from NVS (mg_ble_host_synced). NimBLE's restore stops at the first record it
  * can't read and reports nothing (ble_store_config_conf_init), so RAM can start with fewer bonds than NVS holds: a
  * delete or a write would then bring NVS into line with RAM by count, erasing the record of a phone that was never
- * loaded. A start like that holds every bond write and replacement, as a write NVS refused does. */
+ * loaded. A start like that holds every bond write and replacement, as a write NVS refused does.
+ *
+ * Then half a bond, one record without the other (NVS took one and had no room for the next, or a restart or a
+ * failed erase came between the two), is forgotten. It can't be a bond again: without the phone's record its
+ * private address resolves to no identity, without ours there is no key to answer its encryption with, NimBLE asks
+ * about a repeat pairing only where it finds the phone's record, and our record alone keeps a place in a table
+ * that then refuses new phones. Its phone pairs as a new one. */
 static void session_store_check(void)
 {
+    struct ble_store_value_sec rec;
 #if CONFIG_BT_NIMBLE_NVS_PERSIST
     static const char *const table[] = { "our_sec", "peer_sec" };
-    struct ble_store_value_sec rec;
     for (int t = 0; t < 2 && !s_store_unsynced; t++) {
         int n = 0;
         while (sec_at(t, n, &rec)) {
@@ -3975,6 +3981,21 @@ static void session_store_check(void)
         }
     }
 #endif
+    for (int t = 0; t < 2; t++) {
+        for (int i = 0; !s_store_unsynced && sec_at(t, i, &rec);) {
+            struct ble_store_key_sec id = { .peer_addr = rec.peer_addr };
+            struct ble_store_value_sec other;
+            if (ble_addr_cmp(&rec.peer_addr, BLE_ADDR_ANY) == 0 ||   /* deleting BLE_ADDR_ANY deletes every bond */
+                (t ? ble_store_read_our_sec : ble_store_read_peer_sec)(&id, &other) == 0) {
+                i++;
+            } else if (ble_store_util_delete_peer(&rec.peer_addr) == 0) {
+                ESP_LOGW(TAG, "forgot half a bond: its phone pairs as a new one");
+            } else {
+                s_store_unsynced = true;
+                ESP_LOGW(TAG, "half a bond couldn't be forgotten: no bond is replaced until the next restart");
+            }
+        }
+    }
 }
 
 /* A bonded phone pairs again (it forgot its bond, or another device uses its address): its bond goes and NimBLE

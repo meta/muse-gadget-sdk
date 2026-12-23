@@ -868,11 +868,14 @@ int ble_store_read_our_sec(const struct ble_store_key_sec *key, struct ble_store
 int ble_store_read_peer_sec(const struct ble_store_key_sec *key, struct ble_store_value_sec *v)
 {
     int i = bond_find(addr_peer(&key->peer_addr));
+    if (i >= 0 && addr_peer(&key->peer_addr) == '*') {
+        i = key->idx < nbonds ? key->idx : -1;   /* any bond: the idx-th */
+    }
     if (i < 0) {
         return BLE_HS_ENOENT;
     }
     memset(v, 0, sizeof(*v));
-    v->peer_addr = key->peer_addr;
+    v->peer_addr = peer_addr(bonds[i].peer);
     v->ltk[0] = (uint8_t)bonds[i].key;
     v->ltk_present = 1;
     v->key = bonds[i].key;
@@ -1297,6 +1300,34 @@ class BondsOnTheHostsStore(unittest.TestCase):
         self.assertEqual(cut_short,
                          "C pairs: paired\n"
                          "ram: ours A1 B2 C3 | theirs A1\nnvs: ours A1 B2 C3 | theirs A1 B2 C3\n")
+
+    def test_half_a_bond_is_forgotten_at_the_next_start(self) -> None:
+        no_room, restarted = self.boots(
+            "boot connect:A:proven pair connect:B:proven pair nvs:full-after:1 connect:C:proven pair dump",
+            "boot dump connect:C:proven pair connect:D:proven pair dump")
+        # NVS takes our keys for C and has no room for C's own: after a restart C's bond is our record alone, in a
+        # full table. It can't encrypt C's link (C's address resolves to nobody), and NimBLE finds no bond of C's
+        # to ask a repeat pairing about. It is forgotten at the start: C bonds again as a new phone, and the table
+        # is full with three whole bonds, not two and a half.
+        self.assertEqual(no_room,
+                         "A pairs: paired\nB pairs: paired\nC pairs: paired\n"
+                         "ram: ours A1 B2 C3 | theirs A1 B2 C3\nnvs: ours A1 B2 C3 | theirs A1 B2\n")
+        self.assertEqual(restarted,
+                         "ram: ours A1 B2 | theirs A1 B2\nnvs: ours A1 B2 | theirs A1 B2\n"
+                         "C pairs: paired\nD pairs: refused\n"
+                         "ram: ours A1 B2 C4 | theirs A1 B2 C4\nnvs: ours A1 B2 C4 | theirs A1 B2 C4\n")
+        # The other half: the firmware forgets B's bond and the erase of B's own record fails, so NVS keeps it
+        # without our keys for B. There is no key to answer B's encryption with; it goes at the next start too.
+        erase_failed, restarted = self.boots(
+            "boot connect:A:proven pair connect:B:proven pair nvs:fail-erase:peer_sec unpair:B dump",
+            "boot dump connect:B pair dump")
+        self.assertEqual(erase_failed,
+                         "A pairs: paired\nB pairs: paired\nunpair B: rc 28\n"
+                         "ram: ours A1 | theirs A1\nnvs: ours A1 | theirs A1 B2\n")
+        self.assertEqual(restarted,
+                         "ram: ours A1 | theirs A1\nnvs: ours A1 | theirs A1\n"
+                         "B pairs: paired\n"
+                         "ram: ours A1 B3 | theirs A1 B3\nnvs: ours A1 B3 | theirs A1 B3\n")
 
 
 class MgBleTest(unittest.TestCase):
