@@ -165,6 +165,11 @@ bool muse_settings_haptics(void) { return true; }
 void muse_settings_set_haptics(bool v) { (void)v; abort(); }
 muse_talk_mode_t muse_settings_talk_mode(void) { return MUSE_TALK_BOTH; }
 void muse_settings_set_talk_mode(muse_talk_mode_t mode) { (void)mode; abort(); }
+/* Settings > Chat: the home shows Main; opening the page fails this focused test. */
+void muse_settings_chat_session(char *out, size_t n) { if (n) out[0] = '\0'; }
+void muse_settings_side_chat(char *out, size_t n) { if (n) out[0] = '\0'; }
+bool muse_settings_set_chat_session(const char *id) { (void)id; abort(); }
+bool muse_chat_new_side_chat(char *out, size_t n) { (void)out; (void)n; abort(); }
 bool muse_settings_sleep_when_charged(void) { SWEEP_ONLY(); return true; }
 void muse_settings_set_sleep_when_charged(bool v) { (void)v; abort(); }
 /* Display > Rotation, in RAM; rotation_save: what the store answers the next save. */

@@ -45,6 +45,13 @@
 #include "muse_board.h"
 #include "muse_touch.h"
 #include "muse_chat.h"
+/* Settings > Chat: side chats are the voice session's (Link's chat, muse_chat_link.c, has none), and a BLE-only
+ * build's turns go through the phone, never the session. */
+#define CHAT_PAGE (CONFIG_MUSE_VOICE_SESSION && !CONFIG_MUSE_GADGET_BLE_STANDALONE)
+#if CHAT_PAGE
+#include "muse_chat_priv.h"   /* muse_chat_new_side_chat */
+#endif
+#include "esp_log.h"
 #include "muse_icons.h"
 #include "muse_input.h"
 #include "muse_lang.h"
@@ -55,6 +62,9 @@
 #include "muse_settings.h"
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "muse_avatar.h"
+#endif
+#if CONFIG_MUSE_PIXEL_AVATAR
+#include "muse_pixel_avatar.h"
 #endif
 #include "muse_state.h"
 #include "muse_text.h"
@@ -256,8 +266,15 @@ static lv_obj_t *s_weather, *s_weatherxm;
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
 static lv_obj_t *s_avatar, *s_avatar_source, *s_avatar_status, *s_home_avatar, *s_avatar_refresh;
+#if CONFIG_MUSE_PIXEL_AVATAR
+static lv_obj_t *s_avatar_sources, *s_avatar_clear, *s_avatar_source_error;
+#endif
 #endif
 static lv_obj_t *s_talk, *s_aboutp, *s_dev, *s_tests, *s_vib;
+static lv_obj_t *s_chatp;   /* Settings > Chat */
+#if CHAT_PAGE
+static lv_obj_t *s_home_chat;
+#endif
 static lv_obj_t *s_passp, *s_pass_lockp;                   /* Passcode and its Lock */
 static lv_obj_t *s_facep;                                   /* Watch face */
 static lv_obj_t *s_about_reset;
@@ -994,9 +1011,12 @@ static void drop(lv_obj_t *p)
     if (p == s_sound) {
         s_vol_live = s_gain_live = false;
     }
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_PIXEL_AVATAR
+    if (p == s_avatar_sources) s_avatar_source_error = NULL;
+#endif
     forget_controls(p);   /* the bench's named controls never point into a freed page */
     lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
-                                 &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
+                                 &s_talk, &s_chatp, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
                                  &s_facep, &s_proxy,
 #if CONFIG_MUSE_WIFI_PORTAL
                                  &s_portal,
@@ -1006,6 +1026,9 @@ static void drop(lv_obj_t *p)
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
                                  &s_avatar,
+#if CONFIG_MUSE_PIXEL_AVATAR
+                                 &s_avatar_sources,
+#endif
 #endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
                                  &s_weather, &s_weatherxm,
@@ -1026,7 +1049,7 @@ static void vib_leave(void);
 static void drop_all_but(lv_obj_t *keep)
 {
     lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
-                                 &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
+                                 &s_talk, &s_chatp, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
                                  &s_facep, &s_proxy,
 #if CONFIG_MUSE_WIFI_PORTAL
                                  &s_portal,
@@ -1036,6 +1059,9 @@ static void drop_all_but(lv_obj_t *keep)
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
                                  &s_avatar,
+#if CONFIG_MUSE_PIXEL_AVATAR
+                                 &s_avatar_sources,
+#endif
 #endif
     };
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
@@ -2625,6 +2651,87 @@ static void on_haptics_sw(lv_event_t *e)
     muse_settings_set_haptics(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
 
+/* ---------- Chat (which Muse chat turns go to) ---------- */
+
+#if CHAT_PAGE
+
+static lv_obj_t *s_chat_main, *s_chat_side, *s_chat_side_row, *s_chat_note;
+
+#define CHAT_NOTE "Where your voice notes go. A side chat keeps them out of your main chat in the Muse app; " \
+                  "New side chat starts another."
+#define CHAT_TAG 4   /* the id's first characters, to tell one side chat from the next */
+
+static void tick_chat(void)
+{
+    char sid[MUSE_CHAT_SESSION_MAX + 1], side[MUSE_CHAT_SESSION_MAX + 1];
+    muse_settings_chat_session(sid, sizeof(sid));
+    muse_settings_side_chat(side, sizeof(side));
+    set_text(s_chat_main, sid[0] ? "" : LV_SYMBOL_OK);
+    /* Which side chat: its tag, ticked when turns go there (a new one, or the
+     * session's own after Muse refused a deleted one, shows as a new tag). */
+    char value[CHAT_TAG + sizeof(" " LV_SYMBOL_OK)];
+    snprintf(value, sizeof(value), "%.*s%s", CHAT_TAG, side, sid[0] ? " " LV_SYMBOL_OK : "");
+    set_text(s_chat_side, value);
+    lv_obj_set_style_text_color(s_chat_side, lv_color_hex(sid[0] ? COLOR_ACCENT : COLOR_DIM), 0);
+    lv_obj_set_flag(s_chat_side_row, LV_OBJ_FLAG_HIDDEN, !side[0]);
+}
+
+/* Turns go to `id` ("" the main chat); the session's subscription follows it from the next turn, or at once between
+ * turns. */
+static void chat_choose(const char *id)
+{
+    char sid[MUSE_CHAT_SESSION_MAX + 1];
+    muse_settings_chat_session(sid, sizeof(sid));
+    if (strcmp(sid, id) && muse_settings_set_chat_session(id)) {
+        ESP_LOGI("muse_settings_ui", "chat: %s", id[0] ? id : "main");
+    }
+    tick_chat();
+}
+
+static void on_chat_main(lv_event_t *e)
+{
+    (void)e;
+    chat_choose("");
+}
+
+static void on_chat_side(lv_event_t *e)
+{
+    (void)e;
+    char side[MUSE_CHAT_SESSION_MAX + 1];
+    muse_settings_side_chat(side, sizeof(side));
+    if (side[0]) {
+        chat_choose(side);
+    }
+}
+
+/* A fresh side chat, which Muse starts on its first turn. */
+static void on_chat_new(lv_event_t *e)
+{
+    (void)e;
+    char id[MUSE_CHAT_SESSION_MAX + 1];
+    if (muse_chat_new_side_chat(id, sizeof(id))) {
+        ESP_LOGI("muse_settings_ui", "chat: %s", id);
+        /* Nothing is sent yet: Muse makes the chat on its first message. */
+        char text[96];
+        snprintf(text, sizeof(text), "New side chat %.*s starts with your next note.", CHAT_TAG, id);
+        set_text(s_chat_note, text);
+    }
+    tick_chat();
+}
+
+static void build_chat_page(lv_obj_t *tile)
+{
+    lv_obj_t *list;
+    s_chatp = page(tile, "Chat", true, &list);
+    row(list, NULL, "Main chat", &s_chat_main, on_chat_main, NULL);
+    s_chat_side_row = row(list, NULL, "Side chat", &s_chat_side, on_chat_side, NULL);
+    lv_obj_set_style_text_color(s_chat_main, lv_color_hex(COLOR_ACCENT), 0);
+    row(list, LV_SYMBOL_PLUS, "New side chat", NULL, on_chat_new, NULL);
+    s_chat_note = note(list, CHAT_NOTE);
+    tick_chat();
+}
+#endif   /* CHAT_PAGE */
+
 static void build_talk_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
@@ -3742,25 +3849,93 @@ static void build_appearance(lv_obj_t *tile) {
 static const page_t APPEARANCE={&s_appearance,build_appearance,NULL};
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
+static const page_t AVATAR;
+enum { AVATAR_CHOICE_BUILTIN, AVATAR_CHOICE_PERSONAL, AVATAR_CHOICE_LOCAL };
+static const char *const AVATAR_SOURCE_NAMES[] = {
+    "Built-in", "My Muse",
+#if CONFIG_MUSE_PIXEL_AVATAR
+    "Local Pixel Pack",
+#endif
+};
+
+static int avatar_source_choice(void) {
+#if CONFIG_MUSE_PIXEL_AVATAR
+    if (muse_pixel_avatar_local_source()) return AVATAR_CHOICE_LOCAL;
+#endif
+    return muse_avatar_source() == MUSE_AVATAR_PERSONAL ? AVATAR_CHOICE_PERSONAL : AVATAR_CHOICE_BUILTIN;
+}
+
+#if CONFIG_MUSE_PIXEL_AVATAR
+static void on_avatar_source_choice(lv_event_t *e) {
+    int choice = (int)(intptr_t)lv_event_get_user_data(e);
+    bool local = choice == AVATAR_CHOICE_LOCAL;
+    /* Choosing the local pack shows it: the pixel style goes on with it. */
+    if ((local != muse_pixel_avatar_local_source() && !muse_pixel_avatar_select_local_source(local)) ||
+        (local && !muse_pixel_avatar_set_enabled(true))) {
+        set_text(s_avatar_source_error, "Could not save avatar source");
+        return;
+    }
+    if (!local) {
+        muse_avatar_select(choice == AVATAR_CHOICE_PERSONAL ? MUSE_AVATAR_PERSONAL : MUSE_AVATAR_BUILTIN);
+    }
+    go_back();
+}
+
+static void build_avatar_sources(lv_obj_t *tile) {
+    lv_obj_t *list;
+    s_avatar_sources = page(tile, "Source", true, &list);
+    int selected = avatar_source_choice();
+    for (size_t i = 0; i < sizeof(AVATAR_SOURCE_NAMES) / sizeof(AVATAR_SOURCE_NAMES[0]); i++) {
+        lv_obj_t *check;
+        row(list, NULL, AVATAR_SOURCE_NAMES[i], &check, on_avatar_source_choice, (void *)(intptr_t)i);
+        set_text(check, (int)i == selected ? LV_SYMBOL_OK : "");
+    }
+    s_avatar_source_error = note(list, "");
+}
+
+static const page_t AVATAR_SOURCES = { &s_avatar_sources, build_avatar_sources, &AVATAR };
+#else
 static void on_avatar_source(lv_event_t *e) {
     (void)e;
     muse_avatar_select(muse_avatar_source() == MUSE_AVATAR_PERSONAL ? MUSE_AVATAR_BUILTIN : MUSE_AVATAR_PERSONAL);
 }
+#endif
+
 static void on_avatar_refresh(lv_event_t *e) { (void)e; muse_avatar_refresh(); }
 static void on_avatar_clear(lv_event_t *e) { (void)e; muse_avatar_clear(); }
 static void tick_avatar(void) {
-    set_text(s_avatar_source, muse_avatar_source() == MUSE_AVATAR_PERSONAL ? "My Muse" : "Built-in");
-    set_text(s_avatar_status, muse_avatar_status());
-    if (muse_avatar_source() == MUSE_AVATAR_PERSONAL) lv_obj_remove_state(s_avatar_refresh, LV_STATE_DISABLED);
+    int choice = avatar_source_choice();
+    set_text(s_avatar_source, AVATAR_SOURCE_NAMES[choice]);
+    const char *status = muse_avatar_status();
+#if CONFIG_MUSE_PIXEL_AVATAR
+    if (choice == AVATAR_CHOICE_LOCAL) {
+        const muse_pixel_avatar_t *pack = muse_pixel_avatar_acquire();
+        status = pack ? "Ready" : "No matching pixel pack";
+        muse_pixel_avatar_release(pack);
+    }
+    lv_obj_set_flag(s_avatar_refresh, LV_OBJ_FLAG_HIDDEN, choice == AVATAR_CHOICE_LOCAL);
+    lv_obj_set_flag(s_avatar_clear, LV_OBJ_FLAG_HIDDEN, choice == AVATAR_CHOICE_LOCAL);
+#endif
+    set_text(s_avatar_status, status);
+    if (choice == AVATAR_CHOICE_PERSONAL) lv_obj_remove_state(s_avatar_refresh, LV_STATE_DISABLED);
     else lv_obj_add_state(s_avatar_refresh, LV_STATE_DISABLED);
 }
 static void build_avatar_page(lv_obj_t *tile) {
     lv_obj_t *list;
     s_avatar = page(tile, "AVATAR", true, &list);
+#if CONFIG_MUSE_PIXEL_AVATAR
+    row(list, NULL, "Source", &s_avatar_source, on_nav, (void *)&AVATAR_SOURCES);
+#else
     row(list, NULL, "Source", &s_avatar_source, on_avatar_source, NULL);
+#endif
     s_avatar_status = info_row(list, "Status");
     s_avatar_refresh = row(list, LV_SYMBOL_REFRESH, "Refresh now", NULL, on_avatar_refresh, NULL);
-    row(list, LV_SYMBOL_TRASH, "Clear saved avatar", NULL, on_avatar_clear, NULL);
+    lv_obj_t *clear = row(list, LV_SYMBOL_TRASH, "Clear saved avatar", NULL, on_avatar_clear, NULL);
+#if CONFIG_MUSE_PIXEL_AVATAR
+    s_avatar_clear = clear;
+#else
+    (void)clear;
+#endif
     tick_avatar();
 }
 static const page_t AVATAR = { &s_avatar, build_avatar_page, NULL };
@@ -3846,6 +4021,9 @@ static const page_t SLEEP = { &s_sleep, build_sleep_page, NULL };
 static const page_t FACE = { &s_facep, build_face_page, NULL };
 static const page_t BATTERY = { &s_battery, build_battery_page, NULL };
 static const page_t TALK = { &s_talk, build_talk_page, NULL };
+#if CHAT_PAGE
+static const page_t CHAT = { &s_chatp, build_chat_page, NULL };
+#endif
 static const page_t ABOUT = { &s_aboutp, build_about_page, NULL };
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 static const page_t WEATHER = { &s_weather, build_weather_page, NULL };
@@ -3932,6 +4110,9 @@ static void build_home(lv_obj_t *tile)
     if (muse_input_talk_choice()) {
         icon_row(list, MUSE_ICON_MIC, "Talk", &s_home_talk, on_nav, (void *)&TALK);
     }
+#if CHAT_PAGE
+    row(list, LV_SYMBOL_LIST, "Chat", &s_home_chat, on_nav, (void *)&CHAT);
+#endif
     icon_row(list, MUSE_ICON_BATTERY, "Battery", &s_home_battery, on_nav, (void *)&BATTERY);
     icon_row(list, MUSE_ICON_BLUETOOTH, "Bluetooth", &s_home_ble, on_nav, (void *)&BLE);
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
@@ -3971,7 +4152,7 @@ static void tick_home(void)
     set_text(s_home_appearance,appearance_name());
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
-    set_text(s_home_avatar, muse_avatar_source() == MUSE_AVATAR_PERSONAL ? "My Muse" : "Built-in");
+    set_text(s_home_avatar, AVATAR_SOURCE_NAMES[avatar_source_choice()]);
 #endif
     sync_dev_row();
     muse_wifi_status_t w;
@@ -4011,6 +4192,13 @@ static void tick_home(void)
     if (s_home_pass_val) {
         set_text(s_home_pass_val, muse_passcode_on() ? "On" : "Off");
     }
+#if CHAT_PAGE
+    if (s_home_chat) {
+        char sid[MUSE_CHAT_SESSION_MAX + 1];
+        muse_settings_chat_session(sid, sizeof(sid));
+        set_text(s_home_chat, sid[0] ? "Side" : "Main");
+    }
+#endif
     if (s_home_talk) {
         static const char *const SHORT[] = { "Both", "Screen", "Button" };
         set_text(s_home_talk, SHORT[muse_settings_talk_mode() % 3]);
@@ -4215,6 +4403,10 @@ void muse_settings_ui_tick(bool visible)
         tick_battery();
     } else if (s_current == s_talk) {
         tick_talk();
+#if CHAT_PAGE
+    } else if (s_current == s_chatp) {
+        tick_chat();
+#endif
     } else if (s_current == s_aboutp) {
         tick_about();
     } else if (s_current == s_dev) {

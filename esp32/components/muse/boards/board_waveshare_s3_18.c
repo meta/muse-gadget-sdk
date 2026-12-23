@@ -46,6 +46,26 @@
 #include "muse_mem.h"
 #include "muse_pmu.h"
 
+#if CONFIG_MUSE_MOTION_GESTURES
+#include "qmi8658_motion.h"
+
+static esp_err_t motion_enable(bool enable)
+{
+    return muse_qmi8658_enable(bsp_i2c_get_handle(), enable);
+}
+
+static esp_err_t motion_read(muse_motion_sample_t *out)
+{
+    muse_motion_sample_t raw;
+    esp_err_t err = muse_qmi8658_read(&raw);
+    if (err != ESP_OK) return err;
+    /* S3-18 V2 reads -Z face up and +X with the top edge up.
+     * Swap X/Y to keep display coordinates right-handed when flipping Z. */
+    *out = (muse_motion_sample_t){ .x = raw.y, .y = raw.x, .z = -raw.z };
+    return ESP_OK;
+}
+#endif
+
 static const char *TAG = "board";
 
 #define BOOT_GPIO GPIO_NUM_0
@@ -257,6 +277,10 @@ static const muse_board_t s_board = {
     .poll_buttons = poll_buttons,
     .wait_buttons = wait_buttons,
     .read_power = muse_pmu_read_power,
+#if CONFIG_MUSE_MOTION_GESTURES
+    .motion_enable = motion_enable,
+    .motion_read = motion_read,
+#endif
     .power_off = muse_pmu_power_off,
 };
 

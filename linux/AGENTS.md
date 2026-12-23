@@ -137,7 +137,7 @@ as given; a local source goes as a link under that work directory, so uv
 never parses a caller's path (it trims spaces and expands `${VARIABLES}`).
 
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
-`--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
+`--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--no-bluez-config`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
 keep it that way. It writes files from a pipe with `write_root_file` (a new
 root-only file beside the target, then a rename), never `install /dev/stdin`,
 which uutils' install (Ubuntu 26.04) refuses over an existing file. Root runs
@@ -249,7 +249,8 @@ never has a command's parameters, output or error message.
   environment accepts any, for development only.
 - The Android app writes `negotiatedMtu - 3` bytes with no cap, and Android
   rejects writes over 512 bytes. BlueZ must have `[GATT] ExchangeMTU = 256` in
-  `/etc/bluetooth/main.conf`; the installer sets it. Symptom if it's missing:
+  `/etc/bluetooth/main.conf`; the installer sets it unless run with
+  `--no-bluez-config`. Symptom if it's missing:
   pairing works up to Wi-Fi, then "Couldn't connect" in the app.
 - Answer plaintext `get_device_info` at any time. Android re-sends it when it
   restarts a handshake on the same connection.
