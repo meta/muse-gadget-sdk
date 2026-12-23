@@ -232,7 +232,7 @@ def _check_network_through(proxy: str) -> CheckResult:
     shown: str = network.proxy_display(proxy)
     if not network.proxy_supported(proxy):
         return {"name": "Muse API TCP", "status": "FAIL",
-                "detail": f"The proxy {shown} is not an http:// proxy.",
+                "detail": f"The proxy {shown} is not an http:// proxy or has an invalid URL.",
                 "hint": "musegadget supports HTTP CONNECT proxies only; set https_proxy to an http:// URL."}
     if network.is_online(timeout=5.0):
         return {"name": "Muse API TCP", "status": "OK",
