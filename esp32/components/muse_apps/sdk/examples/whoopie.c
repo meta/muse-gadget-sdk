@@ -8,7 +8,7 @@
  */
 #include "../gadget.h"
 
-GADGET_MANIFEST("{\"api\":\"1.4\",\"name\":\"whoopie\",\"title\":\"Whoopie\",\"icon\":\"smile\",\"color\":\"red\","
+GADGET_MANIFEST("{\"api\":\"1.5\",\"name\":\"whoopie\",\"title\":\"Whoopie\",\"icon\":\"smile\",\"color\":\"red\","
                 "\"requires\":[\"speaker\"]}");
 
 #define BG 0x121214

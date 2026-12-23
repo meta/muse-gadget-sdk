@@ -1,4 +1,4 @@
-"""Sound for apps (API 1.4): snd_play and snd_stop
+"""Sound for apps (API 1.5): snd_play and snd_stop
 (components/muse_apps/muse_apps_snd.c), compiled on the host against fakes of
 the runtime and of Muse's voice task (muse_voice_play_sound), with the real
 device registry for the speaker device."""

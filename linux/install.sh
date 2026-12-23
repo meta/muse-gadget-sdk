@@ -1262,18 +1262,36 @@ try:
     text = open(path).read()
 except FileNotFoundError:
     text = ""
-active = re.search(r"^\s*ExchangeMTU\s*=\s*(\d+)\s*$", text, re.M)
-if active and int(active.group(1)) <= 256:
-    print("unchanged"); sys.exit()
-line = "ExchangeMTU = 256"
-if active:
-    text = text[:active.start()] + line + text[active.end():]
-elif re.search(r"^\s*#\s*ExchangeMTU\s*=.*$", text, re.M):
-    text = re.sub(r"^\s*#\s*ExchangeMTU\s*=.*$", line, text, count=1, flags=re.M)
-elif re.search(r"^\[GATT\]\s*$", text, re.M):
-    text = re.sub(r"^\[GATT\]\s*$", "[GATT]\n" + line, text, count=1, flags=re.M)
+lines = text.splitlines(keepends=True)
+# BlueZ reads this with GKeyFile, which merges repeated groups: the last
+# ExchangeMTU in any [GATT] group is the one that counts.
+in_gatt = False
+header = active = commented = None
+for i, raw in enumerate(lines):
+    if raw.strip().startswith("["):
+        in_gatt = raw.strip() == "[GATT]"
+        if in_gatt:
+            header = i
+    elif in_gatt:
+        match = re.fullmatch(r"\s*ExchangeMTU\s*=\s*(\d+)\s*", raw)
+        if match:
+            active, value = i, int(match.group(1))
+        elif commented is None and re.match(r"\s*#\s*ExchangeMTU\s*=", raw):
+            commented = i
+line = "ExchangeMTU = 256\n"
+if header is None:
+    text = text.rstrip("\n") + ("\n\n" if text else "") + "[GATT]\n" + line
 else:
-    text = text.rstrip("\n") + ("\n\n" if text else "") + "[GATT]\n" + line + "\n"
+    if active is not None:
+        if value <= 256:
+            print("unchanged"); sys.exit()
+        lines[active] = line
+    elif commented is not None:
+        lines[commented] = line
+    else:
+        lines[header] = lines[header].rstrip("\n") + "\n"
+        lines.insert(header + 1, line)
+    text = "".join(lines)
 backup = path + ".pre-musegadget"
 if os.path.isfile(path) and not os.path.lexists(backup):
     # Publish a complete copy without replacing a backup from another run.

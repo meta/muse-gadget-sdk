@@ -56,6 +56,9 @@
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "muse_avatar.h"
 #endif
+#if CONFIG_MUSE_PIXEL_AVATAR
+#include "muse_pixel_avatar.h"
+#endif
 #include "muse_state.h"
 #include "muse_text.h"
 #include "muse_type.h"
@@ -256,6 +259,9 @@ static lv_obj_t *s_weather, *s_weatherxm;
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
 static lv_obj_t *s_avatar, *s_avatar_source, *s_avatar_status, *s_home_avatar, *s_avatar_refresh;
+#if CONFIG_MUSE_PIXEL_AVATAR
+static lv_obj_t *s_avatar_sources, *s_avatar_clear, *s_avatar_source_error;
+#endif
 #endif
 static lv_obj_t *s_talk, *s_aboutp, *s_dev, *s_tests, *s_vib;
 static lv_obj_t *s_passp, *s_pass_lockp;                   /* Passcode and its Lock */
@@ -994,6 +1000,9 @@ static void drop(lv_obj_t *p)
     if (p == s_sound) {
         s_vol_live = s_gain_live = false;
     }
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_PIXEL_AVATAR
+    if (p == s_avatar_sources) s_avatar_source_error = NULL;
+#endif
     forget_controls(p);   /* the bench's named controls never point into a freed page */
     lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
@@ -1006,6 +1015,9 @@ static void drop(lv_obj_t *p)
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
                                  &s_avatar,
+#if CONFIG_MUSE_PIXEL_AVATAR
+                                 &s_avatar_sources,
+#endif
 #endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
                                  &s_weather, &s_weatherxm,
@@ -1036,6 +1048,9 @@ static void drop_all_but(lv_obj_t *keep)
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
                                  &s_avatar,
+#if CONFIG_MUSE_PIXEL_AVATAR
+                                 &s_avatar_sources,
+#endif
 #endif
     };
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
@@ -3742,25 +3757,93 @@ static void build_appearance(lv_obj_t *tile) {
 static const page_t APPEARANCE={&s_appearance,build_appearance,NULL};
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
+static const page_t AVATAR;
+enum { AVATAR_CHOICE_BUILTIN, AVATAR_CHOICE_PERSONAL, AVATAR_CHOICE_LOCAL };
+static const char *const AVATAR_SOURCE_NAMES[] = {
+    "Built-in", "My Muse",
+#if CONFIG_MUSE_PIXEL_AVATAR
+    "Local Pixel Pack",
+#endif
+};
+
+static int avatar_source_choice(void) {
+#if CONFIG_MUSE_PIXEL_AVATAR
+    if (muse_pixel_avatar_local_source()) return AVATAR_CHOICE_LOCAL;
+#endif
+    return muse_avatar_source() == MUSE_AVATAR_PERSONAL ? AVATAR_CHOICE_PERSONAL : AVATAR_CHOICE_BUILTIN;
+}
+
+#if CONFIG_MUSE_PIXEL_AVATAR
+static void on_avatar_source_choice(lv_event_t *e) {
+    int choice = (int)(intptr_t)lv_event_get_user_data(e);
+    bool local = choice == AVATAR_CHOICE_LOCAL;
+    /* Choosing the local pack shows it: the pixel style goes on with it. */
+    if ((local != muse_pixel_avatar_local_source() && !muse_pixel_avatar_select_local_source(local)) ||
+        (local && !muse_pixel_avatar_set_enabled(true))) {
+        set_text(s_avatar_source_error, "Could not save avatar source");
+        return;
+    }
+    if (!local) {
+        muse_avatar_select(choice == AVATAR_CHOICE_PERSONAL ? MUSE_AVATAR_PERSONAL : MUSE_AVATAR_BUILTIN);
+    }
+    go_back();
+}
+
+static void build_avatar_sources(lv_obj_t *tile) {
+    lv_obj_t *list;
+    s_avatar_sources = page(tile, "Source", true, &list);
+    int selected = avatar_source_choice();
+    for (size_t i = 0; i < sizeof(AVATAR_SOURCE_NAMES) / sizeof(AVATAR_SOURCE_NAMES[0]); i++) {
+        lv_obj_t *check;
+        row(list, NULL, AVATAR_SOURCE_NAMES[i], &check, on_avatar_source_choice, (void *)(intptr_t)i);
+        set_text(check, (int)i == selected ? LV_SYMBOL_OK : "");
+    }
+    s_avatar_source_error = note(list, "");
+}
+
+static const page_t AVATAR_SOURCES = { &s_avatar_sources, build_avatar_sources, &AVATAR };
+#else
 static void on_avatar_source(lv_event_t *e) {
     (void)e;
     muse_avatar_select(muse_avatar_source() == MUSE_AVATAR_PERSONAL ? MUSE_AVATAR_BUILTIN : MUSE_AVATAR_PERSONAL);
 }
+#endif
+
 static void on_avatar_refresh(lv_event_t *e) { (void)e; muse_avatar_refresh(); }
 static void on_avatar_clear(lv_event_t *e) { (void)e; muse_avatar_clear(); }
 static void tick_avatar(void) {
-    set_text(s_avatar_source, muse_avatar_source() == MUSE_AVATAR_PERSONAL ? "My Muse" : "Built-in");
-    set_text(s_avatar_status, muse_avatar_status());
-    if (muse_avatar_source() == MUSE_AVATAR_PERSONAL) lv_obj_remove_state(s_avatar_refresh, LV_STATE_DISABLED);
+    int choice = avatar_source_choice();
+    set_text(s_avatar_source, AVATAR_SOURCE_NAMES[choice]);
+    const char *status = muse_avatar_status();
+#if CONFIG_MUSE_PIXEL_AVATAR
+    if (choice == AVATAR_CHOICE_LOCAL) {
+        const muse_pixel_avatar_t *pack = muse_pixel_avatar_acquire();
+        status = pack ? "Ready" : "No matching pixel pack";
+        muse_pixel_avatar_release(pack);
+    }
+    lv_obj_set_flag(s_avatar_refresh, LV_OBJ_FLAG_HIDDEN, choice == AVATAR_CHOICE_LOCAL);
+    lv_obj_set_flag(s_avatar_clear, LV_OBJ_FLAG_HIDDEN, choice == AVATAR_CHOICE_LOCAL);
+#endif
+    set_text(s_avatar_status, status);
+    if (choice == AVATAR_CHOICE_PERSONAL) lv_obj_remove_state(s_avatar_refresh, LV_STATE_DISABLED);
     else lv_obj_add_state(s_avatar_refresh, LV_STATE_DISABLED);
 }
 static void build_avatar_page(lv_obj_t *tile) {
     lv_obj_t *list;
     s_avatar = page(tile, "AVATAR", true, &list);
+#if CONFIG_MUSE_PIXEL_AVATAR
+    row(list, NULL, "Source", &s_avatar_source, on_nav, (void *)&AVATAR_SOURCES);
+#else
     row(list, NULL, "Source", &s_avatar_source, on_avatar_source, NULL);
+#endif
     s_avatar_status = info_row(list, "Status");
     s_avatar_refresh = row(list, LV_SYMBOL_REFRESH, "Refresh now", NULL, on_avatar_refresh, NULL);
-    row(list, LV_SYMBOL_TRASH, "Clear saved avatar", NULL, on_avatar_clear, NULL);
+    lv_obj_t *clear = row(list, LV_SYMBOL_TRASH, "Clear saved avatar", NULL, on_avatar_clear, NULL);
+#if CONFIG_MUSE_PIXEL_AVATAR
+    s_avatar_clear = clear;
+#else
+    (void)clear;
+#endif
     tick_avatar();
 }
 static const page_t AVATAR = { &s_avatar, build_avatar_page, NULL };
@@ -3971,7 +4054,7 @@ static void tick_home(void)
     set_text(s_home_appearance,appearance_name());
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
-    set_text(s_home_avatar, muse_avatar_source() == MUSE_AVATAR_PERSONAL ? "My Muse" : "Built-in");
+    set_text(s_home_avatar, AVATAR_SOURCE_NAMES[avatar_source_choice()]);
 #endif
     sync_dev_row();
     muse_wifi_status_t w;

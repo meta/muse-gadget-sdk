@@ -379,8 +379,8 @@ menu "Muse"
             (board_m5stack_stopwatch.c) and the StopWatch's controls.
 
     config MUSE_MOTION_GESTURES
-        bool "Lift to wake and face-down quiet (1.75C)"
-        depends on MUSE_BOARD_WAVESHARE_S3_175C
+        bool "Lift to wake and face-down quiet (1.75C or S3-18)"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_18
         default n
         help
             Adds opt-in motion controls to Settings > Auto-sleep. Both start
@@ -942,6 +942,15 @@ menu "Muse"
             click sleeps, or on e-paper (FreeInk) boards.
 
 if MUSE_REALTIME_VOICE
+
+    config MUSE_TAP_TO_INTERRUPT
+        bool "Tap Muse to interrupt a spoken reply"
+        depends on MUSE_VOICE_SESSION && !MUSE_UI_FREEINK && !MUSE_GADGET_BLE_AUDIO
+        default n
+        help
+            On touchscreens with the classic Muse face, tap Muse while a
+            hands-free call is speaking to stop the reply and keep talking.
+            Push-to-talk calls and the physical buttons keep their controls.
 
     config MUSE_REALTIME_VOICE_APP_ID
         string "App ID the voice session connects as"

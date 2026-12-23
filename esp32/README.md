@@ -398,6 +398,12 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 See [`devices/`](devices) for each board's hardware, features, and product
 page.
 
+On the Waveshare ESP32-S3-Touch-AMOLED-1.8, you can enable
+`CONFIG_MUSE_MOTION_GESTURES` in `idf.py menuconfig` and rebuild. The sensor
+orientation was checked on V2. Under **Settings > Auto-sleep**, turn on
+lift to wake or face-down quiet as needed. Both start off. Polling the
+accelerometer uses extra power. Lift wakes a sleeping display only.
+
 `tools/board.sh BOARD [build|flash|monitor|flash-monitor] [PORT]` builds each
 board in its own `build-<board>` directory with the right chip and settings.
 Boards that support images can show pictures Muse sends them:
@@ -478,7 +484,7 @@ To let Muse run a small app of its own on a board's screen,
 build it with `MUSE_APPS=1 tools/muse/board.sh build <board>`: Muse writes a
 WebAssembly app on its VM, and the board's `app.run` command loads it and runs
 it in place of the face, with LVGL widgets, the buttons and touch, the chat
-and the board's sensors (apps API 1.3, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md),
+and the board's sensors (apps API 1.5, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md),
 or LVGL 9.6's own API, [`LVGL.md`](components/muse_apps/sdk/LVGL.md)).
 `app.install` keeps an app on the board, for its launcher (Apps, in Settings).
 [`components/muse_apps/sdk/README.md`](components/muse_apps/sdk/README.md) shows how to write one and how to ask Muse
@@ -561,6 +567,10 @@ offered on boards with the full UI and PSRAM and on the Voice PE, reSpeaker
 Lite and reSpeaker XVF3800. The DevKitC-1 and other boards without a mic and
 speaker don't have it, and builds without it don't change. With it on:
 
+- **Classic Muse face on touchscreens** — enable `CONFIG_MUSE_TAP_TO_INTERRUPT`
+  with live calls to tap Muse during a hands-free reply. Playback stops and
+  the call stays open. A volume swipe or a long press won't interrupt.
+  The option starts off and leaves push-to-talk calls unchanged.
 - **StopWatch:** hold yellow to talk or interrupt playback; release to let Muse
   answer without ending the call. A capture tail of up to 120 ms preserves the
   last syllable. Tap blue to hang up. Yellow is the talk button and blue the

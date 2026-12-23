@@ -133,12 +133,16 @@ typedef struct {
      * (mg_boost_t). 0: none. */
     int speaker_boost_db10;
     /* A small speaker that needs speech made loud for it: the speech
-     * loudness chain (muse_spk_dsp.h: 700 Hz high-pass, compressor, -1 dBFS
-     * limiter) on everything it plays, the musegadgets player's replies
-     * (stream_audio, push-to-talk and Live call) and the device's own sounds
-     * (muse_audio_write). The ESP-Mosaico (its volume curve tops at DAC -5
-     * dB, the amp's clip). false: audio reaches the codec as it comes. */
+     * loudness chain (muse_spk_dsp.h: high-pass, compressor, -1 dBFS limiter)
+     * on everything it plays, the musegadgets player's replies (stream_audio,
+     * push-to-talk and Live call) and the device's own sounds
+     * (muse_audio_write), e.g. ESP-Mosaico and OpenGND S1. false: audio
+     * reaches the codec as it comes. */
     bool speaker_speech_chain;
+    /* Optional in-memory high-pass default for speaker_speech_chain (Hz;
+     * 0 uses muse_spk_dsp_defaults()'s 700 Hz). Applied before NVS loads and
+     * never persisted at boot, so a saved >spk.dsp record still wins. */
+    float speaker_dsp_hpf_hz;
     int avatar_px;          /* optional avatar canvas size; 0 uses the UI default */
 
     /* Power rails, buses, expanders. Runs first. */
@@ -344,11 +348,16 @@ const muse_board_t *muse_board_get(void);
 
 /* Debounced GPIO button, for poll_buttons() implementations. up_seq: the pairing prompt's showing
  * (muse_link_prompt_seq) read before its last sample that read the button up with it debounced up (a press begins at
- * its debounced edge; a sample down not yet debounced is no up evidence). */
+ * its debounced edge; a sample down not yet debounced is no up evidence).
+ * A key held at power-on (BOOT kept down through a reset, a line the flasher left low) starts as pressed, read from
+ * the pin by its init alone, and its release is swallowed: no press ever went out, so no orphan release reaches a
+ * gesture either. Turning the gadget on with a key held starts nothing; release it and press again. Only the init and
+ * muse_gpio_button_poll() set pressed. */
 typedef struct {
     gpio_num_t gpio;
     bool active_high;
     bool pressed;
+    bool held_at_init;   /* was pressed at init: its release is no event */
     uint8_t stable;
     uint32_t up_seq;
 } muse_gpio_button_t;
@@ -365,6 +374,9 @@ bool muse_gpio_safe_key(gpio_num_t gpio, bool pull);
 void muse_board_pin_hold(gpio_num_t pin, int level);
 /* Active high and driven both ways by the board, so no internal pull. */
 esp_err_t muse_gpio_button_init_high(muse_gpio_button_t *b, gpio_num_t gpio);
+/* An active-low interrupt output (open drain, the internal pull-up), only ever waited on (muse_gpio_buttons_wait), never
+ * polled: idle, whatever it reads at init (a chip's interrupt not yet cleared), since no poll would follow it back up. */
+esp_err_t muse_gpio_irq_line_init(muse_gpio_button_t *b, gpio_num_t gpio);
 /* Returns MUSE_BTN_TALK_PRESS / MUSE_BTN_TALK_RELEASE on an edge; shift as needed. From poll_buttons() only: a
  * press tells the input task where the key was last seen up (muse_input_press_seen_up): its last sample read up with
  * its debounced state up, so a sample its debounced state hasn't followed yet is no up evidence either way. */

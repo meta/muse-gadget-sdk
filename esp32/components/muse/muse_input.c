@@ -687,6 +687,9 @@ static void aux_button(bool pressed, bool edge)
         set_asleep(true, muse_board->aux_button);
     }
     if (edge && pressed) {
+        /* A press is activity: auto-sleep can't darken the screen, and slow
+         * the input's polling, during a hold to power off. */
+        muse_state_poke();
         held = 0;
         hinted = false;
         swallow = muse_state_asleep();

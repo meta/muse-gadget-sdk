@@ -898,6 +898,11 @@ int main(void)
         for scenario in (1, 2, 3):
             self.run_case('input', scenario)
 
+    def test_a_hold_to_power_off_across_the_sleep_timeout_keeps_the_screen_lit_and_powers_off(self):
+        # The aux press is activity: auto-sleep never darkens the screen (and slows the polling) mid-hold.
+        self.run_case('input', 15)
+        self.run_case('input', 15, board=0)
+
     def test_stopwatch_blue_hangs_up_in_call_and_pending_call(self):
         # The StopWatch's dedicated speaker button (blue with calls on), through
         # the production dedicated_buttons() path.
