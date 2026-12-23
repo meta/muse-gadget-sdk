@@ -16,7 +16,7 @@
 // the page's Content-Security-Policy runs only scripts from this site.
 
 import {
-  createSessionLog, fingerprint, logFileName, stopMessage, transferLines, versionsMatch,
+  createSessionLog, fileStamp, fingerprint, logFileName, stopMessage, transferLines, versionsMatch,
 } from "./flasher-core.js";
 import { saveBackup } from "./flash-backup.js";
 import { flashMinimum, installFlasherHooks } from "./flasher-hooks.js";
@@ -208,30 +208,31 @@ const showBoardNote = () => {
 };
 redraws.push(() => board && showBoardNote());
 
-// A handle lives only in this tab and is consumed by one backup attempt.
+// A folder lives only in this tab and is consumed by one install run's backup,
+// which goes into a new file there. A save-file picker isn't used: it truncates
+// an existing file it is given before the page could refuse it.
 // Leave the choice on after use: continuing without a backup is explicit.
 const backupOpt = $("backup-opt");
-let backupFile = null;
+let backupFolder = null;
 let choosingBackup = false;
 let backupProgress = null;
-if (backupOpt && window.showSaveFilePicker) {
+if (backupOpt && window.showDirectoryPicker) {
   $("backup-panel").hidden = false;
   backupOpt.addEventListener("change", () => {
-    backupFile = null;
+    backupFolder = null;
     $("backup-choice").hidden = !backupOpt.checked;
-    $("backup-status").textContent = "";
+    showStatus($("backup-status"), "");
     renderControls();
   });
   $("backup-pick").addEventListener("click", async () => {
     choosingBackup = true;
-    backupFile = null;
+    backupFolder = null;
     renderControls();
     try {
-      const handle = await window.showSaveFilePicker({ suggestedName: "gadget-private.bin" });
-      if ((await handle.getFile()).size === 0) backupFile = handle;
+      backupFolder = await window.showDirectoryPicker({ mode: "readwrite" });
     } catch { /* cancellation leaves install disabled until the user decides */ }
     choosingBackup = false;
-    $("backup-status").textContent = backupFile ? t("backup.ready") : t("backup.empty");
+    showStatus($("backup-status"), message(backupFolder ? "backup.ready" : "backup.empty"), backupFolder ? "ok" : "error");
     renderControls();
   });
 }
@@ -503,26 +504,33 @@ if (pacing) {
     beforeChange: async (loader, size, dialog) => {
       if (!backupOpt?.checked) return;
       const run = installRun;
-      const handle = backupFile;
-      backupFile = null;
+      // A retry from the same dialog (Back, then Install) after a failed erase or
+      // write: the flash from before is in this run's verified backup.
+      if (run?.backedUp && run.dialog === dialog) return;
+      const folder = backupFolder;
+      backupFolder = null;
       const check = () => {
-        if (!handle || !run || !run.started || run.dialog !== dialog || run !== installRun ||
+        if (!folder || !run || !run.started || run.dialog !== dialog || run !== installRun ||
             closingDialogs.has(dialog) || unplugsOf(run.port) !== run.unplugs) throw new LocalizedError("backup.failed");
       };
+      // The dialog draws its lines (transferLines below) again for each percent.
+      const showProgress = (percent) => {
+        backupProgress = percent;
+        dialog.requestUpdate?.();
+      };
+      showProgress(0);
       try {
-        await saveBackup(loader, size, handle, check, (fraction) => {
+        const file = await saveBackup(loader, size, folder, `gadget-private-${fileStamp(new Date())}`, check, (fraction) => {
           const percent = Math.floor(100 * fraction);
-          if (backupProgress !== percent) {
-            backupProgress = percent;
-            dialog.requestUpdate?.();
-          }
+          if (backupProgress !== percent) showProgress(percent);
         });
-        $("backup-status").textContent = t("backup.saved");
+        run.backedUp = true;
+        showStatus($("backup-status"), message("backup.saved", { file }), "ok");
       } catch {
-        $("backup-status").textContent = t("backup.failed");
+        showStatus($("backup-status"), message("backup.failed"), "error");
         throw new LocalizedError("backup.failed");
       } finally {
-        backupProgress = null;
+        showProgress(null);
         renderControls();
       }
     },
@@ -550,7 +558,7 @@ if (pacing) {
         } else {
           installRun = {
             dialog, board, manifest, port: dialog.port, started: false, erased: false, writeStarted: false,
-            installed: false, oldVersion: null, unplugs: pickedAt.get(dialog.port) ?? unplugsOf(dialog.port),
+            installed: false, backedUp: false, oldVersion: null, unplugs: pickedAt.get(dialog.port) ?? unplugsOf(dialog.port),
           };
           log.add("install", `connected to ${portName(dialog.port)} for ${board.name}; this page installs ${manifest?.version ?? "?"}`);
           showStatus($("install-status"), "");
@@ -615,7 +623,7 @@ if (pacing) {
       },
       // Drawn into the dialog, in the page's language.
       transferLines: () => backupProgress === null ? transferLines(board)
-        : [message("backup.progress", { percent: backupProgress })],
+        : [message("backup.progress", { percent: backupProgress }), ...transferLines(board)],
       onFinished: () => log.add("install", "written; closing the installer to check the version"),
     },
   });
@@ -885,7 +893,7 @@ const renderSettings = () => {
   $("install-activate").disabled = holding || tokenSending || installing || !minFlashBytes || !dialogDefined;
   if (backupOpt) {
     backupOpt.disabled = $("backup-pick").disabled = installing || choosingBackup;
-    if (choosingBackup || (backupOpt.checked && !backupFile)) $("install-activate").disabled = true;
+    if (choosingBackup || (backupOpt.checked && !backupFolder)) $("install-activate").disabled = true;
   }
   const dialogNote = $("install-dialog-failed");   // absent from an older cached index.html
   if (dialogNote) dialogNote.hidden = !dialogFailed || dialogDefined;

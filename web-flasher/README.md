@@ -81,18 +81,24 @@ SHA-256 prefix.
 
 ## Optional local flash backup
 
-In desktop browsers with a save-file picker, select **Back up flash before
-installing** and choose a new empty file in a private, unsynced folder.
-Then connect and confirm the install as usual. The file can contain tokens,
-Wi-Fi passwords, recordings and pairing keys. Never share it or restore it
-onto another gadget.
+In desktop browsers with a folder picker, select **Back up flash before
+installing** and choose a private, unsynced folder. Then connect and confirm
+the install as usual. The backup goes into a new file there,
+`gadget-private-<date>-<time>.bin`; no file already in the folder is
+replaced. (A save-file picker would empty an existing file it was given
+before the page could refuse it.) The file can contain tokens, Wi-Fi
+passwords, recordings and pairing keys. Never share it or restore it onto
+another gadget.
 
 Before either erase or write, the installer reads the detected flash in
 256 KiB blocks, reopens the saved file and compares it byte for byte with
-a second device read. Keep USB connected. This may take several minutes.
-An unknown capacity, a failed read or a mismatch stops the install. Keep
-your original backup if a later write fails. The file contains raw bytes,
-with no browser restore or portability guarantee. No backup data is uploaded.
+a second device read; the dialog shows its progress and the board's usual
+warnings. Keep USB connected. This may take several minutes. An unknown
+capacity, a failed read or a mismatch stops the install. A retry from the
+same dialog after a failed erase or write keeps that backup and takes no
+other. Keep your original backup if a later write fails. The file contains
+raw bytes, with no browser restore or portability guarantee. No backup data
+is uploaded.
 
 ## Updates say what happened
 
