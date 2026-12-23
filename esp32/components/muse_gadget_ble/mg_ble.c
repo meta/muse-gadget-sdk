@@ -1528,25 +1528,19 @@ void mg_ble_video_keyframe(void)
     mg_unlock();
 }
 
-void mg_ble_video_freed(uint16_t shown, uint16_t dropped, uint8_t decode_ms)
+void mg_ble_video_freed(uint16_t shown, uint16_t dropped, uint8_t decode_ms, uint16_t number, uint16_t age_ms)
 {
     if (!s_ready) {
         return;
     }
+    /* The count and the picture it counts in one update: a worker tick between the two would send the new count with
+     * the last picture's number, and then, the count already sent, no update for the new one's (a still UI picture's
+     * echo never came, and the phones hold their next frame for it). */
     mg_lock();
+    if (age_ms != 0xffff) {
+        mg_proto_video_shown(&s_proto, number, mg_now_ms() - age_ms);
+    }
     mg_proto_video_stats(&s_proto, shown, dropped, decode_ms);
-    mg_unlock();
-    kick();
-}
-
-void mg_ble_video_shown(uint16_t number, uint32_t age_ms, uint16_t shown)
-{
-    if (!s_ready) {
-        return;
-    }
-    mg_lock();
-    mg_proto_video_shown(&s_proto, number, mg_now_ms() - age_ms);
-    s_proto.video.shown = shown;
     mg_unlock();
     kick();
 }

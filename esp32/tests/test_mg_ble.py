@@ -445,6 +445,103 @@ int main(int argc, char **argv)
                                              f"reply {'do' if data_fits else 'do not'} fit")
 
 
+class VideoEchoWithItsCount(unittest.TestCase):
+    """The decoder's report of a UI stream's pictures (mg_glue.c's ble_video_freed, through mg_ble.c) into the protocol
+    under the BLE lock: the worker can tick (mg_proto_video_tick: a UI stream's buffer_update goes as the shown count
+    changes) at every release of it, so at each one the count and the echo (the last picture drawn, its number) are
+    the same picture's. Before, the count and the echo went in two updates: a tick between them sent the new count
+    with the last picture's number, and with the count already sent, no update came for the new one's: a still
+    picture's echo never reached the phone, which holds its next frame for it (protocols/UI.md)."""
+
+    DRIVER = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef struct {
+    uint16_t shown, dropped;
+    uint8_t decode_ms;
+    uint16_t last_number, last_age_ms;
+} muse_video_status_t;
+/* What buffer_update carries (mg_proto.c video_send_update): the count, and the last picture drawn if any. */
+typedef struct {
+    struct {
+        uint16_t shown, dropped, last_number;
+        uint8_t decode_ms;
+        bool have_shown;
+        uint32_t last_shown_ms;
+    } video;
+} mg_proto_t;
+static mg_proto_t s_proto;
+static bool s_ready = true;
+static uint32_t mg_now_ms(void) { return 50000; }
+static void kick(void) {}
+static void mg_proto_video_stats(mg_proto_t *p, uint16_t shown, uint16_t dropped, uint8_t decode_ms)
+{
+    p->video.shown = shown;
+    p->video.dropped = dropped;
+    p->video.decode_ms = decode_ms;
+}
+static void mg_proto_video_shown(mg_proto_t *p, uint16_t number, uint32_t at_ms)
+{
+    p->video.have_shown = true;
+    p->video.last_number = number;
+    p->video.last_shown_ms = at_ms;
+}
+/* The worker at each release of the lock: a UI stream's tick sends buffer_update once the count changed. */
+static int frame_number(uint16_t shown) { return 100 + shown; }
+static uint16_t sent_shown;
+static int sent_number = -1, mismatched;
+static void mg_lock(void) {}
+static void mg_unlock(void)
+{
+    int number = s_proto.video.have_shown ? s_proto.video.last_number : -1;
+    mismatched += s_proto.video.shown && number != frame_number(s_proto.video.shown);
+    if (s_proto.video.shown != sent_shown) {
+        sent_shown = s_proto.video.shown;
+        sent_number = number;
+    }
+}
+@BLE@
+@GLUE@
+int main(void)
+{
+    /* Five pictures drawn, each reported once; then the picture stays still. */
+    for (uint16_t k = 1; k <= 5; k++) {
+        muse_video_status_t st = { .shown = k, .dropped = 0, .decode_ms = 20, .last_number = (uint16_t)frame_number(k),
+                                   .last_age_ms = 3 };
+        ble_video_freed(&st);
+    }
+    for (int i = 0; i < 10; i++) {   /* the worker's later ticks: nothing changes */
+        mg_lock();
+        mg_unlock();
+    }
+    printf("%d %d %d\n", mismatched, sent_shown, sent_number);
+    return 0;
+}
+"""
+
+    def test_the_echo_goes_with_the_count_that_includes_it(self) -> None:
+        def fn(text: str, head: str) -> str:
+            i = text.index(head)
+            return text[i:text.index("\n}\n", i) + 3]
+        ble = (MG / "mg_ble.c").read_text()
+        glue = (ROOT / "main/mg_glue.c").read_text()
+        heads = [h for h in ("void mg_ble_video_freed(", "void mg_ble_video_shown(") if h in ble]
+        src = (self.DRIVER.replace("@BLE@", "".join("static " + fn(ble, h) for h in heads))
+               .replace("@GLUE@", fn(glue, "static void ble_video_freed(const muse_video_status_t *st) {")))
+        with tempfile.TemporaryDirectory(prefix="mg-echo-") as t:
+            Path(t, "d.c").write_text(src)
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
+                                str(Path(t, "d.c")), "-o", str(Path(t, "d"))], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        mismatched, shown, number = (int(x) for x in r.stdout.split())
+        self.assertEqual(mismatched, 0, f"{mismatched} lock releases showed a count with another picture's echo")
+        self.assertEqual((shown, number), (5, 105), "the still picture's last buffer_update: its count and its echo")
+
+
 class OfflineClipsAfterAForget(unittest.TestCase):
     """mg_ble.c's clip_stale(), compiled from the glue itself with its clock (mg_now_ms) and the marks a setup's
     forget sets (mg_ble_queue_forget), esp_timer faked: a clip recorded before the forget is the last owner's and isn't
