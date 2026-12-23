@@ -513,3 +513,11 @@ except asyncio.CancelledError:
             process.wait()
         os.close(master)
         os.close(slave)
+
+
+@pytest.mark.parametrize("selector", ["\ufe00", "\ufe0f", "\U000e0100", "\U000e01ef"])
+def test_variation_selectors_stay_with_their_base_at_a_wrap_boundary(selector):
+    glyph = "木" + selector
+    assert list(_wrap(glyph, 2)) == [glyph]
+    assert list(_wrap(glyph + "字", 2)) == [glyph, "字"]
+    assert list(_wrap("a" + glyph, 2)) == ["a", glyph]
