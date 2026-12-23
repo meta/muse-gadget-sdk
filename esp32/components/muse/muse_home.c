@@ -34,6 +34,7 @@
 #include "muse_clock.h"
 #include "muse_icons.h"
 #include "muse_input.h"
+#include "muse_lang.h"
 #include "muse_link.h"
 #include "muse_pixel.h"
 #include "muse_settings.h"
@@ -1194,7 +1195,9 @@ static void set_label(lv_obj_t *l, const char *text)
 
 /* The info font, or a step smaller where the text doesn't fit the line's
  * width (between the StopWatch's rim keys, or a round panel's chord: the
- * Balance rule's shrink order), keeping its capitals' top where they were. */
+ * Balance rule's shrink order), keeping its capitals' top where they were.
+ * The panel's type stops short of CJK: text with any takes the CJK label
+ * font. */
 static void fit_label(lv_obj_t *l, const char *text, int caps_top)
 {
     const muse_type_t *type = muse_type(s_g.short_side);
@@ -1209,6 +1212,11 @@ static void fit_label(lv_obj_t *l, const char *text, int caps_top)
             break;
         }
     }
+#if CONFIG_MUSE_CJK_FONT
+    if (muse_text_has_cjk(text)) {
+        f = muse_lang_label_font(text, f);
+    }
+#endif
     if (lv_obj_get_style_text_font(l, 0) != f) {
         lv_obj_set_style_text_font(l, f, 0);
         lv_obj_set_height(l, lv_font_get_line_height(f));

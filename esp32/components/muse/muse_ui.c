@@ -2113,30 +2113,33 @@ static void add_hides(answer_layout_t *l, int n)
 }
 
 /* Montserrat `base` for a reply page, falling back to what draws the letters
- * it lacks: the screen language's, or the caption's CJK, accented ones or emoji.
- * `copy` holds the font when it needs one of its own. */
-static const lv_font_t *reply_font(const lv_font_t *base, lv_font_t *copy)
+ * it lacks: the screen language's, then the caption's CJK, accented ones or
+ * emoji. `copy` holds the fonts when it needs its own: the base's, and the
+ * language's letters', whose chain ends there. */
+static const lv_font_t *reply_font(const lv_font_t *base, lv_font_t copy[2])
 {
+#if CONFIG_MUSE_CJK_FONT
+    const lv_font_t *rest = caption_font();
+#elif CONFIG_MUSE_LATIN_FONT
+    const lv_font_t *rest = latin_caption_font();
+#elif CONFIG_MUSE_EMOJI
+    const lv_font_t *rest = &muse_font_emoji_16;
+#else
+    const lv_font_t *rest = NULL;
+#endif
     const lv_font_t *font = muse_lang_montserrat(base);
-    if (font != base) {
+    if (!rest) {
+        (void)copy;
         return font;
     }
-#if CONFIG_MUSE_CJK_FONT
-    *copy = *base;
-    copy->fallback = caption_font();
-    return copy;
-#elif CONFIG_MUSE_LATIN_FONT
-    *copy = *base;
-    copy->fallback = latin_caption_font();
-    return copy;
-#elif CONFIG_MUSE_EMOJI
-    *copy = *base;
-    copy->fallback = &muse_font_emoji_16;
-    return copy;
-#else
-    (void)copy;
-    return base;
-#endif
+    copy[0] = *base;
+    copy[0].fallback = rest;
+    if (font != base) {
+        copy[1] = *font->fallback;   /* the language's letters, at this size */
+        copy[1].fallback = rest;
+        copy[0].fallback = &copy[1];
+    }
+    return &copy[0];
 }
 
 /*
@@ -2147,7 +2150,7 @@ static const lv_font_t *reply_font(const lv_font_t *base, lv_font_t *copy)
  */
 static void layout_read(int size)
 {
-    static lv_font_t copies[4];
+    static lv_font_t copies[4][2];
     static const lv_font_t *const SIZES[] = {
         [MUSE_TEXT_XSMALL] = &lv_font_montserrat_14,
         [MUSE_TEXT_SMALL] = &lv_font_montserrat_16,
@@ -2158,7 +2161,7 @@ static void layout_read(int size)
     s_read_size = size;
     l->own_font = size < MUSE_TEXT_XLARGE;
     if (l->own_font) {
-        l->font = reply_font(SIZES[size], &copies[size]);
+        l->font = reply_font(SIZES[size], copies[size]);
         l->scale = 1;
     } else {
         l->font = caption_font();
