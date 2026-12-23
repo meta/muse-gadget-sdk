@@ -111,11 +111,19 @@ class H264Depacketizer:
             self._nals.append(payload)
         elif kind == 24:  # STAP-A
             offset = 1
-            while offset + 2 <= len(payload):
+            if offset == len(payload):
+                self._drop()
+                return
+            while offset < len(payload):
+                if offset + 2 > len(payload):
+                    self._drop()
+                    return
                 size = struct.unpack_from("!H", payload, offset)[0]
                 offset += 2
-                if size and offset + size <= len(payload):
-                    self._nals.append(payload[offset : offset + size])
+                if not size or offset + size > len(payload):
+                    self._drop()
+                    return
+                self._nals.append(payload[offset : offset + size])
                 offset += size
         elif kind == 28 and len(payload) >= 2:  # FU-A; the fragment itself may be empty
             start, end = payload[1] & 0x80, payload[1] & 0x40
