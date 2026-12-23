@@ -45,6 +45,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+#include "freertos/task.h"   /* the camera preview's task */
+#endif
 #include "lvgl.h"
 #include "mbedtls/base64.h"
 #include "src/image/lv_image_decoder_private.h"  /* custom decoder */
@@ -740,6 +743,55 @@ static uint16_t *s_image_buf;
 static atomic_uint s_image_hide_ms;
 static lv_area_t s_image_area;
 static bool s_image_dirty;
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+/* The picture is the camera's preview (muse_ui_image_preview), under s_image_mutex: the next picture drawn, by
+ * anything else, wipes it first. s_preview_task: the task drawing it now, and s_preview_ms its time on screen. */
+static bool s_image_preview;
+static _Atomic(TaskHandle_t) s_preview_task;
+static int s_preview_ms;
+/* Each preview's number as it went up, and one to take down at the next frame (muse_ui_image_preview_drop). */
+static atomic_uint s_preview_gen, s_preview_drop;
+/* The preview's owner, as it went up: current(token) false (the camera's owner changed) takes it down at the next
+ * frame, before it's drawn again. Under s_image_mutex. */
+static bool (*s_preview_current)(uint32_t token);
+static uint32_t s_preview_token;
+#define PREVIEW_LOCK_MS 1000   /* the camera worker's wait for the display: past it, no preview */
+static lv_obj_t *s_camera_notice;   /* the camera's notice (muse_ui_camera_notice_show) */
+static void camera_notice_build(void);
+static void camera_notice_tick(void);
+static void on_notice_frame(lv_event_t *e);
+
+/* An app, a voice call or a clip's view has the screen: the preview isn't shown, and comes down. */
+static bool preview_covered(void)
+{
+    bool call = muse_voice_in_call();
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+    call = call || muse_call_active();
+#endif
+#if CONFIG_MUSE_APP_VIEW
+    call = call || muse_app_view_is_open();
+#endif
+#if CONFIG_MUSE_VIDEO
+    call = call || muse_video_is_open();   /* a clip's view: a photo from during it doesn't surface after */
+#endif
+    return call;
+}
+
+/* image_hide_locked()'s part under s_image_mutex (held), with the display lock held: the picture down. */
+static void image_drop_locked(void)
+{
+    atomic_store(&s_image_hide_ms, 0);
+    if (s_image_buf) {
+        lv_obj_set_hidden(s_image, true);
+        lv_image_set_src(s_image, NULL);
+        heap_caps_free(s_image_buf);
+        s_image_buf = NULL;
+        s_image_dsc.data = NULL;
+        s_image_dirty = false;
+    }
+    s_image_preview = false;
+}
+#endif
 static bool s_ready;
 /* The avatar face (muse_ui_face_bg_set): the picture under the home's
  * chrome in Pixel Muse's place. s_face_bg_buf is what LVGL draws (LVGL task
@@ -2933,6 +2985,9 @@ static void image_hide_locked(void)
         s_image_dsc.data = NULL;
         s_image_dirty = false;
     }
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    s_image_preview = false;
+#endif
     xSemaphoreGive(s_image_mutex);
 }
 
@@ -2942,15 +2997,36 @@ static void image_hide_locked(void)
 static void image_sync(void)
 {
     unsigned hide_ms = atomic_load(&s_image_hide_ms);
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    /* Checked again under the image's lock: a picture drawn since (the camera preview's replacement) took the
+     * deadline, and stays. */
+    if (hide_ms && (int32_t)((uint32_t)(esp_timer_get_time() / 1000) - hide_ms) >= 0) {
+        xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+        bool due = atomic_load(&s_image_hide_ms) == hide_ms;
+        if (due) image_drop_locked();
+        xSemaphoreGive(s_image_mutex);
+        if (due) ESP_LOGI("mg.image", "picture hidden (its time on screen is up)");
+    }
+#else
     if (hide_ms && (int32_t)((uint32_t)(esp_timer_get_time() / 1000) - hide_ms) >= 0) {
         image_hide_locked();   /* display.show_image's showing is over */
         ESP_LOGI("mg.image", "picture hidden (its time on screen is up)");
     }
+#endif
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     if (s_image_dsc.data && muse_call_active()) {
         image_hide_locked();   /* a call takes the screen at once */
         ESP_LOGI("mg.image", "picture hidden: a Live call started");
     }
+#endif
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    /* The camera's preview, shown or not yet: down for any voice call, and once its owner's gone. */
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    if (s_image_preview && (preview_covered() || atomic_load(&s_preview_drop) == atomic_load(&s_preview_gen)
+                            || (s_preview_current && !s_preview_current(s_preview_token)))) {
+        image_drop_locked();
+    }
+    xSemaphoreGive(s_image_mutex);
 #endif
     xSemaphoreTake(s_image_mutex, portMAX_DELAY);
     if (s_image_buf && !s_image_dsc.data) {
@@ -3518,6 +3594,9 @@ static void build_overlays(void)
     lv_obj_set_pos(s_image, 0, 0);
     lv_obj_add_flag(s_image, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_image, on_image_clicked, LV_EVENT_CLICKED, NULL);
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    camera_notice_build();   /* hidden until a capture: no allocation then */
+#endif
 #if CONFIG_MUSE_WATCHER_CAMERA
     s_camera_hint = lv_btn_create(scr);
     lv_obj_set_size(s_camera_hint, 244, 46);
@@ -3683,6 +3762,11 @@ static void build_overlays(void)
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_RENDER_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_FLUSH_WAIT_FINISH, NULL);
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    lv_display_add_event_cb(lv_display_get_default(), on_notice_frame, LV_EVENT_RENDER_READY, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), on_notice_frame, LV_EVENT_REFR_READY, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), on_notice_frame, LV_EVENT_FLUSH_WAIT_FINISH, NULL);
+#endif
 #if CONFIG_MUSE_WIFI_PORTAL
     lv_display_add_event_cb(lv_display_get_default(), on_settings_prompt_frame, LV_EVENT_RENDER_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_settings_prompt_frame, LV_EVENT_REFR_READY, NULL);
@@ -3709,11 +3793,20 @@ static void mic_ring_sync(void)
 static atomic_int s_app_brightness;   /* an app's own, 0 for the person's setting */
 #endif
 
+#define BACKLIGHT_RETRY_US 500000   /* a write the board says didn't take, again at most this often */
+static int64_t s_backlight_at_us;     /* the last write */
+
 static void apply_brightness(int pct)
 {
-    if (pct != s_brightness) {
+    /* Again when the board says the last one didn't take (muse_board_t.backlight_on), not every frame. */
+    bool retry = pct == s_brightness && pct > 0 && muse_board->backlight_on && !muse_board->backlight_on();
+    if (retry && esp_timer_get_time() - s_backlight_at_us < BACKLIGHT_RETRY_US) {
+        return;
+    }
+    if (pct != s_brightness || retry) {
         muse_board->set_brightness(pct);
         s_brightness = pct;
+        s_backlight_at_us = esp_timer_get_time();
     }
 }
 
@@ -3744,6 +3837,9 @@ static bool update_sleep(void)
             muse_passcode_screen_off(passcode_busy());   /* the lock at screen-off */
             muse_passcode_ui_screen_off();               /* an open keypad goes: a wake shows the locked face */
         }
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+        muse_ui_camera_notice_lost();   /* a photo under way stops before the light goes: its notice won't be on show */
+#endif
         muse_menu_close();
 #if CONFIG_MUSE_LATEST_REPLY
         if (s_tv) lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
@@ -4898,6 +4994,9 @@ static void frame_tick_body(void)
         send_snapshot();
     }
     image_sync();
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    camera_notice_tick();
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     notify_sync();
 #endif
@@ -5481,6 +5580,24 @@ bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
         muse_state_set_asleep(false);
         atomic_store(&s_image_hide_ms, 0);   /* a new image: an earlier one's timed hide isn't its own */
     }
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    /* The camera's preview goes on a black screen, and any other picture wipes the preview, all of it, before its
+     * own first rectangle: no drawing ever shows over part of a photo. */
+    TaskHandle_t drawing = atomic_load(&s_preview_task);
+    bool preview = drawing && drawing == xTaskGetCurrentTaskHandle();
+    if (preview || s_image_preview) {
+        memset(s_image_buf, 0, (size_t)s_w * s_h * sizeof(uint16_t));
+        s_image_area = (lv_area_t){ 0, 0, s_w - 1, s_h - 1 };
+        s_image_dirty = true;
+    }
+    s_image_preview = preview;
+    if (preview) {
+        atomic_fetch_add(&s_preview_gen, 1);
+        /* Its time on screen with it, under the same lock: a picture drawn next cancels it. */
+        unsigned at = (uint32_t)(esp_timer_get_time() / 1000) + (uint32_t)s_preview_ms;
+        atomic_store(&s_image_hide_ms, s_preview_ms > 0 ? (at ? at : 1) : 0);
+    }
+#endif
     const uint8_t *src = (const uint8_t *)pixels;
     for (int row = 0; row < h; row++) {
         uint16_t *dst = s_image_buf + (size_t)(y + row) * s_w + x;
@@ -5502,9 +5619,80 @@ bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels)
     return true;
 }
 
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+bool muse_ui_image_preview(int x, int y, int w, int h, const uint16_t *pixels, int show_ms,
+                           bool (*current)(uint32_t token), uint32_t token)
+{
+    if (!s_ready || !current) {
+        return false;
+    }
+    /* Under the display lock, as an app takes the screen (muse_app_view_open): it went up before the app, which
+     * takes it down, or finds the app (or a call), or an owner change, and stays off. Bounded: past it, none. */
+    if (!muse_board->display_lock(PREVIEW_LOCK_MS)) {
+        return false;
+    }
+    bool ok = !preview_covered() && current(token);
+    if (ok) {
+        s_preview_ms = show_ms;   /* read by this task's own draw only */
+        atomic_store(&s_preview_task, xTaskGetCurrentTaskHandle());
+        ok = muse_ui_image_draw(x, y, w, h, pixels);
+        atomic_store(&s_preview_task, NULL);
+    }
+    if (ok) {
+        xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+        if (s_image_preview) {   /* still the one it drew, which the next frame checks again */
+            s_preview_current = current;
+            s_preview_token = token;
+        }
+        xSemaphoreGive(s_image_mutex);
+    }
+    muse_board->display_unlock();
+    return ok;
+}
+
+void muse_ui_image_preview_drop(void)
+{
+    atomic_store(&s_preview_drop, atomic_load(&s_preview_gen));
+}
+
+void muse_ui_image_abandon(void)
+{
+    if (!s_ready) {
+        return;
+    }
+    muse_board->display_lock(-1);
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    if (!s_image_preview) image_drop_locked();   /* a preview drawn since wiped what came of it */
+    xSemaphoreGive(s_image_mutex);
+    muse_board->display_unlock();
+}
+
+void muse_ui_image_preview_end(void)
+{
+    if (!s_ready) {
+        return;
+    }
+    muse_board->display_lock(-1);
+    xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+    if (s_image_preview) image_drop_locked();   /* only the preview: a picture that replaced it stays */
+    xSemaphoreGive(s_image_mutex);
+    muse_board->display_unlock();
+}
+#endif
+
 void muse_ui_image_hide_after(int ms)
 {
     unsigned at = (uint32_t)(esp_timer_get_time() / 1000) + (uint32_t)ms;
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    if (s_ready) {
+        /* The preview keeps its own time: a timer set or cancelled for a picture still to come (a session's image,
+         * an empty one too) doesn't touch it; the picture that replaces it does. */
+        xSemaphoreTake(s_image_mutex, portMAX_DELAY);
+        if (!s_image_preview) atomic_store(&s_image_hide_ms, ms > 0 ? (at ? at : 1) : 0);
+        xSemaphoreGive(s_image_mutex);
+        return;
+    }
+#endif
     atomic_store(&s_image_hide_ms, ms > 0 ? (at ? at : 1) : 0);
 }
 
@@ -5580,6 +5768,137 @@ void muse_ui_camera_hint(bool visible)
     if (visible) lv_obj_remove_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(s_camera_hint, LV_OBJ_FLAG_HIDDEN);
     muse_board->display_unlock();
+}
+#endif
+
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+/* The camera's notice: TAKING A PHOTO, a red pill on the system layer, over everything LVGL draws (the top layer's
+ * cards and covers too), taking no touch. Made hidden with the UI (camera_notice_build), so a capture only shows and
+ * hides it. It counts as shown once a frame with it is on the panel, as a prompt does (on_prompt_frame): rendered
+ * and handed to the panel, the next refresh's transfers waited for, no transfer given up meanwhile (the Stack-Chan's
+ * SPI panel keeps what it was sent: no scan to wait for), and the screen lit then (LVGL draws on a dark one too:
+ * asleep, not lit yet after a wake, or with a backlight write the board says failed, it's asked for again). From then until it's hidden, the screen going dark or
+ * video taking the panel (muse_video.c) loses it, for good. */
+#define NOTICE_LOCK_MS 200   /* a hide's wait for the display lock: past it, the frame tick hides it */
+enum { NOTICE_OFF, NOTICE_ASKED, NOTICE_SENT, NOTICE_SENDING_NEXT, NOTICE_ON_PANEL, NOTICE_SHOWN, NOTICE_LOST };
+static atomic_int s_notice = NOTICE_OFF;
+static uint32_t s_notice_faults;        /* muse_display_faults() as its frame was asked for (display lock) */
+static atomic_bool s_notice_hide_owed;  /* a hide that didn't get the display lock */
+
+static void camera_notice_build(void)
+{
+    s_camera_notice = lv_obj_create(lv_layer_sys());
+    if (!s_camera_notice) return;
+    lv_obj_remove_style_all(s_camera_notice);
+    lv_obj_set_size(s_camera_notice, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(s_camera_notice, lv_color_hex(0xc62828), 0);
+    lv_obj_set_style_bg_opa(s_camera_notice, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_camera_notice, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_hor(s_camera_notice, 14, 0);
+    lv_obj_set_style_pad_ver(s_camera_notice, 5, 0);
+    lv_obj_set_clickable(s_camera_notice, false);
+    lv_obj_set_scrollable(s_camera_notice, false);
+    const char *words = muse_lang_message("TAKING A PHOTO");
+    lv_obj_t *text = make_label(s_camera_notice, muse_lang_label_font(words, FONT_COMPACT), COLOR_LIT);
+    if (!text) {
+        lv_obj_delete(s_camera_notice);
+        s_camera_notice = NULL;
+        return;
+    }
+    lv_label_set_text(text, words);
+    lv_obj_set_clickable(text, false);
+    lv_obj_align(s_camera_notice, LV_ALIGN_TOP_MID, 0, 8);
+    lv_obj_set_hidden(s_camera_notice, true);
+}
+
+/* One step of its frame's way, unless something else (a hide, a loss) moved it meanwhile. */
+static bool notice_step(int from, int to)
+{
+    return atomic_compare_exchange_strong(&s_notice, &from, to);
+}
+
+/* The screen lit, as update_sleep left it (both on the LVGL task): awake, its backlight on, and the board's write of
+ * it taken (muse_board_t.backlight_on). */
+static bool notice_lit(void)
+{
+    return !s_dark && s_brightness > 0 && (!muse_board->backlight_on || muse_board->backlight_on());
+}
+
+/* A frame with it in, asked for (the display lock held). */
+static void notice_ask(void)
+{
+    s_notice_faults = muse_display_faults();
+    lv_obj_invalidate(s_camera_notice);
+}
+
+static void on_notice_frame(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    int s = atomic_load(&s_notice);
+    if (code == LV_EVENT_RENDER_READY && s == NOTICE_ASKED) {
+        notice_step(NOTICE_ASKED, NOTICE_SENT);
+    } else if (code == LV_EVENT_REFR_READY && s == NOTICE_SENT) {
+        if (notice_step(NOTICE_SENT, NOTICE_SENDING_NEXT)) {
+            lv_obj_invalidate(s_camera_notice);   /* the next refresh, which draws only once the panel has the last */
+        }
+    } else if (code == LV_EVENT_FLUSH_WAIT_FINISH && s == NOTICE_SENDING_NEXT) {
+        notice_step(NOTICE_SENDING_NEXT, NOTICE_ON_PANEL);
+    } else if (code == LV_EVENT_REFR_READY && s == NOTICE_ON_PANEL) {
+        if (muse_display_faults() != s_notice_faults || !notice_lit()) {
+            if (notice_step(NOTICE_ON_PANEL, NOTICE_ASKED)) notice_ask();   /* a transfer given up, or unlit: again */
+        } else {
+            notice_step(NOTICE_ON_PANEL, NOTICE_SHOWN);
+        }
+    }
+}
+
+static void notice_hide_locked(void)
+{
+    atomic_store(&s_notice, NOTICE_OFF);
+    atomic_store(&s_notice_hide_owed, false);
+    lv_obj_set_hidden(s_camera_notice, true);
+}
+
+/* The frame tick (display lock held): a hide that couldn't take the lock. */
+static void camera_notice_tick(void)
+{
+    if (s_camera_notice && atomic_load(&s_notice_hide_owed)) notice_hide_locked();
+}
+
+bool muse_ui_camera_notice_show(int wait_ms)
+{
+    if (!s_ready || !s_camera_notice || wait_ms <= 0 || !muse_board->display_lock(wait_ms)) return false;
+    atomic_store(&s_notice_hide_owed, false);
+    lv_obj_move_foreground(s_camera_notice);   /* over what the system layer took on since */
+    lv_obj_set_hidden(s_camera_notice, false);
+    atomic_store(&s_notice, NOTICE_ASKED);
+    notice_ask();
+    muse_board->display_unlock();
+    return true;
+}
+
+bool muse_ui_camera_notice_shown(void)
+{
+    return atomic_load(&s_notice) == NOTICE_SHOWN;
+}
+
+void muse_ui_camera_notice_lost(void)
+{
+    int s = atomic_load(&s_notice);
+    while (s != NOTICE_OFF && s != NOTICE_LOST && !atomic_compare_exchange_weak(&s_notice, &s, NOTICE_LOST)) {
+    }
+}
+
+void muse_ui_camera_notice_hide(void)
+{
+    if (!s_ready || !s_camera_notice) return;
+    muse_ui_camera_notice_lost();   /* not shown from here on, however the lock goes */
+    if (muse_board->display_lock(NOTICE_LOCK_MS)) {
+        notice_hide_locked();
+        muse_board->display_unlock();
+    } else {
+        atomic_store(&s_notice_hide_owed, true);
+    }
 }
 #endif
 

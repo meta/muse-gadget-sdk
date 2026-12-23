@@ -44,6 +44,11 @@ esp_err_t muse_pmu_init(i2c_master_bus_handle_t bus, bool key_irqs);
  * in bit 8. Turns nothing on. */
 esp_err_t muse_pmu_keep_rails(uint8_t dcdc, uint16_t ldo);
 
+/* Turns an LDO on at a voltage, as a BSP's feature enable does: vreg (0x92-0x99, ALDO1-DLDO1's voltage
+ * registers) set to vsel ((mV - 500) / 100) and ldo0's enable bits (REG_LDO_ONOFF0: ALDO1-4, BLDO1-2, CPUSLDO and
+ * DLDO1 from bit 0) set, each written only if it differs, so it's a pair of reads once they're on. */
+esp_err_t muse_pmu_ldo_on(uint8_t vreg, uint8_t vsel, uint8_t ldo0);   /* the Stack-Chan camera's builds only */
+
 /* Whether holding PWR powers the board off: past the 10 s hold-off, and after
  * 16 s where the PMU has that on. Boards that talk on PWR turn it on
  * after muse_pmu_init(), off while PWR is held (a talk can outlast both) and on

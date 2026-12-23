@@ -101,6 +101,7 @@ static const muse_lang_entry_t MESSAGES[] = {
     { "MUSE DIDN'T TAKE IT", "Muse không nhận tin nhắn" },
     { "INTERRUPTED", "Đã bị ngắt" },
     { "CANCELLED", "Đã huỷ" },
+    { "TAKING A PHOTO", "Đang chụp ảnh" },   /* camera notices and captions (the key is shared) */
     { "SETTINGS CHANGED", "Đã đổi cài đặt" },
     { "REPLY TOO LONG", "Câu trả lời quá dài" },
     { "REPLY TOO LONG: SEE MUSE APP", "Trả lời quá dài: xem app Muse" },
@@ -286,6 +287,7 @@ static const muse_lang_entry_t MESSAGES[] = {
     { "MUSE DIDN'T TAKE IT", "O MUSE NÃO RECEBEU" },
     { "INTERRUPTED", "INTERROMPIDO" },
     { "CANCELLED", "CANCELADO" },
+    { "TAKING A PHOTO", "TIRANDO UMA FOTO" },   /* camera notices and captions (the key is shared) */
     { "SETTINGS CHANGED", "CONFIGURAÇÕES ALTERADAS" },
     { "REPLY TOO LONG", "RESPOSTA LONGA DEMAIS" },
     { "REPLY TOO LONG: SEE MUSE APP", "RESPOSTA LONGA: VEJA NO APP" },

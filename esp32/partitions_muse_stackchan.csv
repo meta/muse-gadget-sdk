@@ -1,0 +1,43 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Name,    Type, SubType, Offset,   Size,    Flags
+# The M5Stack Stack-Chan's table (devices/sdkconfig.muse-m5stack-stackchan):
+# partitions_muse.csv with the camera's last photo at the end of the 16 MB.
+# Everything up to mg_queue is the same, at the same offsets, so NVS, the app
+# slots, apps and files stay where they are; only mg_queue is shorter, by the
+# photo's 152 KB.
+# photo holds the last photo camera.capture took, which camera.last_photo
+# returns (main/photo_store.h): a 32-byte header, then one JPEG of at most
+# 150 KB (the camera's cap, STACKCHAN_CAMERA_JPEG_MAX), each new photo
+# replacing it: 32 B + 153,600 B in 38 sectors of 4 KB (0x26000). Its subtype
+# is the SDK's own (0x50). Every build wipes it with the other owner
+# partitions when the gadget changes hands (main/owner_data.c).
+# mg_queue holds offline clips for musegadgets BLE audio
+# (CONFIG_MUSE_GADGET_BLE_QUEUE), which the Wi-Fi Stack-Chan doesn't build:
+# 1704 KB, about 3.9 minutes of SBC at 60 kb/s or 7.3 of LC3 at 32 kb/s.
+# OTA doesn't rewrite the table, so a Stack-Chan updated over the air from
+# partitions_muse.csv has no photo partition: its camera still takes photos,
+# and keeps none, until a full flash writes this table.
+nvs,       data, nvs,     0x11000,  0xC000,
+otadata,   data, ota,     0x1D000,  0x2000,
+phy_init,  data, phy,     0x1F000,  0x1000,
+ota_0,     app,  ota_0,   0x20000,  4M,
+ota_1,     app,  ota_1,   0x420000, 4M,
+prod_data, data, 0x40,    0x820000, 0x1000,
+prod_bak,  data, 0x41,    0x821000, 0x1000,
+apps,      data, littlefs, 0x830000, 2M,
+files,     data, littlefs, 0xA30000, 4M,
+mg_queue,  data, 0x4D,    0xE30000, 0x1AA000,
+photo,     data, 0x50,    0xFDA000, 0x26000,

@@ -33,7 +33,6 @@
 #include "cJSON.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
-#include "esp_mac.h"
 #include "esp_pthread.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -46,6 +45,7 @@
 #include "muse_board.h"
 #include "capabilities_registry.h"
 #include "muse_link.h"
+#include "muse_vm_upload.h"
 #include "muse_settings.h"
 #include "muse_state.h"
 #include "muse_ui.h"
@@ -277,21 +277,9 @@ void muse_apps_exit(void)
     s_app.exit_asked = true;
 }
 
-static char s_device_dir[80];
-static pthread_once_t s_device_dir_once = PTHREAD_ONCE_INIT;
-
-static void init_device_dir(void)
-{
-    uint8_t mac[6] = {0};
-    esp_read_mac(mac, ESP_MAC_WIFI_STA);
-    snprintf(s_device_dir, sizeof(s_device_dir), "workspace/gadgets/devices/%s%s-%02X%02X%02X",
-             CONFIG_HOMEHUB_BLE_NAME_PREFIX, CONFIG_HOMEHUB_BLE_NAME_SUFFIX, mac[3], mac[4], mac[5]);
-}
-
 const char *muse_apps_device_dir(void)
 {
-    pthread_once(&s_device_dir_once, init_device_dir);
-    return s_device_dir;
+    return muse_vm_gadget_dir();   /* the gadget's folder, as its other uploads name it */
 }
 
 int32_t muse_apps_vm_path(const char *path, char *out, size_t cap)

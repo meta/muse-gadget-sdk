@@ -52,6 +52,7 @@ HEADER = r"""
 #include <assert.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -195,12 +196,20 @@ static void xTaskNotifyGive(TaskHandle_t task) {
 /* power_off's own steps. */
 static esp_err_t g_pmu_off_result = ESP_FAIL;
 static int g_writes_at_pmu_off = -1;
-static esp_err_t bsp_display_backlight_off(void) { return ESP_OK; }
+static int g_steps, g_backlight_off_step = -1;   /* power_off's steps, in order */
+static esp_err_t bsp_display_backlight_off(void) { g_backlight_off_step = g_steps++; return ESP_OK; }
 static bool bsp_display_lock(int ms) { (void)ms; return true; }
 static void bsp_display_unlock(void) {}
 static esp_err_t lvgl_port_stop(void) { return ESP_OK; }
 static int esp_codec_dev_close(esp_codec_dev_handle_t dev) { (void)dev; return 0; }
 static esp_err_t muse_pmu_power_off(void) { g_writes_at_pmu_off = g_nwrites; return g_pmu_off_result; }
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+static int g_camera_off_at = -1;   /* the board's camera interlock: where in the writes power_off turned it off */
+static int g_camera_off_step = -1;
+static void stackchan_camera_off(void) { g_camera_off_at = g_nwrites; g_camera_off_step = g_steps++; }
+void stackchan_motion_hold(bool on);
+bool stackchan_motion_still(void);
+#endif
 """
 
 CASES = r"""
@@ -347,6 +356,10 @@ static void power_off_sequence(void) {
     g_preempt = true;
     int at = g_nwrites;
     assert(power_off() == ESP_FAIL);   /* the PMU refused */
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    assert(g_camera_off_at == at);   /* the camera off first, before power_off writes anything */
+    assert(g_camera_off_step >= 0 && g_camera_off_step < g_backlight_off_step);   /* and before the screen goes dark */
+#endif
     int resumed = g_writes_at_pmu_off;
     assert(g_writes_at_pmu_off > at);
     bool after_stop = false;
@@ -362,8 +375,130 @@ static void power_off_sequence(void) {
     for (int i = resumed; i < g_nwrites; i++) assert(g_writes[i].from_task && (g_writes[i].kind != TORQUE || g_writes[i].value == 1));
 }
 
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+static int count_from_task(int from, int kind) {
+    int n = 0;
+    for (int i = from; i < g_nwrites; i++) n += g_writes[i].kind == kind && g_writes[i].from_task;
+    return n;
+}
+
+static int count_goal(int from, int id) {
+    int n = 0;
+    for (int i = from; i < g_nwrites; i++) n += g_writes[i].kind == GOAL && g_writes[i].id == id;
+    return n;
+}
+
+/* A hold returns once a loop of the motion task has begun with it (that loop and the next send nothing, a new
+ * posture asked for included); with no motion task, at once. */
+static void camera_hold_seen(void) {
+    s_motion_task = NULL;
+    stackchan_motion_hold(true);   /* nothing to wait for */
+    assert(atomic_load(&s_hold_seen) != atomic_load(&s_hold_asked) && stackchan_motion_still());
+    stackchan_motion_hold(false);
+    start();
+    g_mode = MUSE_MODE_SPEAKING;
+    loops(6);
+    stackchan_motion_hold(true);
+    assert(atomic_load(&s_hold_seen) == atomic_load(&s_hold_asked) && stackchan_motion_still());
+    /* A hold the loop hasn't begun with yet isn't still, until a loop does. */
+    atomic_fetch_add(&s_hold_asked, 1);
+    assert(!stackchan_motion_still());
+    loops(1);
+    assert(stackchan_motion_still());
+    int at = g_nwrites;
+    g_mode = MUSE_MODE_THINKING;
+    loops(2);
+    assert(count(at, GOAL) == 0 && count(at, TORQUE) == 0 && count(at, LED) == 0);   /* only the stall check reads */
+    stackchan_motion_hold(false);
+}
+
+/* Idle reached mid-photo, from a tilted posture: no settle and no torque release while held; after, the head is
+ * centred first and only then lets go. */
+static void camera_hold_idle(void) {
+    start();
+    g_mode = MUSE_MODE_THINKING;
+    loops(6);
+    stackchan_motion_hold(true);
+    g_mode = MUSE_MODE_IDLE;
+    int at = g_nwrites;
+    loops(40);   /* past idle's 36-tick settle */
+    assert(count(at, GOAL) == 0 && count(at, TORQUE) == 0 && count(at, LED) == 0);
+    stackchan_motion_hold(false);
+    at = g_nwrites;
+    loops(45);
+    int off = -1, centred = 0;
+    for (int i = at; i < g_nwrites && off < 0; i++) {
+        if (g_writes[i].kind == TORQUE && g_writes[i].value == 0) off = i;
+        else if (g_writes[i].kind == GOAL && g_writes[i].id == SERVO_ID_YAW && g_writes[i].value == YAW_CENTER) centred++;
+    }
+    assert(off > at && centred >= 2);   /* centre goals sent before torque goes */
+}
+
+/* A move blocked as the photo starts: the stall on its goal is still caught and the head stopped there, and no
+ * other goal goes out. */
+static void camera_hold_stall(void) {
+    start();
+    g_mode = MUSE_MODE_LISTENING;   /* the head tilted up: its pitch goal above where it's held */
+    loops(6);
+    g_fb_pos = 695; g_fb_current = 400; g_fb_load = 0;   /* stuck there, drawing current */
+    stackchan_motion_hold(true);
+    int at = g_nwrites;
+    loops(12);
+    int stops = 0;
+    for (int i = at; i < g_nwrites; i++) {
+        if (g_writes[i].kind != GOAL) continue;
+        assert(g_writes[i].id == SERVO_ID_PITCH && g_writes[i].value == 695);   /* only the protective stop */
+        stops++;
+    }
+    assert(stops >= 1 && s_pitch_stall.runtime_max == 695);
+    stackchan_motion_hold(false);
+}
+
+/* A wake during the photo (its notice lights a dark screen): the torque the mode takes back waits for the hold's
+ * end, and comes then. */
+static void camera_hold_wake(void) {
+    start();
+    g_mode = MUSE_MODE_LISTENING;
+    loops(4);
+    g_asleep = true;
+    loops(2);   /* torque and LEDs off */
+    stackchan_motion_hold(true);
+    g_asleep = false;
+    int at = g_nwrites;
+    loops(10);
+    assert(g_nwrites == at);   /* nothing at all */
+    stackchan_motion_hold(false);
+    loops(4);
+    assert(count(at, TORQUE) == 2 && count(at, LED) == 4);
+    assert(count_goal(at, SERVO_ID_YAW) == 2 && count_goal(at, SERVO_ID_PITCH) == 2);   /* both, every other loop */
+    for (int i = at; i < g_nwrites; i++) assert(g_writes[i].kind != TORQUE || g_writes[i].value == 1);
+}
+
+/* A low battery during the photo still lets go of the servos and darkens the LEDs. */
+static void camera_hold_low_battery(void) {
+    start();
+    g_mode = MUSE_MODE_SPEAKING;
+    loops(4);
+    stackchan_motion_hold(true);
+    g_usb = false;
+    g_pct = 15;
+    int at = g_nwrites;
+    loops(4);
+    assert(count_from_task(at, TORQUE) == 2 && count(at, GOAL) == 0);
+    for (int i = at; i < g_nwrites; i++) assert(g_writes[i].value == 0 || g_writes[i].kind == READ);
+    stackchan_motion_hold(false);
+}
+#endif
+
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    if (!strcmp(argv[1], "camera_hold_seen")) { camera_hold_seen(); return 0; }
+    if (!strcmp(argv[1], "camera_hold_idle")) { camera_hold_idle(); return 0; }
+    if (!strcmp(argv[1], "camera_hold_stall")) { camera_hold_stall(); return 0; }
+    if (!strcmp(argv[1], "camera_hold_wake")) { camera_hold_wake(); return 0; }
+    if (!strcmp(argv[1], "camera_hold_low_battery")) { camera_hold_low_battery(); return 0; }
+#endif
     if (!strcmp(argv[1], "limits")) writer_limits();
     else if (!strcmp(argv[1], "stall")) stall_outside_the_window();
     else if (!strcmp(argv[1], "asleep")) asleep_writes_nothing();
@@ -395,12 +530,14 @@ class StackChanMotionTest(unittest.TestCase):
         out = Path(tmp.name)
         (out / "stackchan.c").write_text(code)
         cls.exe = out / "stackchan"
-        subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                        "-Wno-unused-parameter", "-g", *sanitizer_flags(), "-pthread",
-                        str(out / "stackchan.c"), "-o", str(cls.exe), "-lm"], check=True)
+        cls.camera_exe = out / "stackchan-camera"   # with the Stack-Chan camera's motion hold
+        for exe, defines in ((cls.exe, []), (cls.camera_exe, ["-DCONFIG_MUSE_STACKCHAN_CAMERA=1"])):
+            subprocess.run([*cc, "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                            "-Wno-unused-parameter", "-g", *sanitizer_flags(), "-pthread", *defines,
+                            str(out / "stackchan.c"), "-o", str(exe), "-lm"], check=True)
 
-    def run_case(self, case):
-        result = subprocess.run([str(self.exe), case], capture_output=True, text=True, timeout=60)
+    def run_case(self, case, exe=None):
+        result = subprocess.run([str(exe or self.exe), case], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_goals_stay_inside_each_servos_fixed_window(self):
@@ -423,6 +560,13 @@ class StackChanMotionTest(unittest.TestCase):
 
     def test_power_off_writes_last_and_a_failed_one_resumes_motion(self):
         self.run_case("power_off")
+
+    def test_a_photo_holds_the_head_still_until_released(self):
+        for case in ("camera_hold_seen", "camera_hold_idle", "camera_hold_stall", "camera_hold_wake",
+                     "camera_hold_low_battery"):
+            self.run_case(case, self.camera_exe)
+        for case in ("asleep", "power_off", "leds_dark_torque_off"):   # the rest as without the camera
+            self.run_case(case, self.camera_exe)
 
 
 if __name__ == "__main__":

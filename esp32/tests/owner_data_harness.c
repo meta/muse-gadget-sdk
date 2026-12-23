@@ -65,6 +65,10 @@ static struct part {
     {{ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, 0x830000, SIZE, SECTOR, "apps"}, {0}, 0},
     {{ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_LITTLEFS, 0xA30000, SIZE, SECTOR, "files"}, {0}, 0},
     {{ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x4D, 0xE30000, SIZE, SECTOR, "mg_queue"}, {0}, 0},
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    /* The Stack-Chan camera's one photo (partitions_muse_stackchan.csv). */
+    {{ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x50, 0xFDA000, SIZE, SECTOR, "photo"}, {0}, 0},
+#endif
 };
 static size_t NPARTS;   /* the table's, counted at start */
 static bool s_table_8mb;               /* partitions_muse_8mb.csv: no apps, files, mg_queue, crash dump or notes */
@@ -93,7 +97,7 @@ static struct part *part(const char *label) {
 
 static bool owner_part(const char *label) {
     return !strcmp(label, "apps") || !strcmp(label, "files") || !strcmp(label, "mg_queue") || !strcmp(label, "crash") ||
-           !strcmp(label, "notes");
+           !strcmp(label, "notes") || !strcmp(label, "photo");
 }
 
 static bool listed(size_t i) {
@@ -376,6 +380,30 @@ static void (*s_pre)(void);
 void muse_restart_set_pre(void (*fn)(void)) { s_pre = fn; }
 bool muse_avatar_files_mounted(void) { return s_files_mounted; }
 void wg1200_weather_forget_owner(void) { s_weather_forgets++; }
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+/* The Stack-Chan camera's photo store: what it saw when the forget closed it, and its reopenings. */
+static int s_store_closes, s_store_reopens;
+static bool s_store_mark_at_close, s_store_mark_at_reopen;
+static unsigned s_store_erases_at_close;
+static unsigned erases_so_far(void);
+/* The camera's jobs (camera_photo.h): closed before the store, opened after it. */
+static int s_camera_closes, s_camera_opens;
+void camera_photo_close(void) { s_camera_closes++; }
+void camera_photo_open(void) {
+    s_camera_opens++;
+    assert(s_camera_opens == s_store_reopens);
+}
+void photo_store_close(void) {
+    s_store_closes++;
+    assert(s_camera_closes == s_store_closes);   /* the camera's jobs ended first */
+    s_store_mark_at_close = owner_data_raw_owed("photo");
+    s_store_erases_at_close = erases_so_far();
+}
+void photo_store_reopen(void) {
+    s_store_reopens++;
+    s_store_mark_at_reopen = owner_data_raw_owed("photo");
+}
+#endif
 
 /* ---- the previous owner's flash ---- */
 
@@ -1068,6 +1096,41 @@ static void the_mic_and_camera_stop_at_once(void) {
 }
 #endif
 
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+static unsigned erases_so_far(void) {
+    unsigned n = 0;
+    for (size_t i = 0; i < NPARTS; i++) n += s_parts[i].erases;
+    return n;
+}
+
+/* An owner change closes the camera's photo store first, before it marks or erases anything (main/owner_data.c),
+ * so a photo being kept can't land after the wipe; the photo goes with the wipe; and the store stays closed (no
+ * reopening) for the restart an owner's change owes. */
+static void the_photo_store_closes_before_the_wipe(void) {
+    owned();
+    memset(part("photo")->bytes, 0x5A, SIZE);   /* the last owner's photo */
+    unsigned before = erases_so_far();
+    assert(owner_data_forget("BLE unpair", true));
+    assert(s_store_closes == 1 && s_store_reopens == 0 && s_camera_closes == 1 && s_camera_opens == 0);
+    assert(!s_store_mark_at_close && s_store_erases_at_close == before);
+    for (size_t i = 0; i < SIZE; i++) assert(part("photo")->bytes[i] == 0xFF);
+    assert(!owner_data_raw_owed("photo"));   /* erased, its mark cleared */
+    printf("the photo store closes before the wipe\n");
+}
+
+/* A first setup whose photo wipe can't be marked (NVS full): the forget fails, and neither the store nor the
+ * camera opens again, the last owner's photo still there for the wipe the restart owes. */
+static void a_first_setup_unmarked_keeps_the_photo_closed(void) {
+    owned();
+    memset(part("photo")->bytes, 0x5A, SIZE);
+    s_room = 0;
+    assert(!owner_data_forget_unowned("Link setup"));
+    assert(s_store_closes == 1 && s_store_reopens == 0 && s_camera_closes == 1 && s_camera_opens == 0);
+    s_room = NVS_SLOTS;
+    printf("a first setup unmarked keeps the photo closed\n");
+}
+#endif
+
 /* A first setup's wipe (owner_data_forget_unowned()): what was set by hand on the unset gadget goes, the same
  * records and partitions, Wi-Fi kept; with no owner before it, it owes no restart, unless it closed the avatar's
  * files. An owner's does. */
@@ -1078,10 +1141,20 @@ static void a_first_setup_wipes_but_owes_no_restart(void) {
     put_u8(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID, 1);
     assert(hand_set_muse());
     assert(owner_data_forget_unowned("Link setup"));
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    /* A first setup owes no restart: the photo store closes first, then opens again once its partition's wipe is
+     * marked, that mark keeping it shut until the wipe is done. */
+    assert(s_store_closes == 1 && s_store_reopens == 1 && !s_store_mark_at_close && s_store_mark_at_reopen);
+    assert(s_camera_closes == 1 && s_camera_opens == 1);
+#endif
     assert(!hand_set_muse() && !find("a_new_board", "pref") && find(MUSE_SETTINGS_NS, MUSE_SETTINGS_KEY_SSID));
     assert(owner_data_late_owed());
     assert(owner_data_restart_owed() == FILES_LIVE);
     assert(owner_data_forget("BLE unpair", true) && owner_data_restart_owed());
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    assert(s_store_closes == 2 && s_store_reopens == 1);   /* an owner's: closed until the restart */
+    assert(s_camera_closes == 2 && s_camera_opens == 1);
+#endif
     printf("a first setup wipes but owes no restart\n");
 }
 
@@ -1143,6 +1216,20 @@ int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "mounted")) {   /* its own run: a forget closes files for the rest of it */
 #if FILES_LIVE
         mounted_files_close_at_once();
+#endif
+        printf("ok\n");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "camera")) {   /* its own run: the photo store's first close */
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+        the_photo_store_closes_before_the_wipe();
+#endif
+        printf("ok\n");
+        return 0;
+    }
+    if (argc > 1 && !strcmp(argv[1], "camera-unmarked")) {   /* its own run: a first setup that can't mark */
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+        a_first_setup_unmarked_keeps_the_photo_closed();
 #endif
         printf("ok\n");
         return 0;

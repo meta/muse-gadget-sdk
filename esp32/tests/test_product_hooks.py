@@ -279,14 +279,21 @@ static bool invoke_product(const char *command, cJSON *, noise_ctrl_session_gene
                                        "-c", str(ROOT / "tests/link_fakes/cJSON.c"), "-o", str(tmp / "json.o")],
                                       capture_output=True, text=True)
             self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
-            for product in (False, True):
-                with self.subTest(product=product):
+            # The Stack-Chan camera's build too: its own commands in the registration (string_param for its option)
+            # and its dispatch of camera.capture's params.
+            camera = harness.replace(functions, function_source(
+                source, "[[maybe_unused]] static cJSON *string_param(") + "\n" + functions)
+            (tmp / "harness_camera.cpp").write_text(camera)
+            for product, cam in ((False, False), (True, False), (False, True)):
+                with self.subTest(product=product, camera=cam):
                     defines = ['-DPRODUCT_CONTROL_EXTENSION_HEADER="product.h"',
                                '-DPRODUCT_CONTROL_EXTENSION_IMPL="product.inc"'] if product else []
+                    if cam:
+                        defines.append("-DCONFIG_MUSE_STACKCHAN_CAMERA=1")
                     binary = tmp / "hooks"
                     compiled = subprocess.run([*shlex.split(os.environ.get("CXX", "c++")), "-std=c++17",
-                                               *flags, *defines, str(tmp / "harness.cpp"), str(tmp / "json.o"),
-                                               "-o", str(binary)], capture_output=True, text=True)
+                                               *flags, *defines, str(tmp / ("harness_camera.cpp" if cam else "harness.cpp")),
+                                               str(tmp / "json.o"), "-o", str(binary)], capture_output=True, text=True)
                     self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
                     ran = subprocess.run([str(binary)], capture_output=True, text=True)
                     self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)

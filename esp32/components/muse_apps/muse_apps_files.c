@@ -395,7 +395,7 @@ typedef struct {
     char name[NAME_CHARS + 1];
     uint32_t gen;               /* the app's, for its quota */
     size_t data_len, len;
-    char content_type[MUSE_APPS_VM_UPLOAD_TYPE_CAP];
+    char content_type[MUSE_VM_UPLOAD_TYPE_CAP];
     char body[];                /* the request's multipart body, the data copied in */
 } save_job_t;
 
@@ -462,19 +462,19 @@ int32_t gadget_state_save(wasm_exec_env_t env, const char *name, const void *dat
     if (!muse_link_req_ready()) {
         return GADGET_ERR_OFFLINE;
     }
-    size_t head = strlen(path) + MUSE_APPS_VM_UPLOAD_HEAD_EXTRA, tail = MUSE_APPS_VM_BOUNDARY_CAP + 8;
+    size_t head = strlen(path) + MUSE_VM_UPLOAD_HEAD_EXTRA, tail = MUSE_VM_BOUNDARY_CAP + 8;
     save_job_t *j = heap_caps_malloc(sizeof(*j) + head + data_len + tail, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!j) {
         return GADGET_ERR_NO_MEMORY;
     }
-    char boundary[MUSE_APPS_VM_BOUNDARY_CAP];
-    muse_apps_vm_upload_type(j->content_type, sizeof(j->content_type), boundary, sizeof(boundary));
-    size_t n = muse_apps_vm_upload_head(j->body, head, boundary, path);
+    char boundary[MUSE_VM_BOUNDARY_CAP];
+    muse_vm_upload_type(j->content_type, sizeof(j->content_type), boundary, sizeof(boundary));
+    size_t n = muse_vm_upload_head(j->body, head, boundary, path);
     if (data_len) {
         memcpy(j->body + n, data, data_len);
     }
     n += data_len;
-    n += muse_apps_vm_upload_tail(j->body + n, tail, boundary);
+    n += muse_vm_upload_tail(j->body + n, tail, boundary);
     j->len = n;
     j->data_len = data_len;
     snprintf(j->name, sizeof(j->name), "%s", name);

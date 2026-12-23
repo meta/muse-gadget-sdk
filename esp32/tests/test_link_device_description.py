@@ -183,6 +183,9 @@ static bool tunnel_relay_lan_address(char *ip, size_t size, int *prefix) {{
     return true;
 }}
 bool led_status_display_info(int *w, int *h) {{ *w = 800; *h = 480; return true; }}
+/* display.show_image (a BLE-only gadget's) at its longest: a round screen's words too. */
+bool led_status_display_round(void) {{ return true; }}
+#include "session_image_core.h"   /* its timeout */
 /* face.set's description names the face file and its largest size: the longest node id's path. */
 static const char *mg_face_own_path(void) {{
     static char path[128];
@@ -277,6 +280,8 @@ int main(void) {{
                         "CONFIG_MUSE_WATCHER_CAMERA"],
             "full UI, P4 camera": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                    "CONFIG_MUSE_P4_CSI_CAMERA"],
+            "full UI, Stack-Chan camera": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
+                                           "CONFIG_MUSE_STACKCHAN_CAMERA"],
             "full UI, WG1200": ["CONFIG_HOMEHUB_LED_BACKEND_MUSE", "CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                 "CONFIG_MUSE_BOARD_WXM_WG1200"],
             "voice": ["CONFIG_HOMEHUB_VOICE"],
@@ -288,13 +293,18 @@ int main(void) {{
         }
         model_id, model_name = "z" * 64, "~" * 128
         self.assertTrue(VALID_MODEL_NAME.fullmatch(model_name))
+        muse_kconfig = (ROOT / "components/muse/Kconfig").read_text()
+        camera = muse_kconfig[muse_kconfig.index("config MUSE_STACKCHAN_CAMERA"):]
+        self.assertIn("depends on MUSE_BOARD_M5STACK_STACKCHAN && SPIRAM && !HOMEHUB_BLE_COMMANDS",
+                      camera[:camera.index("help")])
         common = [
             "-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1",
             f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"',
         ]
         for profile, options in profiles.items():
             with self.subTest(profile=profile):
-                has_ble = "CONFIG_MUSE_BOARD_WXM_WG1200" not in options
+                # The Stack-Chan's camera never comes with the BLE commands (Kconfig, checked below).
+                has_ble = not {"CONFIG_MUSE_BOARD_WXM_WG1200", "CONFIG_MUSE_STACKCHAN_CAMERA"} & set(options)
                 extra = ["-DCONFIG_HOMEHUB_BLE_COMMANDS=1"] if has_ble else []
                 lines = self.registrations(
                     [*common, *extra, *(f"-D{option}=1" for option in options)], "n" * 31, "d" * 31, ble=has_ble,
@@ -311,6 +321,13 @@ int main(void) {{
                     sensors = {"CONFIG_HOMEHUB_SENSECAP_SENSORS", "CONFIG_HOMEHUB_RETERMINAL_SHT4X",
                                "CONFIG_HOMEHUB_WAVESHARE_154G_SHTC3", "CONFIG_MUSE_BOARD_WXM_WG1200"}
                     self.assertEqual("sensors.read" in commands, bool(sensors & set(options)))
+                    # The Stack-Chan's camera: capture with its optional size, and the photo it keeps.
+                    if "CONFIG_MUSE_STACKCHAN_CAMERA" in options:
+                        self.assertEqual(set(commands["camera.capture"]["optional"]), {"resolution"})
+                        self.assertEqual(commands["camera.capture"]["timeout_ms"], 30000)
+                        self.assertIn("camera.last_photo", commands)
+                    else:
+                        self.assertNotIn("camera.last_photo", commands)
                     for board, name in (
                         ("reTerminal E1001", "display.draw_gray4_url"),
                         ("reTerminal E1003", "display.draw_gray16_url"),
@@ -330,21 +347,22 @@ int main(void) {{
         # with the avatar face's face.set are over 8 KB at the longest names
         # without sound.play too, so Kconfig keeps sound.play off there; it
         # fits beside apps and the wake word, or the face and the wake word.
+        # Apps keep it off beside the Stack-Chan's camera too (the next test).
         kconfig = (ROOT / "components/muse_apps/Kconfig").read_text()
         self.assertIn("depends on !HOMEHUB_BLE_COMMANDS", kconfig)
         sound = KCONFIG[KCONFIG.index("config MUSE_SOUND_PLAY\n"):]
-        self.assertIn("depends on !HOMEHUB_BLE_COMMANDS && !(MUSE_WASM_APPS && MUSE_AVATAR_FACE)",
-                      sound[:sound.index("help")])
+        self.assertIn("depends on !HOMEHUB_BLE_COMMANDS && !(MUSE_WASM_APPS && (MUSE_AVATAR_FACE || "
+                      "MUSE_STACKCHAN_CAMERA))", sound[:sound.index("help")])
         model_id, model_name = "z" * 64, "~" * 128
         common = ["-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1", "-DCONFIG_HOMEHUB_LED_BACKEND_MUSE=1",
-                  "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1", "-DCONFIG_MUSE_SOUND_PLAY=1",
+                  "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1",
                   f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"']
         profiles = {}
-        face, wake = "CONFIG_MUSE_AVATAR_FACE", "CONFIG_MUSE_WAKEWORD_ENABLE"
+        face, wake, sound = "CONFIG_MUSE_AVATAR_FACE", "CONFIG_MUSE_WAKEWORD_ENABLE", "CONFIG_MUSE_SOUND_PLAY"
         for camera, name in (("CONFIG_MUSE_WATCHER_CAMERA", "full UI"), ("CONFIG_MUSE_P4_CSI_CAMERA", "full UI, P4 camera")):
-            profiles[f"{name}, apps, sound.play"] = (True, [camera])
-            profiles[f"{name}, apps, wake word, sound.play"] = (True, [camera, wake])
-            profiles[f"{name}, avatar face, wake word, sound.play"] = (False, [camera, face, wake])
+            profiles[f"{name}, apps, sound.play"] = (True, [camera, sound])
+            profiles[f"{name}, apps, wake word, sound.play"] = (True, [camera, wake, sound])
+            profiles[f"{name}, avatar face, wake word, sound.play"] = (False, [camera, face, wake, sound])
         for profile, (apps, options) in profiles.items():
             with self.subTest(profile=profile):
                 lines = self.registrations([*common, *(f"-D{option}=1" for option in options)], "n" * 31, "d" * 31,
@@ -354,14 +372,76 @@ int main(void) {{
                     self.assertEqual("app.run" in commands, apps)
                     self.assertEqual("face.set" in commands, "CONFIG_MUSE_AVATAR_FACE" in options)
                     self.assertEqual("wakeword.disable" in commands, "CONFIG_MUSE_WAKEWORD_ENABLE" in options)
-                    self.assertEqual(set(commands["sound.play"]["required"]), {"path"})
-                    self.assertEqual(commands["sound.play"]["timeout_ms"], 60000)
+                    self.assertEqual("sound.play" in commands, sound in options)
+                    if sound in options:
+                        self.assertEqual(set(commands["sound.play"]["required"]), {"path"})
+                        self.assertEqual(commands["sound.play"]["timeout_ms"], 60000)
                 size = max(len(line) for line in lines)
                 print(f"link.register, {profile}: {size} of {REGISTER_LIMIT} bytes")
                 self.assertLessEqual(size + 5, REGISTER_LIMIT)
-        # Apps are off in Settings until the person turns them on: then there are none to offer.
-        for line in self.registrations(common, apps=True, apps_on=False):
-            self.assertNotIn("app.run", json.loads(line)["params"]["commands_v2"])
+        # Apps are off in Settings until the person turns them on: then there are none to offer (sound.play stays).
+        for line in self.registrations([*common, f"-D{sound}=1"], apps=True, apps_on=False):
+            commands = json.loads(line)["params"]["commands_v2"]
+            self.assertNotIn("app.run", commands)
+            self.assertIn("sound.play", commands)
+
+    def test_register_fits_in_every_stackchan_camera_build(self) -> None:
+        # The camera's two commands on top of what else a Stack-Chan can build with that brings commands
+        # (WebAssembly apps, turned on in Settings, the avatar face, the wake word, sound.play, Wi-Fi or BLE only):
+        # every combination Kconfig builds with the camera fits, at the longest names.
+        sources = [ROOT / "main/Kconfig.projbuild", *sorted((ROOT / "components").glob("*/Kconfig"))]
+        kconfig = "\n".join(path.read_text() for path in sources)
+
+        def depends(name: str) -> list[str]:
+            block = kconfig[kconfig.index(f"config {name}\n"):]
+            block = block[:re.search(r"^\s+help\s*$", block, re.M).start()]
+            return re.findall(r"^\s+depends on (.+)$", block, re.M)
+
+        def holds(name: str, on: set[str]) -> bool:
+            # Kconfig's &&, || and ! over the symbols that are on; any other symbol is off.
+            for expression in depends(name):
+                self.assertRegex(expression, r"^[A-Z0-9_&|!() ]+$")
+                expression = re.sub(r"[A-Z][A-Z0-9_]*", lambda m: str(m.group(0) in on), expression)
+                if not eval(expression.replace("&&", " and ").replace("||", " or ").replace("!", " not ")):
+                    return False
+            return True
+
+        board = {"MUSE_BOARD_M5STACK_STACKCHAN", "IDF_TARGET_ESP32S3", "SPIRAM", "MUSE_ENABLED",
+                 "HOMEHUB_LED_BACKEND_MUSE", "HOMEHUB_DAEMON_REQUESTS", "MUSE_VOICE_SESSION"}
+        ble_only = {"MUSE_GADGET_BLE_AUDIO", "MUSE_GADGET_BLE_STANDALONE", "MUSE_GADGET_BLE_SESSION",
+                    "MUSE_SESSION_IMAGE"}
+        options = {"MUSE_WASM_APPS": "apps", "MUSE_AVATAR_FACE": "avatar face", "MUSE_WAKEWORD_ENABLE": "wake word",
+                   "MUSE_SOUND_PLAY": "sound.play"}
+        model_id, model_name = "z" * 64, "~" * 128
+        common = ["-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1", "-DCONFIG_HOMEHUB_LED_BACKEND_MUSE=1",
+                  "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1", "-DCONFIG_MUSE_STACKCHAN_CAMERA=1",
+                  f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"']
+        built = 0
+        for ble in (False, True):
+            for mask in range(1 << len(options)):
+                chosen = {option for i, option in enumerate(options) if mask >> i & 1}
+                on = board | {"MUSE_STACKCHAN_CAMERA"} | chosen | (ble_only if ble else set())
+                if not all(holds(option, on) for option in chosen) or not holds("MUSE_STACKCHAN_CAMERA", on):
+                    continue
+                built += 1
+                profile = ", ".join([*(["BLE only"] if ble else []), *(options[o] for o in options if o in chosen)])
+                with self.subTest(profile=profile or "stock"):
+                    # Apps are the harness's own (apps=True); a BLE-only build's audio adds no command.
+                    defines = [*common, *(f"-DCONFIG_{option}=1" for option in sorted(
+                        chosen - {"MUSE_WASM_APPS"} | (ble_only - {"MUSE_GADGET_BLE_AUDIO"} if ble else set())))]
+                    lines = self.registrations(defines, "n" * 31, "d" * 31, ssid='\\"' * 32,
+                                               apps="MUSE_WASM_APPS" in chosen)
+                    for line in lines:
+                        commands = json.loads(line)["params"]["commands_v2"]
+                        self.assertEqual(set(commands["camera.capture"]["optional"]), {"resolution"})
+                        self.assertIn("camera.last_photo", commands)
+                        self.assertEqual("app.run" in commands, "MUSE_WASM_APPS" in chosen)
+                        self.assertEqual("sound.play" in commands, "MUSE_SOUND_PLAY" in chosen)
+                        self.assertEqual("display.show_image" in commands, ble)
+                    size = max(len(line) for line in lines)
+                    print(f"link.register, Stack-Chan camera, {profile or 'stock'}: {size} of {REGISTER_LIMIT} bytes")
+                    self.assertLessEqual(size + 5, REGISTER_LIMIT)
+        self.assertGreater(built, 8)
 
     def test_boot_never_takes_a_register_into_a_larger_buffer(self) -> None:
         # The registration prints into the first of 2048, 2560, ... 8192 bytes it fits, and the session holds

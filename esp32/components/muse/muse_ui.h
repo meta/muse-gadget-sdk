@@ -104,6 +104,22 @@ int muse_ui_image_bits(void);
 void muse_ui_image_done(void);
 bool muse_ui_image_draw(int x, int y, int w, int h, const uint16_t *pixels);
 void muse_ui_image_hide(void);
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+/* The Stack-Chan camera's preview, from any task: muse_ui_image_draw() of the photo on a black screen, as a picture
+ * of its own, up for show_ms; false, nothing drawn, under an app, a video's view or in a voice call, with
+ * current(token) false (its owner changed), or with the display not had within a second. Whatever draws a picture
+ * next (display.*, a session's image) wipes all of it first, its time on screen with it, muse_ui_image_preview_end()
+ * (an app or a video taking the screen) takes it down, and so do a voice call, a video's view opening and
+ * current(token) turning false (checked each frame);
+ * a cancel with muse_ui_image_hide_after(0) leaves it its time. */
+bool muse_ui_image_preview(int x, int y, int w, int h, const uint16_t *pixels, int show_ms,
+                           bool (*current)(uint32_t token), uint32_t token);
+void muse_ui_image_preview_end(void);
+/* Any task, no lock: the preview up now (if any) comes down at the next frame; a later one stays. */
+void muse_ui_image_preview_drop(void);
+/* A picture that didn't come (a failed download): what of it was drawn goes, but not a preview drawn since. */
+void muse_ui_image_abandon(void);
+#endif
 /* From any task: hide the image ms from now (display.show_image's showing),
  * from the frame tick; 0 or less cancels a pending hide. A new image's first
  * rectangle or any hide cancels it too. Logged on mg.image. */
@@ -127,6 +143,19 @@ void muse_ui_face_plain_set(uint16_t *px);
 const void *muse_ui_face_image(uint32_t *ver);
 /* Watcher camera mode: shows an on-screen shutter hint over the live image. */
 void muse_ui_camera_hint(bool visible);
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+/* The Stack-Chan camera's privacy notice, from any task: TAKING A PHOTO over
+ * everything on the screen (taking no touch) while the camera is on. It
+ * changes no caption and no state. show waits wait_ms at most for the display
+ * (false then, and before the UI is up). shown: a frame with it is on the
+ * panel and it hasn't been lost since; lost: the screen went dark or LVGL
+ * stopped for video, for good until the next show. hide takes it down,
+ * from the next frame if the display is busy. */
+bool muse_ui_camera_notice_show(int wait_ms);
+bool muse_ui_camera_notice_shown(void);
+void muse_ui_camera_notice_lost(void);
+void muse_ui_camera_notice_hide(void);
+#endif
 
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 /* Notification overlay card (wg1200.notify), callable from any task.

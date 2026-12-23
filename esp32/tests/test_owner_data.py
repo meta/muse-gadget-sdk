@@ -51,15 +51,16 @@ BUILDS = {
     "face-only pixel pack": ["CONFIG_MUSE_PIXEL_AVATAR"],
     "WG1200": ["CONFIG_MUSE_BOARD_WXM_WG1200"],
     "Muse UI, wake word and photo notes": ["CONFIG_MUSE_ENABLED", "CONFIG_MUSE_WAKEWORD_ENABLE", "CONFIG_MUSE_PHOTO_NOTES"],
+    "Stack-Chan camera": ["CONFIG_MUSE_ENABLED", "CONFIG_MUSE_STACKCHAN_CAMERA"],
 }
 
 HEADERS = ["esp_log.h", "esp_partition.h", "nvs.h", "freertos/FreeRTOS.h", "freertos/task.h", "muse_apps.h",
            "mg_glue.h", "muse_avatar.h", "wg1200_weather.h", "muse_wakeword_glue.h", "muse_settings.h",
-           "muse_restart.h"]
+           "muse_restart.h", "photo_store.h", "cJSON.h", "esp_err.h"]
 
 # The partitions an owner change erases: the owner's. Any other a table holds is the unit's or a vendor's
 # (MUSE_KEEP_PARTITIONS, or firmware state and NVS by subtype).
-OWNER_PARTITIONS = {"apps", "files", "mg_queue", "coredump"}
+OWNER_PARTITIONS = {"apps", "files", "mg_queue", "coredump", "photo"}   # photo: the Stack-Chan camera's
 APP_SUBTYPES = {"factory": 0x00, "test": 0x20, **{f"ota_{n}": 0x10 + n for n in range(16)}}
 DATA_SUBTYPES = {"ota": 0, "phy": 1, "nvs": 2, "coredump": 3, "nvs_keys": 4, "efuse": 5, "undefined": 6,
                  "esphttpd": 0x80, "fat": 0x81, "spiffs": 0x82, "littlefs": 0x83}
@@ -138,11 +139,16 @@ class OwnerDataWipe(unittest.TestCase):
                      "-o", str(exe)],
                     capture_output=True, text=True)
                 self.assertEqual(built.returncode, 0, built.stderr)
-                for args in ([], ["lookup"], ["mounted"], ["boot"], ["restart"], ["first"]):   # each its own run, as a boot is
+                for args in ([], ["lookup"], ["mounted"], ["boot"], ["restart"], ["first"], ["camera"],
+                             ["camera-unmarked"]):   # each its own run, as a boot is
                     ran = subprocess.run([str(exe), *args], capture_output=True, text=True, timeout=60,
                                          env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1"})
                     self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
                     self.assertTrue(ran.stdout.endswith("ok\n"), ran.stdout)
+                    if args == ["camera"] and "CONFIG_MUSE_STACKCHAN_CAMERA" in options:
+                        self.assertIn("the photo store closes before the wipe", ran.stdout)
+                    if args == ["camera-unmarked"] and "CONFIG_MUSE_STACKCHAN_CAMERA" in options:
+                        self.assertIn("a first setup unmarked keeps the photo closed", ran.stdout)
                     if not args and not options:
                         self.assertIn("a reset wipes apps=1 files=1 mg_queue=1", ran.stdout)
                 if options:

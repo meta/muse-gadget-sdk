@@ -66,6 +66,28 @@ static void invoke(const char *command) {
     snprintf(json, sizeof(json), "{\"method\":\"link.invoke\",\"id\":\"r1\",\"command\":\"%s\"}", command);
     handle_invoke_request(json, strlen(json), 13);
 }
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+// The Stack-Chan camera's build: the params each command's handler is given, as the session dispatches them.
+static char given_command[64];
+static int given;   // 0: none (null); 1: an object; 2: a number; 3: another kind
+static cJSON *handler(const char *command, cJSON *params, const char *, uint32_t) {
+    snprintf(given_command, sizeof(given_command), "%s", command);
+    given = !params ? 0 : cJSON_IsObject(params) ? 1 : cJSON_IsNumber(params) ? 2 : 3;
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddBoolToObject(result, "ok", true);
+    return result;
+}
+static int invoke_with(const char *command, const char *params) {
+    char json[256];
+    snprintf(json, sizeof(json), "{\"method\":\"link.invoke\",\"id\":\"r2\",\"command\":\"%s\",\"params\":%s}",
+             command, params);
+    given = -1;
+    given_command[0] = 0;
+    handle_invoke_request(json, strlen(json), 13);
+    assert(!strcmp(given_command, command));
+    return given;
+}
+#endif
 int main() {
     char *registration = build_register_json();
     assert(registration && strlen(registration) < 8192);
@@ -94,6 +116,17 @@ int main() {
     assert(health_calls == 1 && guide_calls == 1 && results.size() == 1);
     invoke("other.command");
     assert(results.size() == 2 && !cJSON_IsTrue(cJSON_GetObjectItem(results[1].result, "ok")));
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+    // camera.capture gets its params as they came, so the camera refuses a number, a string or an array rather
+    // than taking it for none (a full photo); every other command's that aren't an object are none, as before.
+    s_command_cb = handler;
+    assert(invoke_with("camera.capture", "320") == 2);
+    assert(invoke_with("camera.capture", "\"320x240\"") == 3 && invoke_with("camera.capture", "[1]") == 3);
+    assert(invoke_with("camera.capture", "{\"resolution\":\"320x240\"}") == 1);
+    assert(invoke_with("camera.capture", "null") == 3);   // the camera takes null for none (camera_photo.c)
+    assert(invoke_with("camera.last_photo", "320") == 0 && invoke_with("other.command", "[1]") == 0);
+    s_command_cb = nullptr;
+#endif
     for (auto &r : results) { free(r.request_id); cJSON_Delete(r.result); }
     puts("product hooks passed");
 }

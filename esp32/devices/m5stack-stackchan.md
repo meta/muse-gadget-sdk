@@ -85,6 +85,123 @@ Feetech bus servos consume ~300–500 mA when holding PID position. To ensure lo
 - Touch-to-talk: hold the on-screen mic.
 - Physical push-to-talk: press the lateral `PWR` button on the CoreS3.
 
+### 5. Camera
+The CoreS3's front camera, a GC0308 (0.3 MP), takes photos for Muse (`CONFIG_MUSE_STACKCHAN_CAMERA`, on in
+`devices/sdkconfig.muse-m5stack-stackchan`). Muse sees two commands:
+- **`camera.capture`** takes a photo and returns it as a base64 JPEG in the reply (`payload.data_base64`, with
+  `width`, `height`, `quality` and `bytes`), as the other camera boards do. 640x480, the sensor's full frame, by
+  default, and the command's description tells Muse to leave the size out unless the user asks for a smaller photo;
+  `"resolution": "320x240"` gives the frame halved each way (each pixel the mean of four), the size M5Stack's own
+  StackChan firmware uses. The JPEG has the highest quality, in steps of 5, that keeps it within 150 KB: the encoder
+  starts at 100 and steps down by 5 (95, 90 ... 20) until it fits; a photo that doesn't fit even at
+  20 is an error. The command's 30 s cover the capture (the sensor streams 1.5 s for auto exposure and white
+  balance to settle; the frame kept is the first in a buffer queued after that, and after the head has stopped),
+  the upload and the reply.
+- **`camera.last_photo`** returns the photo the robot kept, the same way, with `age_s` (seconds since it was
+  taken; `null` when the clock wasn't set and the robot has restarted since). It takes no photo.
+
+Where each photo goes:
+- **Muse's files:** `camera/photo.jpg` in the gadget's folder (`workspace/gadgets/devices/<gadget>/`, the folder
+  WebAssembly apps keep their state in), replaced each time, so Muse's other clients see it too. It goes over the
+  session the command came on, or not at all. The reply's `file` names it. An upload that fails or runs out of
+  time (it has until 22 s after the request) leaves the photo in the reply with `file` null and `upload_error`
+  saying why; the capture still succeeds. A command that fails replies with an error, a sentence saying why (the
+  camera busy, no token proof, the robot changing hands, what stopped the capture, and that the camera is off
+  until a restart when a failure left it so, as a first start of the camera that fails does).
+- **The robot:** one photo, in the `photo` partition of `partitions_muse_stackchan.csv` (152 KB at the end of the
+  16 MB, taken from `mg_queue`, which the Wi-Fi Stack-Chan doesn't use; nothing else moves). A new photo
+  replaces the last; a save cut short leaves none, never part of one. What a larger last photo left past the new
+  one (or past a save that failed) is erased just after the reply (a camera command meanwhile runs right after it).
+  A flash error during that erase leaves those old bytes until the next camera command's erase; a power cut, until
+  the next photo or an owner change (what's still to erase is kept in RAM). The reply's `stored` says whether it was
+  kept. The partition is wiped with the owner's other data when the robot changes hands. An owner change also stops
+  a photo under way at its next step (before the sensor powers up or leaves reset, while it streams, before the photo
+  is kept, before its upload opens, before and while it shows, before its reply is handed to the Muse connection);
+  an upload already opened goes on to the session it was bound to, and a reply already handed to the connection
+  follows the link's result rules (on Wi-Fi, that session; on a BLE device session, one reopened under the same
+  pairing within 10 s can carry it). Either may still reach the Muse that asked for it before the connection
+  closes, never another owner's. OTA keeps a board's
+  table, so a robot updated over the air from the shared table keeps no photo (`store_error`, and
+  `camera.last_photo`'s error, say its partition table has no photo partition) until it's flashed in full.
+
+On the robot:
+- **The privacy notice:** before the sensor leaves reset, the screen lights (a dark one too) and a red TAKING A
+  PHOTO shows at its top, over whatever is there (a reply, the menu, a call), until the sensor is back in reset. It
+  changes nothing under it, so a turn goes on. No photo is taken without it: a screen that doesn't light within
+  1.5 s (the notice counts only once it's on a lit screen), or goes dark while the sensor wakes, runs or goes back
+  into reset (Sleep now, or the robot powering off), ends the capture with an error. If the sensor can't be put
+  back into reset, the notice stays, the reply says so (a photo's `camera_warning`, a failure's error message), and
+  the camera stays off until a restart.
+- **The head stays still:** from the notice until the frame is kept (or the capture fails), the motion task changes
+  nothing: no new posture, whatever Muse's turn is doing (listening, thinking, speaking), no torque switched on or off
+  and the LEDs as they are, so the photo isn't blurred. A mode change (idle's settle and glance with it) or a wake
+  waits for the frame. A stall on the last move is still stopped, sleep and power-off still let go of the servos,
+  and so does a low battery. No frame counts until the motion task has taken the hold and 1.5 s more have passed
+  for the move under way to end (with the sensor's own 1.5 s, which run alongside). If whole frames came but the
+  head's wait kept them all out by the capture's limit, that's no photo ("the head didn't stop"); no whole frame,
+  or a stream that fails, is "camera sent no frame".
+- **The photo:** then the photo itself, the 640x480 frame halved to fill the 320x240 screen, for 10 s or until a
+  tap (or a talk press), then back to what was under it. The screen then times out as usual. In a voice call the
+  call keeps its screens, and so do an app and a video's view: the photo isn't shown (and doesn't surface after).
+  Neither is it while a picture of Muse's is still downloading (`display.draw_file`, `display.draw_url`, an image
+  from a session), whose rows so far it would wipe: the reply's `shown` is false. If Muse draws on the screen while
+  the photo shows (any `display.*` picture, an image from a session, an app or a video opening), the photo is wiped
+  completely first, its 10 s with it: nothing drawn shows over part of it (a frame the screen is drawing at that
+  instant can mix for that one frame; the next redraws all of it), and the new picture follows its own rules.
+- **Power:** the sensor is held in reset between captures (its line on the AW9523, as at boot) and esp_video's
+  frame buffers and the DVP controller exist only while a capture runs. esp_video itself starts at the first capture
+  and stays started until a restart: its sensor object, SCCB device, DVP port and video device (small records, not
+  measured) and the LCD_CAM clock. It isn't torn down after each photo because esp_video 2.0.1's teardown ignores
+  an SCCB removal the bus refuses (the device stays, its handle lost) and ESP-IDF 6.0.3's DVP deinit takes the
+  LCD_CAM clock's reference instead of releasing it; esp_video 2.0.1 also can't undo a start that fails part-way, so
+  a first start that fails keeps the camera off until a restart, and a sensor it didn't find stays not found until
+  then (each capture still shows the notice and says so; it isn't looked for again). The first capture turns the camera's LDOs on (as the BSP's
+  `bsp_camera_start()` does, with its errors returned rather than aborting) and they stay on: the BSP's own camera
+  "off" only lowers ALDO3 to 0.5 V, under a sensor whose SCCB pins share the bus with the touch panel, the AXP2101
+  and both expanders.
+
+Limits:
+- **Command list:** link.register, the list of commands the gadget registers with Muse, must fit 8,192 bytes, or
+  the gadget can't register with Muse. With the size test's longest legal names and network fields
+  (`tests/test_link_device_description.py`, which measures every build the camera can be in), the stock Stack-Chan
+  with the camera (and `sound.play`, on by default) registers 4,566 bytes, and 5,571 with the avatar face and the
+  wake word too. With WebAssembly apps it's 8,139 bytes: Kconfig leaves `sound.play` out of that build, and turns
+  the camera off in a build with apps beside the avatar face or the wake word. Any of the three takes it over (8,376
+  to 9,144 bytes). More commands later may need that limit raised.
+- One camera command at a time: another while one runs gets an error saying the camera is busy. The upload takes its turn with a WebAssembly
+  app's whole-file write (`app.put`): one that finds the other under way reports it busy.
+- A capture takes up to about 2.5 MB of PSRAM while the sensor streams: esp_video's two frame buffers, the DVP
+  driver's own full-frame spare and the kept frame's copy, 614,400 bytes each. The DVP driver is ESP-IDF's
+  (`CONFIG_CAM_CTRL_DVP_ENABLE` off in the overlay), which DMAs each frame straight into a PSRAM buffer, so its
+  internal RAM is small: about 2 KB of DMA descriptors (151 of 12 bytes) and its controller. esp_cam_sensor's own S3
+  driver receives into a buffer of internal RAM and copies it out with a task; the default 32 KB isn't there in one
+  piece on a running robot, and at a size that fits the copy fell behind and tore the photo. Encoding the JPEG takes
+  about 10 KB of internal RAM after that (Espressif's figure). Short of memory, the capture fails with a memory error,
+  and the log line, written where it failed, gives the internal DMA heap's free bytes and largest block and PSRAM's
+  largest block. The camera commands' 8 KB task (its stack in PSRAM) is made at the first and kept.
+- The sensor runs at half its pixel clock, about 7.8 fps (its table's 16 fps halved; about 10 frames in the 1.5 s
+  settle): at the full 20 MHz each line came in at 20 MB/s, and the DMA into PSRAM, which the code (run from PSRAM)
+  and Wi-Fi share, lost bytes from most frames while the robot was busy, so most photos had a damaged band;
+  Espressif's esp32-camera notes that YUV or RGB into PSRAM may miss data with Wi-Fi on. The divider (page 0, 0x28 =
+  0x11) and the exposure steps, which count rows and so are halved to keep full speed's exposure times (anti-flicker
+  63 rows for 50 Hz, levels 315; the table's minimum, 4 rows, stays, so the shortest exposure, in very bright light,
+  is twice as long), are set after each open, as the sensor's init table resets them, and read back (the AEC switch by
+  its enable bit): a sensor that doesn't take them fails the capture rather than stream at the full rate. The
+  anti-flicker step stays the table's 50 Hz one.
+- ESP-IDF's DVP driver reports a whole frame for YUYV whatever reached the buffer, so each buffer's last byte is
+  marked before it's queued (0x00 and 0xFF in turn, written through the cache): a frame that still ends on its mark
+  lost bytes (the DMA stops at the frame's end, VSYNC) and is dropped and taken again, and the log says how many were.
+  A frame that lost none but gained bytes, or two merged across a missed VSYNC, still isn't detected; nor is one
+  damaged in place without losing bytes.
+- The JPEG is encoded in software: the ESP32-S3 has no JPEG encoder, and the GC0308 has no JPEG output (its driver's
+  mode here sends YUYV). The encoder is Espressif's `esp_new_jpeg` from the ESP Component Registry, pinned to 1.0.2, a prebuilt
+  library (no source) that takes the sensor's YUYV directly, optimized for the S3 (Espressif quotes about 13 fps
+  for 640x480 at quality 60). It's what Espressif ships for this, the repository already pins
+  prebuilt Espressif components (`esp-sr`, `bmi270_sensor`), and its license allows use on Espressif chips only,
+  which is all this firmware runs on. A source encoder would have to be fetched and checked like libopus, and
+  the small ones take RGB only, so a colour conversion first, without the S3 optimizations.
+- There's no flash LED.
+
 ---
 
 ## Building from Source

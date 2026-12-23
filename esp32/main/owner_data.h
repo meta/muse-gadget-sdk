@@ -80,6 +80,11 @@ bool owner_data_late_owed(void);
 /* At boot, after NVS and before anything mounts these partitions: a wipe the
  * last run left marked starts again. */
 void owner_data_resume(void);
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+/* True while an owner change still owes the data partition named label its raw erase: from the forget's mark until
+ * the wipe has erased it, a wipe owner_data_resume() started again included. A mark that can't be read is owed. */
+bool owner_data_raw_owed(const char *label);
+#endif
 
 /* True when the last forget failed only because NVS had no room for a mark: erasing more of the last owner's
  * entries (the pairing's credentials) makes it. */

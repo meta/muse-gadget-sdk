@@ -36,6 +36,17 @@ dependencies:
     version: ">=1.5.0,<2.0.0"
     rules:
       - if: "target == esp32s3"
+  # The Stack-Chan camera (CONFIG_MUSE_STACKCHAN_CAMERA, components/muse/boards/stackchan_camera.c) relies on
+  # these two as they are at 2.0.1: their start (kept until a restart), the GC0308's table, the DVP device's
+  # buffers. The BSP's esp_video ~2.0 would take any 2.0.x.
+  espressif/esp_video:
+    version: "==2.0.1"
+    rules:
+      - if: '$CONFIG{MUSE_SW_JPEG_ENCODER} == "y"'
+  espressif/esp_cam_sensor:
+    version: "==2.0.1"
+    rules:
+      - if: '$CONFIG{MUSE_SW_JPEG_ENCODER} == "y"'
   idf:
     version: ">=5.1"
   # The Waveshare P4 3.5's and 4.3's Wi-Fi and BLE are on their ESP32-C6, over SDIO.

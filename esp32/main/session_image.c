@@ -86,7 +86,11 @@ static void on_drawn(const image_fetch_result_t *r, void *user)
         }
     } else {
         /* What arrived of a broken download isn't the picture: back at once. */
+#if CONFIG_MUSE_STACKCHAN_CAMERA
+        muse_ui_image_abandon();   /* a camera preview drawn since isn't this download's */
+#else
         led_status_show_animation();
+#endif
     }
     taskENTER_CRITICAL(&s_mux);
     simg_on_drawn(&s_run, r->ok, (unsigned)r->bytes, r->width, r->height, r->scale, r->ms,

@@ -123,3 +123,8 @@ void muse_wakeword_set_enabled(bool on);
 void muse_settings_set_photo_notes(bool on);
 void muse_settings_set_voice_notes(bool on);
 void muse_restart_set_pre(void (*fn)(void));
+/* photo_store.h (CONFIG_MUSE_STACKCHAN_CAMERA) */
+void photo_store_close(void);
+void photo_store_reopen(void);
+/* cJSON.h, as main/camera_photo.h (CONFIG_MUSE_STACKCHAN_CAMERA) names it */
+typedef struct cJSON cJSON;

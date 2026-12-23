@@ -196,6 +196,7 @@ typedef enum {
     NOISE_TASK_USER = 0,    // a user action (noise_ctrl_user_action)
     NOISE_TASK_WAIT_FACE,   // the avatar face: a look owed (mg_face.c)
     NOISE_TASK_WAIT_IMAGE,  // the picture test: Muse asked for a picture (session_image.c)
+    NOISE_TASK_WAIT_PHOTO,  // the Stack-Chan camera: a photo taken, kept or sent (camera_photo.c)
     NOISE_TASK_KINDS,
 } noise_task_t;
 #define NOISE_CTRL_USER_TASK_MS (2 * 60 * 1000)

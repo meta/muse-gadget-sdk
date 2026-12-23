@@ -75,7 +75,8 @@ The component's files:
 - `muse_apps.c`: app task, lifecycle, events, operations (`EV_DONE`), timers,
   frames, memory budget, manifest, commands and console lines.
 - `muse_apps_vm.c`: background VM requests over Link's session, including
-  `app.run` downloads, reads and writes.
+  `app.run` downloads, reads and writes (a file written whole goes through
+  `components/muse/muse_vm_upload.h`, which the Stack-Chan's camera shares).
 - API modules: `muse_apps_sys.c` (`sys_*`, `muse_*`), `muse_apps_ui.c`
   (`ui_*`: objects, properties, styles, animation, images),
   `muse_apps_lvgl.c`, `muse_apps_lvgl_cb.c` (callbacks) and
