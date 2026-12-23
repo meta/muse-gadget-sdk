@@ -60,7 +60,7 @@ MUSE_HARNESS = r'''
 #define MUSE_BTN_ENTER (1u << 8)
 #define MUSE_BTN_ESCAPE (1u << 9)
 typedef int gpio_num_t;
-typedef struct { gpio_num_t gpio; bool active_high; bool pressed; uint8_t stable; uint32_t up_seq; } muse_gpio_button_t;
+typedef struct { gpio_num_t gpio; bool active_high; bool pressed; bool held_at_init; uint8_t stable; uint32_t up_seq; } muse_gpio_button_t;
 static int64_t clock_us;
 static int level;                       /* the button's pin */
 static bool per_pin;                    /* a board with several keys: each pin its own level (pin_level) */

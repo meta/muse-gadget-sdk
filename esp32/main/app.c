@@ -1784,11 +1784,13 @@ static bool gadget_commit_prepare(bool token_only, const char *access_token,
 #endif
 
 #if !CONFIG_MUSE_GADGET_BLE_AUDIO
+static bool store_pixel_pair_id(void);
 // A Wi-Fi setup's commit from its staged mark's "commit" on (commit_setup(), or a boot that finds it cut short): what
 // was set by hand goes, then the setup marker, then the staged mark. False: not all of it, and the mark stays for the
 // next boot to finish.
 static bool finish_staged_commit(const char *why) {
     if (!owner_change_forget(why, true, false)) return false;   // no phone connected at boot: all bonds go
+    if (!store_pixel_pair_id()) return false;
     if (!config_mark_setup_complete()) return false;
     (void)config_erase_key(SETUP_STAGED_KEY);   // committed: the marker wins over it at boot
     passcode_forget(why);
@@ -1805,6 +1807,30 @@ static void setup_committed(void) {
 #if CONFIG_HOMEHUB_VOICE
     voice_chat_refresh();
 #endif
+}
+
+/* Keep a compiler-visible write when clearing temporary pairing material. */
+static void setup_zeroize(void *data, size_t size) {
+    volatile unsigned char *bytes = data;
+    while (size--) *bytes++ = 0;
+}
+
+/* A new pairing gets a new local-pack identity. Token refresh leaves it in
+ * place, so local assets survive credential rotation and a reboot. */
+static bool store_pixel_pair_id(void) {
+    static const char digits[] = "0123456789abcdef";
+    uint8_t id[32];
+    char text[65];
+    esp_fill_random(id, sizeof(id));
+    for (size_t i = 0; i < sizeof(id); i++) {
+        text[2 * i] = digits[id[i] >> 4];
+        text[2 * i + 1] = digits[id[i] & 0x0f];
+    }
+    text[sizeof(text) - 1] = '\0';
+    bool ok = config_set_str(CONFIG_PIXEL_PAIR_ID_KEY, text);
+    setup_zeroize(id, sizeof(id));
+    setup_zeroize(text, sizeof(text));
+    return ok;
 }
 
 // Runs under the pairing lock (link_pairing_commit_provisioning). The setup
@@ -1852,6 +1878,7 @@ static bool commit_setup(void) {
     // A first setup forgets what was set by hand before it, on every image, before the marker, so a cut never leaves
     // it beside the new setup; a failed erase fails the setup.
     if (!resetup && !owner_change_forget("Link setup", true, false)) return false;
+    if (!store_pixel_pair_id()) return false;
     if (!config_mark_setup_complete()) return false;
     // Closing a re-setup's journal is the commit point; from here the old
     // tokens and proof key are gone.
@@ -5755,7 +5782,11 @@ static void on_button_short_press(void) {
         return;
     }
 
+#if CONFIG_HOMEHUB_DAILY_WAKE_REFRESH
+    daily_wake_refresh_press(button_press_held_at_start());   // the daily wake's refresh (daily_wake.h)
+#else
     ESP_LOGI(TAG, "button short-press ignored; setup already complete");
+#endif
 }
 
 #if CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE
