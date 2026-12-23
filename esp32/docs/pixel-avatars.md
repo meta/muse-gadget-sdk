@@ -101,13 +101,18 @@ packs use the same parser, cache replacement, playback and default avatar
 fallback as the existing pack source.
 
 Open **Settings > Avatar > Source**. Select **Built-in**, **My Muse**, or
-**Local Pixel Pack**. If the local pack is unavailable, the gadget shows the
+**Local Pixel Pack**. Selecting **Local Pixel Pack** also turns the pixel
+appearance on. If the local pack is unavailable, the gadget shows the
 built-in avatar.
 
 Over USB, `pixel.source=local` selects the local pack. Use
 `pixel.source=avatar` to return to the previous Built-in or My Muse selection.
+Neither command changes the pixel appearance that `pixel.on` and `pixel.off`
+set.
 A local pack uses its own cache file and does not depend on
 My Muse, the avatar source setting, a network connection or a My Muse image.
+**Clear saved avatar** removes the local pack with the My Muse avatar, and so
+does unpairing.
 The gadget creates a random identifier for each completed pairing. It keeps
 that identifier across reboots and token refreshes. A new pairing gets a new
 identifier, so a pack from an earlier owner does not match. Wi-Fi and pairing

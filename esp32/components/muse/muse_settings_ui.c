@@ -3777,7 +3777,9 @@ static int avatar_source_choice(void) {
 static void on_avatar_source_choice(lv_event_t *e) {
     int choice = (int)(intptr_t)lv_event_get_user_data(e);
     bool local = choice == AVATAR_CHOICE_LOCAL;
-    if (local != muse_pixel_avatar_local_source() && !muse_pixel_avatar_select_local_source(local)) {
+    /* Choosing the local pack shows it: the pixel style goes on with it. */
+    if ((local != muse_pixel_avatar_local_source() && !muse_pixel_avatar_select_local_source(local)) ||
+        (local && !muse_pixel_avatar_set_enabled(true))) {
         set_text(s_avatar_source_error, "Could not save avatar source");
         return;
     }

@@ -36,7 +36,9 @@ static void pixel_owner_changed(const char *key) {
     if(!strcmp(key,"rp_open") || !strcmp(key,"tok_update")) {
         muse_pixel_avatar_journal_changed();return;
     }
-    const char *keys[]={"refresh_token","access_token","auth_token","node_id","noise_host","vm_url","setup_complete","avatar_vm",CONFIG_PIXEL_PAIR_ID_KEY};
+    /* Not CONFIG_PIXEL_PAIR_ID_KEY: a new pairing writes it with setup_complete, and the pixel probe creating
+     * one for an older pairing changes no owner. */
+    const char *keys[]={"refresh_token","access_token","auth_token","node_id","noise_host","vm_url","setup_complete","avatar_vm"};
     for(unsigned i=0;i<sizeof(keys)/sizeof(keys[0]);i++) {
         if(!strcmp(key,keys[i])) {
             /* Per-key writes inside an open journal are provisional. Fence

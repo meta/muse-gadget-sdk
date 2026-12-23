@@ -326,7 +326,7 @@ static void local_owner_update(owner_result_t have,const uint8_t owner[32],unsig
 }
 static bool matches_locked(const model_t *model) {
     if(model && model->local) {
-        return atomic_load(&s_local_source) && s_have_local_owner &&
+        return !s_clear_pending && atomic_load(&s_local_source) && s_have_local_owner &&
             !memcmp(model->owner,s_local_owner,32) && !memcmp(model->view.pack.source_key,s_local_owner,32);
     }
     if(atomic_load(&s_local_source))return false;
@@ -339,7 +339,7 @@ static bool context_locked(unsigned epoch,const uint8_t owner[32]) {
         avatar_pixel_source();
 }
 static bool local_context_locked(unsigned epoch,const uint8_t owner[32]) {
-    return epoch==s_epoch && s_have_local_owner && !memcmp(owner,s_local_owner,32);
+    return epoch==s_epoch && !s_clear_pending && s_have_local_owner && !memcmp(owner,s_local_owner,32);
 }
 /* Cache mutex is held, but invalidation can revoke visibility immediately.
  * Validation and pointer replacement are one operation under s_guard. */
@@ -536,26 +536,16 @@ bool muse_pixel_avatar_set_enabled(bool enabled) {
     return true;
 }
 bool muse_pixel_avatar_select_local_source(bool local) {
-    bool previous=atomic_load(&s_local_source);
     const char *value=local?"local":"avatar";char saved[8]={0};
     if(!config_set_str("pix_pack_src",value) || !config_get_str("pix_pack_src",saved,sizeof(saved)) || strcmp(saved,value))return false;
-    bool enabled_changed=false;
-    if(local) {
-        memset(saved,0,sizeof(saved));
-        if(!config_set_str("pixel_style","1") || !config_get_str("pixel_style",saved,sizeof(saved)) || strcmp(saved,"1")) {
-            (void)config_set_str("pix_pack_src",previous?"local":"avatar");
-            return false;
-        }
-        enabled_changed=!atomic_exchange(&s_selected,true);
-    }
-    bool changed=atomic_exchange(&s_local_source,local)!=local;
-    if(changed || enabled_changed)muse_pixel_avatar_source_changed();
+    if(atomic_exchange(&s_local_source,local)!=local)muse_pixel_avatar_source_changed();
     return true;
 }
+/* Clear saved avatar (and unpairing): both packs go, the shown one now, their files
+ * in the worker's JOB_CLEAR; no install begins or commits until that is done. */
 void muse_pixel_avatar_clear(void) {
     portENTER_CRITICAL(&s_guard);
     s_clear_pending=true;s_have_identity=false;s_identity_required=false;s_clear_epoch=++s_epoch;model_t *old=replace_locked(NULL);
-    if(old && old->local) {s_model=old;old=NULL;}
     atomic_fetch_or(&s_jobs,JOB_CLEAR|JOB_RELOAD);
     portEXIT_CRITICAL(&s_guard);release_model(old);kick();
 }
@@ -589,7 +579,7 @@ static void worker_step(worker_state_t *state) {
 #endif
     /* A hidden pack and a known owner need no probe until a job requests one. */
     portENTER_CRITICAL(&s_guard);
-    bool settled=local?s_have_local_owner:(s_have_owner && !s_clear_pending);
+    bool settled=(local?s_have_local_owner:s_have_owner) && !s_clear_pending;
     portEXIT_CRITICAL(&s_guard);
     if(settled && !atomic_load(&s_jobs) && (!atomic_load(&s_selected) || (!local && !pixel_source())))return;
     portENTER_CRITICAL(&s_guard);
@@ -620,7 +610,7 @@ static void worker_step(worker_state_t *state) {
         portEXIT_CRITICAL(&s_guard);
     }
     portENTER_CRITICAL(&s_guard);
-    bool valid_probe=probe_epoch==s_epoch && (local || !s_clear_pending);
+    bool valid_probe=probe_epoch==s_epoch && !s_clear_pending;
     bool changed=false;model_t *old=NULL;
     if(!local && valid_probe && have!=OWNER_UNAVAILABLE) {
         bool valid=have==OWNER_VALID;
@@ -636,8 +626,7 @@ static void worker_step(worker_state_t *state) {
     }
     unsigned epoch=s_epoch;
     bool loaded=matches_locked(s_model);
-    bool can_load=local ? s_have_local_owner && atomic_load(&s_selected)
-                        : s_have_owner && !s_clear_pending && atomic_load(&s_selected) && pixel_source();
+    bool can_load=!s_clear_pending && atomic_load(&s_selected) && (local ? s_have_local_owner : s_have_owner && pixel_source());
     if(!atomic_load(&s_selected) || (!local && !pixel_source())) {
         if(!old)old=replace_locked(NULL);
         loaded=false;
@@ -757,7 +746,8 @@ static void demand(void) {}
 static bool worker_wanted(void) {
     if(atomic_load(&s_jobs) || atomic_load(&s_wanted) || atomic_load(&s_uploading))return true;
     if(!atomic_load(&s_selected) || atomic_load(&s_nopack))return false;
-    portENTER_CRITICAL(&s_guard);bool loaded=s_have_owner && !s_clear_pending && matches_locked(s_model);portEXIT_CRITICAL(&s_guard);
+    /* matches_locked holds the shown source's own owner: the pairing's for a local pack. */
+    portENTER_CRITICAL(&s_guard);bool loaded=matches_locked(s_model);portEXIT_CRITICAL(&s_guard);
     return !loaded;
 }
 static void demand(void) {
@@ -789,11 +779,7 @@ static atomic_bool s_wanted;
 static bool worker_wanted(void) {
     if(atomic_load(&s_wanted) || (atomic_load(&s_jobs)&JOB_CLEAR))return true;
     if(!atomic_load(&s_selected))return false;
-    portENTER_CRITICAL(&s_guard);
-    bool local=atomic_load(&s_local_source);
-    bool loaded=local ? s_have_local_owner && matches_locked(s_model)
-                      : s_have_owner && !s_clear_pending && matches_locked(s_model);
-    portEXIT_CRITICAL(&s_guard);
+    portENTER_CRITICAL(&s_guard);bool loaded=matches_locked(s_model);portEXIT_CRITICAL(&s_guard);
     return !loaded;
 }
 /* A pixel command: the worker started, and its first pass (the owner, the
@@ -846,12 +832,7 @@ void muse_pixel_avatar_start(void) {
     char selected[8]={0},source[8]={0};config_get_str("pixel_style",selected,sizeof(selected));
     config_get_str("pix_pack_src",source,sizeof(source));
     atomic_store(&s_local_source,!strcmp(source,"local"));
-    bool enabled=!strcmp(selected,"1");
-    if(atomic_load(&s_local_source) && !enabled) {
-        (void)config_set_str("pixel_style","1");
-        enabled=true;
-    }
-    atomic_store(&s_selected,enabled);atomic_store(&s_ready,true);kick();
+    atomic_store(&s_selected,!strcmp(selected,"1"));atomic_store(&s_ready,true);kick();
 }
 static bool parse_hex(const char *text,uint8_t out[32]) {
     if(strlen(text)!=64)return false;
@@ -878,9 +859,9 @@ static bool begin(size_t size,const uint8_t source[32],bool local) {
     bool aside=size<=MUSE_PIXEL_PACK_MAX && clip_aside(size+RESERVE+1);
     upload_lock();upload_release();
     portENTER_CRITICAL(&s_guard);
-    bool ok=local ? s_have_local_owner && !memcmp(source,s_local_owner,32)
-                  : !s_clear_pending && s_have_owner && s_have_identity &&
-                    avatar_pixel_source() && !memcmp(source,s_identity,32);
+    bool ok=!s_clear_pending && (local ? s_have_local_owner && !memcmp(source,s_local_owner,32)
+                                       : s_have_owner && s_have_identity && avatar_pixel_source() &&
+                                         !memcmp(source,s_identity,32));
     if(ok) {
         s_upload_epoch=s_epoch;s_upload_local=local;memcpy(s_upload_identity,source,32);
         memcpy(s_upload_owner,local?s_local_owner:s_owner,32);

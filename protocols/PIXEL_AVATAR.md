@@ -183,8 +183,9 @@ installer replaces the header source key, recalculates the header CRC, validates
 the bound pack, and uses `pixel.local.begin` with the same chunk and commit
 commands. The payload and payload CRC remain unchanged. This path keeps the
 existing ownership check and atomic cache replacement. Select `Local Pixel
-Pack` in Avatar settings, or use `pixel.source=local`. Use `pixel.source=avatar`
-to return to the existing avatar-bound source.
+Pack` in Avatar settings, or use `pixel.source=local` with `pixel.on`. Use
+`pixel.source=avatar` to return to the existing avatar-bound source. A clear of
+the saved avatar removes the local pack too.
 
 When you omit `--source-key`, the root compiler creates a local content digest.
 That digest is not the gadget's source key.

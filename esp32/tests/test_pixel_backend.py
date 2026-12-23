@@ -426,8 +426,8 @@ int main(int argc,char **argv) {
         atomic_store(&fail_secure_draw,false);
         assert(pairing_key_read(owner)==OWNER_VALID && atomic_load(&pairing_id_present));
         atomic_store(&personal,false);atomic_store(&style,false);muse_pixel_avatar_identity_unavailable();muse_pixel_avatar_start();
-        assert(muse_pixel_avatar_select_local_source(true));
-        assert(atomic_load(&style) && atomic_load(&s_selected));   /* choosing Local enables rendering atomically */
+        assert(muse_pixel_avatar_select_local_source(true) && !atomic_load(&style));   /* the source alone: the style as it was */
+        assert(muse_pixel_avatar_set_enabled(true) && atomic_load(&style) && atomic_load(&s_selected));   /* Settings' Local choice */
         assert(muse_pixel_avatar_console("pixel.local.assets") && strstr(last_control,"@pixel_local_assets "));
         assert(pairing_key_read(owner)==OWNER_VALID && atomic_load(&owner_reads)==reads);
         uint8_t *local=malloc(asset_size),*bad=malloc(asset_size);assert(local && bad);
@@ -441,6 +441,51 @@ int main(int argc,char **argv) {
         muse_pixel_avatar_invalidate();worker_step(&state);worker_step(&state);assert(!muse_pixel_avatar_acquire());assert(access(PIXEL_LOCAL_FILE,F_OK)!=0);
         assert(atomic_load(&wifi_on) && atomic_load(&owner_reads)==reads);
         free(local);free(bad);
+    } else if(!strcmp(which,"local_no_enable")) {
+        /* install --source local --no-enable: the source is chosen and the pixel style stays as it was, through a
+         * restart too; pixel.off with the local source holds through a restart. */
+        muse_pixel_avatar_start();assert(muse_pixel_avatar_console("pixel.off"));
+        assert(muse_pixel_avatar_console("pixel.source=local") && !strcmp(last_control,"@pixel_source ok\n"));
+        assert(!strcmp(pixel_pack_source,"local") && !atomic_load(&style) && !atomic_load(&s_selected));
+        muse_pixel_avatar_start();assert(muse_pixel_avatar_local_source() && !atomic_load(&style) && !atomic_load(&s_selected));
+        assert(muse_pixel_avatar_console("pixel.on") && atomic_load(&style) && atomic_load(&s_selected));
+        assert(muse_pixel_avatar_console("pixel.off"));muse_pixel_avatar_start();
+        assert(muse_pixel_avatar_local_source() && !atomic_load(&style) && !atomic_load(&s_selected));
+    } else if(!strcmp(which,"local_clear")) {
+        /* Clear saved avatar with a local pack shown: the shown pack, its file and an install open at the clear go
+         * together, no install starts before the clear is done, and one after it works. */
+        uint8_t owner[32];assert(pairing_key_read(owner)==OWNER_VALID);
+        muse_pixel_avatar_start();assert(muse_pixel_avatar_select_local_source(true) && muse_pixel_avatar_set_enabled(true));
+        assert(muse_pixel_avatar_console("pixel.local.assets"));
+        uint8_t *local=malloc(asset_size);assert(local);memcpy(local,asset_a,asset_size);rebind_local(local,owner);
+        upload_local(local);assert(commit());live_is(local);local_disk_is(local);
+        upload_local(local);   /* an install open when the clear comes */
+        muse_pixel_avatar_clear();assert(!muse_pixel_avatar_acquire());assert(!commit());
+        assert(!begin(asset_size,owner,true));   /* the clear not done yet: no new install */
+        worker_state_t state={1,0};worker_step(&state);
+        assert(!s_clear_pending && !muse_pixel_avatar_acquire() && access(PIXEL_LOCAL_FILE,F_OK)!=0);
+        upload_local(local);assert(commit());live_is(local);local_disk_is(local);
+        free(local);
+#if PIXEL_WORKER_PARKS
+    } else if(!strcmp(which,"local_parks")) {
+        /* A shown local pack on a parking build: the worker parks once it's loaded, after the install and after a
+         * cold boot that reads it from its file. */
+        uint8_t owner[32];assert(pairing_key_read(owner)==OWNER_VALID);
+        strcpy(pixel_pack_source,"local");muse_pixel_avatar_start();assert(atomic_load(&s_running));
+        uint8_t *local=malloc(asset_size);assert(local);memcpy(local,asset_a,asset_size);rebind_local(local,owner);
+        assert(muse_pixel_avatar_console("pixel.local.assets"));upload_local(local);assert(commit());live_is(local);
+        for(int boot=0;boot<2;boot++) {
+            if(boot) {   /* the cold boot: nothing in memory, the pack in its file */
+                portENTER_CRITICAL(&s_guard);model_t *old=replace_locked(NULL);s_have_local_owner=false;s_local_owner_known=false;portEXIT_CRITICAL(&s_guard);
+                release_model(old);muse_pixel_avatar_start();assert(atomic_load(&s_running));
+            }
+            pthread_t t;
+            for(int i=0;i<4 && atomic_load(&s_running);i++) {assert(!pthread_create(&t,NULL,queued_job,NULL));assert(!pthread_join(t,NULL));}
+            live_is(local);assert(!atomic_load(&s_running) && atomic_load(&task_state)==eSuspended);
+            assert(!muse_pixel_avatar_poll() && atomic_load(&task_state)==eDeleted && !atomic_load(&internal_blocks));
+        }
+        free(local);
+#endif
     } else if(!strcmp(which,"version2_install")) {
         muse_pixel_avatar_start();muse_pixel_avatar_identity(key_a);
         worker_state_t state={1,0};worker_step(&state);assert(!s_model);
@@ -964,6 +1009,18 @@ class PixelBackend(unittest.TestCase):
 
     def test_local_pack_source_works_without_avatar_sync(self):
         self.run_case('local_pairing', snapshot='face-psram')
+
+    def test_local_source_keeps_the_pixel_style_through_a_restart(self):
+        for snapshot in (1, 'face-psram'):
+            with self.subTest(snapshot=snapshot):
+                self.setUp()
+                self.run_case('local_no_enable', snapshot=snapshot)
+
+    def test_clear_removes_the_shown_local_pack_and_fences_its_installs(self):
+        self.run_case('local_clear')
+
+    def test_a_shown_local_pack_lets_the_worker_park(self):
+        self.run_case('local_parks', snapshot='face-psram')
 
     def test_initial_task_creation_failure_retries_without_cloud_callback(self):
         self.run_case('start_retry', prepare=True)
