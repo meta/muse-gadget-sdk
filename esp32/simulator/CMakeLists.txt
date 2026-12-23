@@ -545,17 +545,25 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     set_tests_properties(muse_latest_reply PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
     # CJK beside the screen language's letters on reply pages and the home's state line: a Brazilian Portuguese
-    # build with Unifont's CJK and a Vietnamese one with Noto's. The CJK fonts are data: built once each.
+    # build with Unifont's CJK, a Vietnamese one with Noto's, and a Portuguese ESP-Mosaico one with its 24 px Korean
+    # (CONFIG_MUSE_CJK_FONT_24). The CJK fonts are data: built once each.
     add_library(muse_sim_cjk_unifont OBJECT "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_16.c")
     add_library(muse_sim_cjk_noto OBJECT "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_noto_16.c")
-    foreach(cjk_font muse_sim_cjk_unifont muse_sim_cjk_noto)
+    add_library(muse_sim_cjk_24 OBJECT "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_24.c")
+    foreach(cjk_font muse_sim_cjk_unifont muse_sim_cjk_noto muse_sim_cjk_24)
         target_link_libraries(${cjk_font} PRIVATE ${MUSE_SIM_LVGL_TARGET})
     endforeach()
-    foreach(lang pt vi)
+    foreach(lang pt vi pt24)
+        set(lang_board "")
         if(lang STREQUAL "pt")
             set(lang_fonts pt_14 pt_16 pt_20 pt_28)
             set(lang_defs CONFIG_MUSE_UI_LANG_PT_BR=1)
             set(cjk_font muse_sim_cjk_unifont)
+        elseif(lang STREQUAL "pt24")
+            set(lang_fonts pt_14 pt_16 pt_20 pt_28)
+            set(lang_defs CONFIG_MUSE_UI_LANG_PT_BR=1 CONFIG_MUSE_CJK_FONT_24=1)
+            set(cjk_font muse_sim_cjk_24)
+            set(lang_board ";MUSE_SIM_BOARD=mosaico")
         else()
             set(lang_fonts vi_14 vi_20 vi_28)
             set(lang_defs CONFIG_MUSE_UI_LANG_VI=1 CONFIG_MUSE_CJK_FONT_NOTO=1)
@@ -575,7 +583,8 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         endif()
         add_test(NAME muse_cjk_lang_${lang} COMMAND muse_cjk_lang_${lang}_test)
         set_tests_properties(muse_cjk_lang_${lang} PROPERTIES
-            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1${lang_board}"
+            TIMEOUT 30)
     endforeach()
     find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
     add_executable(muse_ring_clip_test tests/muse_ring_clip_harness.c)
