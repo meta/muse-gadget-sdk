@@ -358,6 +358,10 @@ menu "Muse"
             bool "Waveshare ESP32-S3-Touch-LCD-3.5 (ESP32-S3, 480x320 touch LCD, ES8311 speaker and mic)"
             depends on IDF_TARGET_ESP32S3
 
+        config MUSE_BOARD_WAVESHARE_S3_LCD_35B
+            bool "Waveshare ESP32-S3-Touch-LCD-3.5B-C (ESP32-S3, 320x480 AXS15231B touch LCD, ES8311 speaker and mic)"
+            depends on IDF_TARGET_ESP32S3
+
         config MUSE_BOARD_VIRTUAL_DISPLAY
             bool "Virtual display, seen only through the cable mirror (any ESP32-S3 with PSRAM)"
             depends on IDF_TARGET_ESP32S3
@@ -470,6 +474,7 @@ menu "Muse"
         default "waveshare_s3_lcd19" if MUSE_BOARD_WAVESHARE_S3_LCD19
         default "spotpear_esp32_ai_128" if MUSE_BOARD_SPOTPEAR_ESP32_AI_128
         default "waveshare_s3_lcd_35" if MUSE_BOARD_WAVESHARE_S3_LCD_35
+        default "waveshare_s3_lcd_35b" if MUSE_BOARD_WAVESHARE_S3_LCD_35B
         default "virtual_display" if MUSE_BOARD_VIRTUAL_DISPLAY
         default "opengnd_sku01" if MUSE_BOARD_OPENGND_SKU01
         default "none"
