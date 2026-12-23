@@ -2149,8 +2149,8 @@ static bool held_due(void)
     was_ready = ready;
     return ready && now >= s_next_send_us;
 }
-#else
-static bool held_due(void) { return false; }   /* no saved notes here: none comes due */
+#elif CONFIG_CAPABILITIES_REGISTRY
+static bool held_due(void) { return false; }   /* no saved notes here: none comes due (an app's sound asks) */
 #endif
 
 /*
