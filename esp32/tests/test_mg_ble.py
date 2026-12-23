@@ -654,6 +654,8 @@ class MgBleTest(unittest.TestCase):
                              "held turn, hold full (C6, 32 KB): stopped at frame 546",
                              "held turn, bench switch: proven, live at the client's ready",
                              "held turn, unproven central asks: request_status says the pre-capture type",
+                             "held turn, an earlier capture's output past its bound in front of it: discarded and "
+                             "counted (6 frames); the turn kept whole: a clip of its 20 frames, or live alone at the match",
                              "PASS held live turn"):
                     self.assertIn(line, out)
 

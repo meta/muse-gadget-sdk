@@ -3897,9 +3897,44 @@ static void stale_arm(mg_proto_t *p)
     }
 }
 
+/* Past the bound with a held live turn the clip queue can take: the output queued before the turn (an earlier
+ * capture's audio before ht_at and its control messages, none of them held) is discarded unsent and counted; the
+ * turn's own stays, for mg_proto_held_turn_take or its release. */
+static void output_stale_before_held_turn(mg_proto_t *p)
+{
+    mg_capq_t *q = &p->capq;
+    uint32_t from = (int32_t)(q->ht_at - q->rseq) > 0 ? q->ht_at : q->rseq;
+    uint8_t k = 0, ends = 0;
+    for (uint8_t i = 0; i < q->nctl; i++) {
+        if (q->ctl[i].held) {
+            ends += q->ctl[i].end;
+            q->ctl[k++] = q->ctl[i];
+        }
+    }
+    if (from == q->rseq && k == q->nctl) {
+        return;   /* nothing before it */
+    }
+    uint32_t bytes = from - q->rseq;
+    q->proof_stale++;
+    q->proof_stale_bytes += bytes;
+    p->out_note = MG_OUT_NOTE_STALE;
+    p->out_note_bytes = bytes;
+    if (q->cap) {
+        q->rpos = (q->rpos + bytes) % q->cap;
+    }
+    q->rseq = from;
+    q->nctl = k;
+    if (ends < q->nlevels) {
+        /* The levels kept are the newest ends': the turn's stay, the earlier capture's go. */
+        memmove(&q->levels[0], &q->levels[q->nlevels - ends], ends * sizeof(q->levels[0]));
+        q->nlevels = ends;
+    }
+    q->utt_sent = q->utt_dropped = q->utt_held_max = 0;
+}
+
 /* The held turn's staleness bound: held output not released within MG_OUTPUT_STALE_MS of the capture's
  * end is discarded, logged and counted. A held live turn the clip queue can take goes there instead (the
- * queue wins). True: it was discarded now. */
+ * queue wins), and only what came before it is discarded. True: it was all discarded now. */
 static bool output_stale(mg_proto_t *p)
 {
     mg_capq_t *q = &p->capq;
@@ -3907,6 +3942,7 @@ static bool output_stale(mg_proto_t *p)
         return false;
     }
     if (q->held_turn && mg_proto_held_turn_queueable(p)) {
+        output_stale_before_held_turn(p);
         return false;
     }
     uint32_t bytes = q->wseq - q->rseq;
