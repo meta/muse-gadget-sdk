@@ -2443,3 +2443,52 @@ configure_bluez
     assert result.returncode == 0, result.stderr
     assert conf.read_text() == expected
     assert result.stdout.count("restarted") == int(before != expected)
+
+
+@pytest.mark.parametrize("args,configure", [
+    ("", True),
+    ("--no-pair", True),
+    ("--no-bluez-config", False),
+    ("--no-pair --no-bluez-config", False),
+])
+def test_no_bluez_config_is_independent_of_pairing(tmp_path, args, configure):
+    conf = tmp_path / "main.conf"
+    dropin = tmp_path / "bluetooth.service.d" / "zz-musegadget.conf"
+    before = "[GATT]\nExchangeMTU = 517\n[General]\n[GATT]\nExchangeMTU = 517\n"
+    after = "[GATT]\nExchangeMTU = 517\n[General]\n[GATT]\nExchangeMTU = 256\n"
+    conf.write_text(before)
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ echo 0; }}
+for step in resolve_source load_saved_proxy check_proxy_confd check_system prompt_sdk_token \
+            choose_account install_packages update_ca_certificates prepare_prefix \
+            check_trust_store_before_downloads install_distutils install_uv install_musegadget \
+            check_prefix check_trust_store save_sdk_token save_proxy install_service summary; do
+    eval "$step() {{ :; }}"
+done
+BLUEZ_CONF="{conf}"
+BLUEZ_DROPIN="{dropin}"
+as_root() {{ "$@"; }}
+systemd_running() {{ return 0; }}
+openrc_running() {{ return 1; }}
+dinit_running() {{ return 1; }}
+systemctl() {{
+    if [ "$1" = cat ]; then echo "ExecStart=/usr/libexec/bluetooth/bluetoothd"; else echo "systemctl $*"; fi
+}}
+enable_bluez() {{ echo enabled; }}
+pair() {{ echo "no_pair=$NO_PAIR"; }}
+main {args}
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert "enabled" in result.stdout
+    assert f"no_pair={int('--no-pair' in args)}" in result.stdout
+    if configure:
+        assert conf.read_text() == after
+        assert (tmp_path / "main.conf.pre-musegadget").read_text() == before
+        assert "--noplugin=battery" in dropin.read_text()
+        assert "systemctl restart bluetooth" in result.stdout
+    else:
+        assert conf.read_text() == before
+        assert [p.name for p in tmp_path.iterdir()] == ["main.conf"]
+        assert "systemctl" not in result.stdout

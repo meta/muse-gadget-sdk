@@ -36,6 +36,7 @@
 # build-muse-<profile>-apps/.
 # MUSE_CJK=1 adds devices/sdkconfig.muse-cjk (Chinese, Japanese and Korean
 # captions) in build-muse-<profile>-cjk/.
+# MUSE_AVATAR_RENDERING=1 adds avatar sync and pixel rendering in its own build directory.
 # MUSE_MIRROR=1 adds the cable mirror in build-muse-<profile>-mirror/.
 # mosaico (Espressif ESP-Mosaico, ESP32-S31) builds with ESP-IDF master
 # (IDF_EXPORT_S31) and Espressif's esp-mosaico-utils (MOSAICO_UTILS), and
@@ -186,6 +187,10 @@ if [ -n "${MUSE_CJK:-}" ]; then
 fi
 if [ -n "${MUSE_MIRROR:-}" ]; then
     B=$B-mirror; defaults="$defaults;devices/sdkconfig.muse-mirror"
+fi
+if [ "${MUSE_AVATAR_RENDERING:-}" = 1 ]; then
+    case $target in esp32s3|esp32p4) ;; *) echo "avatar rendering requires an S3 or P4 UI board" >&2; exit 2 ;; esac
+    B=$B-avatar-rendering; defaults="$defaults;devices/sdkconfig.muse-avatar-rendering"
 fi
 if [ "${MUSE_BENCH:-}" = 1 ]; then   # only 1: MUSE_BENCH=0 is no bench
     B=$B-bench; defaults="$defaults;devices/sdkconfig.muse-bench"

@@ -336,6 +336,28 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
             -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_caption_layout COMMAND muse_caption_layout_test)
+    # The ESP-Mosaico's 24 px Korean captions (CONFIG_MUSE_CJK_FONT_24): Noto Sans KR in replies, labels and the
+    # call subtitles' band, with the production pager.
+    set(korean_sources ${caption_sources})
+    list(REMOVE_ITEM korean_sources "${MUSE_COMPONENT_DIR}/muse_subs.c")
+    add_executable(muse_korean_captions_test tests/korean_captions_harness.c tests/korean_subs_probe.c
+        ${korean_sources}
+        "${MUSE_COMPONENT_DIR}/muse_chat_text.c"
+        "${MUSE_COMPONENT_DIR}/fonts/muse_font_cjk_24.c")
+    set_source_files_properties(tests/korean_subs_probe.c PROPERTIES
+        COMPILE_DEFINITIONS "CONFIG_LV_FONT_MONTSERRAT_20=1;CONFIG_LV_FONT_MONTSERRAT_28=1")
+    target_include_directories(muse_korean_captions_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_korean_captions_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_korean_captions_test PRIVATE ${caption_compile_options})
+    target_compile_definitions(muse_korean_captions_test PRIVATE
+        CONFIG_MUSE_CJK_FONT=1 CONFIG_MUSE_CJK_FONT_24=1 MUSE_SIM_CHAT_TEXT=1)
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_korean_captions_test PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_korean_captions COMMAND muse_korean_captions_test)
+    set_tests_properties(muse_korean_captions PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;MUSE_SIM_BOARD=mosaico" TIMEOUT 60)
     # The StopWatch's rim hints at each Settings > Display > Rotation row, on the v1.0 home and the classic face.
     add_executable(muse_rim_hints_test tests/rim_hints_harness.c ${caption_sources})
     target_include_directories(muse_rim_hints_test PRIVATE ${caption_includes})

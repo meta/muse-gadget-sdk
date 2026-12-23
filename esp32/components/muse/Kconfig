@@ -379,8 +379,8 @@ menu "Muse"
             (board_m5stack_stopwatch.c) and the StopWatch's controls.
 
     config MUSE_MOTION_GESTURES
-        bool "Lift to wake and face-down quiet (1.75C)"
-        depends on MUSE_BOARD_WAVESHARE_S3_175C
+        bool "Lift to wake and face-down quiet (1.75C or S3-18)"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_18
         default n
         help
             Adds opt-in motion controls to Settings > Auto-sleep. Both start
@@ -620,6 +620,22 @@ menu "Muse"
             GB2312 rather than every CJK Unified Ideograph, and no Hangul:
             rarer characters and Korean show as boxes. Takes about 910 KB of
             flash, against about 1.2 MB. E-paper boards draw Unifont only.
+
+    config MUSE_CJK_FONT_24
+        bool "Draw Korean captions at 24 px with Noto Sans KR"
+        depends on MUSE_CJK_FONT && !MUSE_CJK_FONT_NOTO && MUSE_BOARD_ESP_MOSAICO
+        default n
+        select LV_FONT_FMT_TXT_LARGE
+        help
+            Uses Noto Sans KR Medium at 24 px, 2 bpp, as the caption font
+            instead of unscii-16 plus the 16 px fallback: ASCII, Latin-1
+            punctuation, common and CJK punctuation, kana, fullwidth forms,
+            Hangul jamo and every Hangul syllable; no CJK Unified Ideographs,
+            so Chinese and Japanese ideographs show as boxes. Captions, read
+            replies and option buttons use the same 24 px font, with 28 px
+            lines and layout sized for it: the ESP-Mosaico's, the one board
+            that offers it. Takes about 1.5 MB of flash. Selects LVGL's
+            large font format for the font's bitmap offsets.
 
     config MUSE_LATIN_FONT
         bool "Show Vietnamese and other accented letters in captions"
@@ -942,6 +958,15 @@ menu "Muse"
             click sleeps, or on e-paper (FreeInk) boards.
 
 if MUSE_REALTIME_VOICE
+
+    config MUSE_TAP_TO_INTERRUPT
+        bool "Tap Muse to interrupt a spoken reply"
+        depends on MUSE_VOICE_SESSION && !MUSE_UI_FREEINK && !MUSE_GADGET_BLE_AUDIO
+        default n
+        help
+            On touchscreens with the classic Muse face, tap Muse while a
+            hands-free call is speaking to stop the reply and keep talking.
+            Push-to-talk calls and the physical buttons keep their controls.
 
     config MUSE_REALTIME_VOICE_APP_ID
         string "App ID the voice session connects as"
