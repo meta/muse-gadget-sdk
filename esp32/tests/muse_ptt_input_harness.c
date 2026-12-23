@@ -45,13 +45,15 @@ bool muse_state_on_battery(void) { return on_battery; }
 /* The real power, for the power-off's gate (muse_power_off_ok): on battery as on_battery says. */
 muse_power_t muse_state_power(void) { return (muse_power_t){ .battery_pct = on_battery ? 50 : -1, .usb = !on_battery }; }
 static int pokes;   /* activity: a press, or a USB plug-in on a lit screen */
-void muse_state_poke(void) { ++pokes; }
+static bool idle_from_pokes;   /* idle counts on the fake clock from the last poke, else idle_s */
+static int64_t poked_us;
+void muse_state_poke(void) { ++pokes; poked_us=clock_us; }
 void muse_state_set_level(float v) { (void)v; }
 void muse_state_set_progress(float v) { (void)v; }
 void muse_state_set_mode(muse_mode_t v) { mode=v; }
 muse_mode_t muse_state_mode(float *v) { if(v) *v=0; return mode; }
 static float idle_s = 1000;
-float muse_state_idle_secs(void) { return idle_s; }
+float muse_state_idle_secs(void) { return idle_from_pokes ? (float)(clock_us-poked_us)/1e6f : idle_s; }
 static bool own_turn;   /* The turn is the gadget's own (its talk press) */
 void muse_state_set_own_turn(bool v) { own_turn=v; }
 bool muse_state_own_turn(void) { return own_turn; }
@@ -237,6 +239,13 @@ int main(int argc,char **argv) {
         aux_button(true,true);
         for(int i=0;i<LONG_TICKS;i++) aux_button(true,false);
         assert(powered_off==1 && shutdown==1 && !slept);
+    } else if(scenario==15) {
+        /* A hold to power off begun just before auto-sleep (Sleep after 120 s here) and held 1.5 s across it:
+         * the press is activity, so the screen stays lit, the input keeps its awake polling, and it powers off. */
+        idle_from_pokes=true; poked_us=clock_us; clock_us+=119500000;   /* idle 119.5 s */
+        aux_button(true,true);
+        for(int i=0;i<LONG_TICKS;i++) { clock_us+=POLL_MS*1000; check_sleep(); aux_button(true,false); }
+        assert(!slept && !asleep && powered_off==1 && shutdown==1);
     } else if(scenario==4) {
         /* In a call blue hangs up on the press: the speaker setting is untouched,
          * and a quick second press (a double tap) doesn't toggle it either. */
