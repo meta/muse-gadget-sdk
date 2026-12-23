@@ -553,7 +553,7 @@ def test_a_directory_named_with_spaces_is_that_directory(tmp_path):
 
 @pytest.mark.parametrize("source,git", [
     ("musegadget @ git+https://example.invalid/x", True),
-    ("musegadget @ https://github.com/facebookincubator/muse-gadget-sdk.git#subdirectory=linux", True),
+    ("musegadget @ https://github.com/meta/muse-gadget-sdk.git#subdirectory=linux", True),
     ("https://example.invalid/sdk.GIT/?ref=main", True),
     ("https://example.invalid/m-0.1-py3-none-any.whl", False),
     ("musegadget @ https://example.invalid/git/m-0.1-py3-none-any.whl#sha256=00", False),
@@ -703,6 +703,30 @@ cat /mnt/main.conf
     assert result.returncode == 0, result.stdout + result.stderr
     assert "ExchangeMTU = 256" in result.stdout
     assert ran(result, "cwd-import") == []
+
+
+@pytest.mark.parametrize("args,expected", [
+    ("--purge", None),
+    ("--uninstall", "uninstall 0"),
+    ("--uninstall --purge", "uninstall 1"),
+    ("--purge --uninstall", "uninstall 1"),
+])
+def test_purge_requires_uninstall(args, expected):
+    script = f"""
+source "{INSTALL_SH}"
+id() {{ echo 0; }}
+resolve_source() {{ echo install; exit 0; }}
+uninstall() {{ echo "uninstall $PURGE"; }}
+main {args}
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    if expected is None:
+        assert result.returncode != 0
+        assert "--purge requires --uninstall" in result.stderr
+        assert not result.stdout
+    else:
+        assert result.returncode == 0, result.stderr
+        assert result.stdout.strip() == expected
 
 
 def test_main_never_runs_uv_first():
@@ -2096,6 +2120,37 @@ def test_openrc_bluez_options_it_cannot_rewrite_are_left_alone(tmp_path, text):
     assert "rc-service" not in out
 
 
+@pytest.mark.parametrize("original", ["[GATT]\nExchangeMTU = 517\n", "", None])
+def test_bluez_keeps_the_first_main_conf_backup(tmp_path, original):
+    conf = tmp_path / "main.conf"
+    backup = tmp_path / "main.conf.pre-musegadget"
+    if original is not None:
+        conf.write_text(original)
+        conf.chmod(0o640)
+    script = f"""
+source "{INSTALL_SH}"
+BLUEZ_CONF="{conf}"
+as_root() {{ "$@"; }}
+systemd_running() {{ false; }}
+openrc_running() {{ false; }}
+dinit_running() {{ false; }}
+disable_bluez_battery() {{ :; }}
+configure_bluez
+"""
+    subprocess.run(["bash", "-c", script], check=True, timeout=60)
+    assert "ExchangeMTU = 256" in conf.read_text()
+    if original is None:
+        assert not backup.exists()
+        return
+    assert backup.read_text() == original
+    assert backup.stat().st_mode & 0o777 == 0o640
+    conf.write_text("[General]\nName = updated\n[GATT]\nExchangeMTU = 512\n")
+    subprocess.run(["bash", "-c", script], check=True, timeout=60)
+    assert "Name = updated" in conf.read_text()
+    assert "ExchangeMTU = 256" in conf.read_text()
+    assert backup.read_text() == original
+
+
 # --- BlueZ on dinit ------------------------------------------------------------
 
 DINIT_BLUETOOTHD = """type = process
@@ -2169,6 +2224,16 @@ def test_dinit_bluez_command_it_cannot_rewrite_is_left_alone(tmp_path):
     ("http://proxy.example:3128", True),
     ("http://user:p%40ss@10.0.0.1:8080", True),
     ("http://[2001:db8::1]:3128", True),
+    ("http://proxy.example:1", True),
+    ("http://proxy.example:65535", True),
+    ("http://proxy.example:000080", True),
+    ("http://:3128", False),
+    ("http://user:pw@:3128", False),
+    ("http://[]:3128", False),
+    ("http://proxy.example:0", False),
+    ("http://proxy.example:000", False),
+    ("http://proxy.example:65536", False),
+    ("http://proxy.example:18446744073709551617", False),
     ("https://proxy.example:3128", False),
     ("socks5://proxy.example:1080", False),
     ("proxy.example:3128", False),
@@ -2348,6 +2413,36 @@ def test_every_init_starts_musegadget_after_bluez():
     assert re.search(r"^\s*after\b.*\bbluetooth\b", (data / "musegadget.openrc").read_text(), re.M)
     assert re.search(r"^(after|waits-for|depends-on)\s*[:=]\s*bluetoothd\s*$",
                      (data / "musegadget.dinit").read_text(), re.M)
+
+
+@pytest.mark.parametrize("before,expected", [
+    ("[General]\n#ExchangeMTU = 517\n[GATT]\n", "[General]\n#ExchangeMTU = 517\n[GATT]\nExchangeMTU = 256\n"),
+    ("[General]\nExchangeMTU = 128\n", "[General]\nExchangeMTU = 128\n\n[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\n[Other]\nExchangeMTU = 512\n", "[GATT]\nExchangeMTU = 256\n[Other]\nExchangeMTU = 512\n"),
+    ("[GATT]\n#ExchangeMTU = 517\n", "[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\nExchangeMTU = 512\n", "[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\nExchangeMTU = 128\n", "[GATT]\nExchangeMTU = 128\n"),
+    ("[GATT]", "[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\n#ExchangeMTU = 517\n[General]\n[GATT]\nExchangeMTU = 517\n",
+     "[GATT]\n#ExchangeMTU = 517\n[General]\n[GATT]\nExchangeMTU = 256\n"),
+])
+def test_exchange_mtu_only_changes_gatt(tmp_path, before, expected):
+    conf = tmp_path / "main.conf"
+    conf.write_text(before)
+    script = f"""
+source "{INSTALL_SH}"
+BLUEZ_CONF="{conf}"
+as_root() {{ "$@"; }}
+systemd_running() {{ return 0; }}
+systemctl() {{ echo restarted; }}
+disable_bluez_battery() {{ :; }}
+configure_bluez
+configure_bluez
+"""
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stderr
+    assert conf.read_text() == expected
+    assert result.stdout.count("restarted") == int(before != expected)
 
 
 @pytest.mark.parametrize("args,configure", [

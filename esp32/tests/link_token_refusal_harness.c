@@ -225,6 +225,7 @@ static int64_t s_now = 1000000;
 static int64_t esp_timer_get_time(void) { return s_now; }
 static uint32_t s_random;   // what esp_random() returns: 0 leaves each backoff at its interval
 static uint32_t esp_random(void) { return s_random; }
+static void esp_fill_random(void *out, size_t n) { unsigned char *p=out; while(n--) *p++=(unsigned char)++s_random; }
 
 #define LED_STATE_ERROR 0
 static void led_status_set_state(int state) { (void)state; }
@@ -360,6 +361,7 @@ static char *dup(const char *s) {
 static char s_vm_url[] = "wss://vm.example/";
 static char s_vm_name[] = "vm";
 static const char *s_setup_stage = "idle";
+static atomic_bool s_stage_confirm;   // app.c's: the stage is "confirm" (setup_stage_set writes it; unread here)
 static atomic_bool s_setup_credentials_on_trial;
 static const char *s_stage_on_fetch;   // what the UI's stage becomes during a fetch (the phone disconnecting, say)
 // An access token past its lifetime (none: NULL): every request with it is refused, as a 401.

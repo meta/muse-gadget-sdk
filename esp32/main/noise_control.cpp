@@ -177,8 +177,7 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 // reconnects.
 #if !CONFIG_HOMEHUB_DAEMON_REQUESTS
 #define SVC_FRAME_SCRATCH (12 * 1024)
-#elif SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_AI_PASSPORT || \
-                               CONFIG_MUSE_BOARD_M5STACK_ATOMS3)
+#elif SMALL_CONTROL_SESSION && CONFIG_MUSE_BOARD_M5STACK_ATOMS3
 #define SVC_FRAME_SCRATCH (12 * 1024)
 #elif CONFIG_SPIRAM
 #define SVC_FRAME_SCRATCH (64 * 1024)
@@ -227,13 +226,12 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 #define WS_BUF_SIZE (SMALL_CONTROL_SESSION ? 7 * 1024 : 16 * 1024)
 #endif
 // Inbound WebSocket frames: SVC_FRAME_SCRATCH plus framing and the AEAD tag.
-#if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_AI_PASSPORT || \
-                             CONFIG_MUSE_BOARD_M5STACK_ATOMS3)
+#if SMALL_CONTROL_SESSION && CONFIG_MUSE_BOARD_M5STACK_ATOMS3
 #define WS_RX_BUF_SIZE (SVC_FRAME_SCRATCH + 1024)
 #else
 #define WS_RX_BUF_SIZE (SMALL_CONTROL_SESSION ? 17 * 1024 : WS_BUF_SIZE)
 #endif
-// The Cardputers ADV and v1.1 decrypt each inbound frame in place in rx_buf rather than
+// The Cardputers ADV and v1.1 and the AI Passport decrypt each inbound frame in place in rx_buf rather than
 // into a tf_scratch of its own: without PSRAM, three 17 KB blocks beside Wi-Fi,
 // TLS and the display didn't fit ("session buffer alloc failed" after the
 // WebSocket upgrade), and 12 KB frames, as on the AtomS3, cut Muse's ~16 KB
@@ -242,10 +240,22 @@ static char s_noise_host[256] = NOISE_DEFAULT_HOST;
 // it does TLS records. A frame that can't be decoded ends the session, so
 // nothing retries the payload it overwrote.
 #if SMALL_CONTROL_SESSION && (CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV || \
-                              CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11)
+                              CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 || \
+                              CONFIG_MUSE_BOARD_AI_PASSPORT)
 #define INBOUND_IN_PLACE 1
 #else
 #define INBOUND_IN_PLACE 0
+#endif
+
+// With frames decrypted in place, the reassembly scratch only gathers a message
+// split across frames; one in a single frame is handed back where it lies. On
+// the AI Passport every inbound message seen in a day of use (124) came in one
+// frame, so 4 KB is enough there and gives 13 KB back to the session. A split
+// message over 4 KB ends the session, which reconnects.
+#if INBOUND_IN_PLACE && CONFIG_MUSE_BOARD_AI_PASSPORT
+#define SR_SCRATCH (4 * 1024)
+#else
+#define SR_SCRATCH SVC_FRAME_SCRATCH
 #endif
 
 // A device-key msg2 arrives whole in the WebSocket buffer. One from a VM that
@@ -341,7 +351,7 @@ static bool keep_session_buffers(void) {
     if (!s_keep_rx) s_keep_rx = static_cast<uint8_t *>(
         heap_caps_malloc(WS_RX_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     if (!s_keep_sr) s_keep_sr = static_cast<uint8_t *>(
-        heap_caps_malloc(SVC_FRAME_SCRATCH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
+        heap_caps_malloc(SR_SCRATCH, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     if (!s_keep_ws) s_keep_ws = static_cast<uint8_t *>(heap_caps_aligned_alloc(
         WS_HEADROOM, WS_HEADROOM + WS_BUF_SIZE, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
     if (!s_keep_svc) s_keep_svc = static_cast<uint8_t *>(
@@ -370,8 +380,7 @@ static uint32_t req_session_live(void) {
 
 static void session_generation_set(noise_ctrl_session_generation_t generation) {
     s_session_generation_counter = generation;
-    uint32_t live = (uint32_t)generation;
-    s_live_session.store(live ? live : 1);
+    s_live_session.store(noise_ctrl_session_live_of(generation));
 }
 
 // The session is owned by the session task; outbound calls from other tasks
@@ -2473,6 +2482,16 @@ static char *build_register_json(void) {
     }
 #endif
 
+#if CONFIG_MUSE_SOUND_PLAY
+    {
+        cJSON *sound_required = cJSON_CreateObject();
+        cJSON_AddItemToObject(sound_required, "path", string_param("e.g. workspace/chime.mp3"));
+        add_command(commands, "sound.play",
+                    "Plays an MP3 saved on this VM on the speaker (max 512 KB, cut at 30 s). Success means queued.",
+                    sound_required, nullptr);
+        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "sound.play"), "timeout_ms", 60000);
+    }
+#endif
 #if CONFIG_MUSE_WASM_APPS
     muse_apps_advertise(commands);   // app.run and app.stop
 #endif
@@ -3947,7 +3966,7 @@ static session_result_t run_session(stack_monitor_t *stack) {
 #else
                     ByteSpan(tf_scratch, SVC_FRAME_SCRATCH),
 #endif
-                    ByteSpan(sr_scratch, SVC_FRAME_SCRATCH),
+                    ByteSpan(sr_scratch, SR_SCRATCH),
                     Span<HeaderView>(hdr_storage, 16));
 
                 if (!inbound.ok()) {
@@ -4189,7 +4208,7 @@ cleanup:
     // Kept for the next session (keep_session_buffers); only the decrypted
     // traffic they held is wiped.
     if (rx_buf) memset(rx_buf, 0, WS_RX_BUF_SIZE);
-    if (sr_scratch) memset(sr_scratch, 0, SVC_FRAME_SCRATCH);
+    if (sr_scratch) memset(sr_scratch, 0, SR_SCRATCH);
     if (ws_buf) memset(ws_buf, 0, ws_buf_size);
     if (svc_scratch) memset(svc_scratch, 0, OUT_SVC_SCRATCH);
     if (env_scratch) memset(env_scratch, 0, OUT_ENV_SCRATCH);
@@ -5802,3 +5821,14 @@ extern "C" size_t noise_ctrl_req_max_body(void) {
     return SVC_FRAME_SCRATCH - REQ_FRAME_OVERHEAD;
 }
 #endif  // CONFIG_HOMEHUB_DAEMON_REQUESTS
+
+// The device session over BLE (CONFIG_MUSE_GADGET_BLE_SESSION, which depends on
+// CONFIG_MUSE_GADGET_BLE_STANDALONE: Wi-Fi TLS is never started) needs no TLS
+// DMA send reserve: tx_needs_dma_reserve<BleSessionOut> is false.
+extern "C" bool noise_ctrl_tx_needs_dma_reserve(void) {
+#if CONFIG_MUSE_GADGET_BLE_SESSION
+    return false;
+#else
+    return true;
+#endif
+}

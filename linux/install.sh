@@ -50,7 +50,7 @@ PROXY_ENV="$PROXY_DIR/proxy.env"
 # On OpenRC there are no drop-ins: the service's own conf.d file, which
 # openrc-run sources before starting it, holds the proxy instead.
 PROXY_CONFD="/etc/conf.d/musegadget"
-DEFAULT_SOURCE="git+https://github.com/facebookincubator/muse-gadget-sdk@main#subdirectory=linux"
+DEFAULT_SOURCE="git+https://github.com/meta/muse-gadget-sdk@main#subdirectory=linux"
 APT_PACKAGES=(bluez python3 python3-dbus python3-gi python3-cryptography curl ca-certificates)
 ARCH_PACKAGES=(bluez python python-dbus python-gobject python-cryptography curl ca-certificates)
 FEDORA_PACKAGES=(bluez python3 python3-dbus python3-gobject python3-cryptography curl ca-certificates)
@@ -133,6 +133,7 @@ Usage: install.sh [options]
                     as in no_proxy.
   --uninstall       Remove musegadget. Keeps the device identity and pairing
                     in $STATE_DIR unless --purge is also given.
+  --purge           Remove the device identity and pairing. Requires --uninstall.
   -h, --help        Show this help.
 EOF
 }
@@ -236,12 +237,18 @@ plain_value() {
 # error, which the service logs, shows the whole URL with any password. The
 # port is required: without one, urllib uses 443 and websockets 80.
 valid_proxy() {
-    local rest="${1#http://}" port
+    local rest="${1#http://}" host port
     case "$1" in http://?*) ;; *) return 1 ;; esac
     rest="${rest%/}"
     case "$rest" in ""|*/*|*\?*|*\#*) return 1 ;; esac
+    rest="${rest##*@}"
+    host="${rest%:*}"
+    case "$host" in ""|"[]") return 1 ;; esac
     port="${rest##*:}"
     case "$port" in "$rest"|""|*[!0-9]*) return 1 ;; esac
+    # Ignore leading zeros before bounding the length and doing arithmetic.
+    port="${port#"${port%%[!0]*}"}"
+    [ -n "$port" ] && [ "${#port}" -le 5 ] && [ "$port" -le 65535 ] || return 1
     plain_value "$1"
 }
 
@@ -1250,29 +1257,51 @@ configure_bluez() {
     # so keep the negotiated MTU at 256, as the ESP32 firmware does.
     local result
     result="$(as_root python3 -I - "$BLUEZ_CONF" <<'EOF'
-import re, shutil, sys
+import os, re, shutil, sys, tempfile
 path = sys.argv[1]
 try:
     text = open(path).read()
 except FileNotFoundError:
     text = ""
-active = re.search(r"^\s*ExchangeMTU\s*=\s*(\d+)\s*$", text, re.M)
-if active and int(active.group(1)) <= 256:
-    print("unchanged"); sys.exit()
-line = "ExchangeMTU = 256"
-if active:
-    text = text[:active.start()] + line + text[active.end():]
-elif re.search(r"^\s*#\s*ExchangeMTU\s*=.*$", text, re.M):
-    text = re.sub(r"^\s*#\s*ExchangeMTU\s*=.*$", line, text, count=1, flags=re.M)
-elif re.search(r"^\[GATT\]\s*$", text, re.M):
-    text = re.sub(r"^\[GATT\]\s*$", "[GATT]\n" + line, text, count=1, flags=re.M)
+lines = text.splitlines(keepends=True)
+# BlueZ reads this with GKeyFile, which merges repeated groups: the last
+# ExchangeMTU in any [GATT] group is the one that counts.
+in_gatt = False
+header = active = commented = None
+for i, raw in enumerate(lines):
+    if raw.strip().startswith("["):
+        in_gatt = raw.strip() == "[GATT]"
+        if in_gatt:
+            header = i
+    elif in_gatt:
+        match = re.fullmatch(r"\s*ExchangeMTU\s*=\s*(\d+)\s*", raw)
+        if match:
+            active, value = i, int(match.group(1))
+        elif commented is None and re.match(r"\s*#\s*ExchangeMTU\s*=", raw):
+            commented = i
+line = "ExchangeMTU = 256\n"
+if header is None:
+    text = text.rstrip("\n") + ("\n\n" if text else "") + "[GATT]\n" + line
 else:
-    text = text.rstrip("\n") + ("\n\n" if text else "") + "[GATT]\n" + line + "\n"
-if text != "":
-    try:
-        shutil.copy2(path, path + ".pre-musegadget")
-    except FileNotFoundError:
-        pass
+    if active is not None:
+        if value <= 256:
+            print("unchanged"); sys.exit()
+        lines[active] = line
+    elif commented is not None:
+        lines[commented] = line
+    else:
+        lines[header] = lines[header].rstrip("\n") + "\n"
+        lines.insert(header + 1, line)
+    text = "".join(lines)
+backup = path + ".pre-musegadget"
+if os.path.isfile(path) and not os.path.lexists(backup):
+    # Publish a complete copy without replacing a backup from another run.
+    with tempfile.NamedTemporaryFile(dir=os.path.dirname(path)) as tmp:
+        shutil.copy2(path, tmp.name)
+        try:
+            os.link(tmp.name, backup)
+        except FileExistsError:
+            pass
 open(path, "w").write(text)
 print("changed")
 EOF
@@ -1710,12 +1739,15 @@ main() {
             *) usage >&2; die "unknown option: $1" ;;
         esac
     done
+    if [ "$PURGE" = 1 ] && [ "$UNINSTALL" = 0 ]; then
+        die "--purge requires --uninstall."
+    fi
     if [ "$PROXY" = none ]; then
         PROXY="" REMOVE_PROXY=1
         [ -z "$NO_PROXY_HOSTS" ] || die "--no-proxy goes with a proxy, not --proxy none."
     elif [ -n "$PROXY" ]; then
         valid_proxy "$PROXY" ||
-            die "--proxy needs an http:// URL with a port and without spaces or quotes, such as http://proxy.example:3128."
+            die "--proxy needs an http:// URL with a host and port (1-65535) and without spaces or quotes, such as http://proxy.example:3128."
     elif [ -n "$NO_PROXY_HOSTS" ]; then
         die "--no-proxy goes with --proxy."
     fi

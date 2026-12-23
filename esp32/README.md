@@ -56,7 +56,7 @@ curl -fsSL https://dev.meta.ai/install.sh | sh
 Then plug in your board, and start Muse Code from this directory:
 
 ```sh
-git clone https://github.com/facebookincubator/muse-gadget-sdk
+git clone https://github.com/meta/muse-gadget-sdk
 cd muse-gadget-sdk/esp32
 muse --disable-sandbox
 ```
@@ -220,6 +220,13 @@ outages, which Muse reads with `device.health`. After a silent drop, the device
 checks the internet by opening a TCP connection to 1.1.1.1 (then 8.8.8.8) on
 port 443; it sends no data.
 
+## Wi-Fi setup from a phone
+
+On the Waveshare S3-18, builds with `CONFIG_MUSE_WIFI_PORTAL=y` can
+[add Wi-Fi from a phone](docs/wifi-portal.md) using a temporary hotspot.
+Confirm the network name on the gadget before joining. The on-screen
+keyboard remains available.
+
 ## Per-network proxy
 
 For Wi-Fi networks that require a proxy, open **Settings → Wi-Fi → Configure
@@ -371,6 +378,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | LilyGO T-Display-S3 AMOLED 1.75 | UI, touch, settings; text replies, no audio | `tools/muse/board.sh build lilygo175` |
 | LilyGO T-Embed CC1101 | UI, rotary encoder menu, knob push-to-talk, side button, PDM mic and MAX98357A speaker | `tools/muse/board.sh build tembed-cc1101` |
 | Waveshare ESP32-P4-WIFI6-Touch-LCD-3.5 | 3.5 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd35.md) |
+| Waveshare ESP32-P4-WIFI6-Touch-LCD-4.3 (experimental) | 4.3 inch touch UI, push-to-talk, settings, images; Wi-Fi and BLE on its C6 | [Setup](devices/waveshare-p4-lcd43.md) |
 | SpotPear ESP32-AI-1.28 v1.0 (experimental) | Round UI, BOOT push-to-talk, MAX98357A speaker and NP0557 mic | `tools/muse/board.sh build spotpear` |
 | VIEWE SmartRing-Plus | UI, round touch, on-screen mic, settings, images | `tools/muse/board.sh build smartring-plus` |
 | M5Stack StickC Plus2 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
@@ -389,6 +397,12 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 
 See [`devices/`](devices) for each board's hardware, features, and product
 page.
+
+On the Waveshare ESP32-S3-Touch-AMOLED-1.8, you can enable
+`CONFIG_MUSE_MOTION_GESTURES` in `idf.py menuconfig` and rebuild. The sensor
+orientation was checked on V2. Under **Settings > Auto-sleep**, turn on
+lift to wake or face-down quiet as needed. Both start off. Polling the
+accelerometer uses extra power. Lift wakes a sleeping display only.
 
 `tools/board.sh BOARD [build|flash|monitor|flash-monitor] [PORT]` builds each
 board in its own `build-<board>` directory with the right chip and settings.
@@ -470,7 +484,7 @@ To let Muse run a small app of its own on a board's screen,
 build it with `MUSE_APPS=1 tools/muse/board.sh build <board>`: Muse writes a
 WebAssembly app on its VM, and the board's `app.run` command loads it and runs
 it in place of the face, with LVGL widgets, the buttons and touch, the chat
-and the board's sensors (apps API 1.3, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md),
+and the board's sensors (apps API 1.4, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md),
 or LVGL 9.6's own API, [`LVGL.md`](components/muse_apps/sdk/LVGL.md)).
 `app.install` keeps an app on the board, for its launcher (Apps, in Settings).
 [`components/muse_apps/sdk/README.md`](components/muse_apps/sdk/README.md) shows how to write one and how to ask Muse
@@ -553,6 +567,10 @@ offered on boards with the full UI and PSRAM and on the Voice PE, reSpeaker
 Lite and reSpeaker XVF3800. The DevKitC-1 and other boards without a mic and
 speaker don't have it, and builds without it don't change. With it on:
 
+- **Classic Muse face on touchscreens** — enable `CONFIG_MUSE_TAP_TO_INTERRUPT`
+  with live calls to tap Muse during a hands-free reply. Playback stops and
+  the call stays open. A volume swipe or a long press won't interrupt.
+  The option starts off and leaves push-to-talk calls unchanged.
 - **StopWatch:** hold yellow to talk or interrupt playback; release to let Muse
   answer without ending the call. A capture tail of up to 120 ms preserves the
   last syllable. Tap blue to hang up. Yellow is the talk button and blue the
@@ -789,6 +807,10 @@ their upstream licenses:
   [`components/muse/boards/board_esp_mosaico.c`](components/muse/boards/board_esp_mosaico.c),
   the vendor init from Espressif's ESP-Mosaico BSP, is Apache-2.0 under
   Espressif's copyright, as the file's header says.
+- The ST7701 initialization table in
+  [`components/muse/boards/board_waveshare_p4_lcd43.c`](components/muse/boards/board_waveshare_p4_lcd43.c),
+  from Waveshare's BSP for the board (`waveshare/esp32_p4_wifi6_touch_lcd_4_3`
+  1.0.1), is Apache-2.0, as the comment above it says.
 - [`components/muse/fonts/`](components/muse/fonts/), the caption and
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
   the font embedding exception; see
@@ -853,6 +875,10 @@ their upstream licenses:
   `esp_lv_adapter_pause()` from espressif/esp_lvgl_adapter 0.6.4 (a test
   input for its pause fix, `cmake/esp_lvgl_adapter_fix.cmake`), is Apache-2.0
   under Espressif's copyright, as its header says.
+- [`tests/vectors/esp_lvgl_adapter/touch_read_0.6.4.c`](tests/vectors/esp_lvgl_adapter/touch_read_0.6.4.c),
+  `lvgl_touch_read()` from espressif/esp_lvgl_adapter 0.6.4 (a test input for
+  its interrupt-mode touch fix, `cmake/esp_lvgl_adapter_fix.cmake`), is
+  Apache-2.0 under Espressif's copyright, as its header says.
 - [`tests/vectors/h264/regress/`](tests/vectors/h264/regress), the tinyh264
   regression corpus, holds frames of an x264 encode of Big Buck Bunny
   (c) 2008 Blender Foundation, CC BY 3.0; see its

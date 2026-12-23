@@ -85,6 +85,7 @@
 #endif
 #include "muse_audio_dma.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
 #if CONFIG_CAPABILITIES_REGISTRY
 #include "capabilities_registry.h"
 #endif
@@ -379,7 +380,7 @@ static esp_err_t pmic_irq_clear(bool *key)
  *   it stays set (holding the line low) until WAKE_SRC is cleared. GPIO level
  *   changes (the charger's CHG_STAT on GPIO2) and 5VIN/battery events stay
  *   masked too; USB power is noticed by the timeout as before.
- * The pin is open drain; GPIO12's internal pull-up (muse_gpio_button_init)
+ * The pin is open drain; GPIO12's internal pull-up (muse_gpio_irq_line_init)
  * holds it high, also in light sleep (PM_SLP_DISABLE_GPIO is off).
  */
 static esp_err_t pmic_irq_setup(void)
@@ -566,6 +567,10 @@ static esp_err_t add_device(uint8_t addr, uint32_t hz, i2c_master_dev_handle_t *
     return i2c_master_bus_add_device(s_i2c, &cfg, dev);
 }
 
+/* The no-auto-sleep write failed: tp_read tries it again after its next read that works (LVGL's task; tp_reset runs
+ * before LVGL starts or while it's held). */
+static bool s_tp_awake_due;
+
 /* Reset pulse on the touch controller, then keep it answering while idle. */
 static void tp_reset(void)
 {
@@ -573,8 +578,9 @@ static void tp_reset(void)
     vTaskDelay(pdMS_TO_TICKS(10));
     ioe_set(IOE_TP_RST, true);
     vTaskDelay(pdMS_TO_TICKS(50));
-    if (reg_write(s_tp, TP_REG_NO_AUTO_SLEEP, (uint8_t[]){ 0x01 }, 1) != ESP_OK) {
-        ESP_LOGW(TAG, "touch not answering");
+    s_tp_awake_due = reg_write(s_tp, TP_REG_NO_AUTO_SLEEP, (uint8_t[]){ 0x01 }, 1) != ESP_OK;
+    if (s_tp_awake_due) {
+        ESP_LOGW(TAG, "touch not answering: keeping it awake after its next read");
     }
 }
 
@@ -871,18 +877,17 @@ static esp_err_t init(void)
     vTaskDelay(pdMS_TO_TICKS(120));   /* the panel's wake from reset */
     imu_rest();
 
+    /* A button that woke the board from power-off is still down: its init
+     * doesn't count it. The PMIC key arms only after a debounced release,
+     * even if its first read fails. */
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_talk, TALK_GPIO), TAG, "talk button");
     ESP_RETURN_ON_ERROR(muse_gpio_button_init(&s_speaker, SPEAKER_GPIO), TAG, "speaker button");
-    /* A button that woke the board from power-off is still down; don't count it.
-     * The PMIC key arms only after a debounced release, even if its first read fails. */
-    s_talk.pressed = gpio_get_level(TALK_GPIO) == 0;
-    s_speaker.pressed = gpio_get_level(SPEAKER_GPIO) == 0;
     s_power_pressed = s_power_candidate = true;
     s_power_changed_at = esp_timer_get_time();
 
     /* Without the PM1's interrupt, wait_buttons() polls the red key every
      * REST_FALLBACK_MS instead (the two GPIO keys still interrupt). */
-    s_pmic_irq = muse_gpio_button_init(&s_irq_line, PMIC_IRQ_GPIO) == ESP_OK && pmic_irq_setup() == ESP_OK;
+    s_pmic_irq = muse_gpio_irq_line_init(&s_irq_line, PMIC_IRQ_GPIO) == ESP_OK && pmic_irq_setup() == ESP_OK;
     if (!s_pmic_irq) {
         ESP_LOGW(TAG, "power key interrupt not set up: polling the power key at rest");
     }
@@ -955,27 +960,51 @@ static muse_board_t s_board;
 static muse_button_hint_t s_hints[3];   /* talk, speaker, power, as mounted */
 static bool s_hints_saved;
 
+/* Reads in a row that fail before a press the panel can no longer read ends, as lost (it clicks nothing). */
+#define TP_LOST_READS 3
+
 /* LVGL polls this from its own task. The CST820 reports one point. */
 static void tp_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
+    static bool down, gone;   /* a press ended as lost, its finger not yet read up */
+    static lv_point_t point;
+    static int failed;
     uint8_t b[5];
-    if (reg_read(s_tp, TP_REG_POINTS, b, sizeof(b)) != ESP_OK || (b[0] & 0x0F) == 0) {
-        data->state = LV_INDEV_STATE_RELEASED;
-        return;
+    bool read = reg_read(s_tp, TP_REG_POINTS, b, sizeof(b)) == ESP_OK;
+    if (read && s_tp_awake_due) {
+        s_tp_awake_due = reg_write(s_tp, TP_REG_NO_AUTO_SLEEP, (uint8_t[]){ 0x01 }, 1) != ESP_OK;
     }
-    int x = (b[1] & 0x0F) << 8 | b[2];
-    int y = (b[3] & 0x0F) << 8 | b[4];
-    x = x < LCD_RES ? x : LCD_RES - 1;
-    y = y < LCD_RES ? y : LCD_RES - 1;
-    const int m = LCD_RES - 1;
-    switch (s_geom) {
-    case 1: data->point.x = y;     data->point.y = m - x; break;
-    case 2: data->point.x = m - x; data->point.y = m - y; break;
-    case 3: data->point.x = m - y; data->point.y = x;     break;
-    default: data->point.x = x;    data->point.y = y;     break;
+    read = read && (b[0] & 0x0F) <= 1;   /* more than the CST820's one point: a corrupt frame, a read that failed */
+    if (!read) {
+        muse_input_touch_unread();   /* not read: neither a lift nor a touch for pairing's order; the press stays */
+        if (down && ++failed >= TP_LOST_READS) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            down = false;
+            gone = true;
+        }
+    } else if (gone && (b[0] & 0x0F) != 0) {
+        failed = 0;
+        muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
+    } else {
+        failed = 0;
+        gone = false;
+        down = (b[0] & 0x0F) != 0;
+        if (down) {
+            int x = (b[1] & 0x0F) << 8 | b[2];
+            int y = (b[3] & 0x0F) << 8 | b[4];
+            x = x < LCD_RES ? x : LCD_RES - 1;
+            y = y < LCD_RES ? y : LCD_RES - 1;
+            const int m = LCD_RES - 1;
+            switch (s_geom) {
+            case 1: point.x = y;     point.y = m - x; break;
+            case 2: point.x = m - x; point.y = m - y; break;
+            case 3: point.x = m - y; point.y = x;     break;
+            default: point.x = x;    point.y = y;     break;
+            }
+        }
     }
-    data->state = LV_INDEV_STATE_PRESSED;
+    data->point = point;
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 /* The CO5300 turns its own addressing (MADCTL), so LVGL, video and the face
@@ -1534,8 +1563,10 @@ static unsigned poll_power_button(void)
 
 static unsigned poll_buttons(void)
 {
-    return muse_gpio_button_poll(&s_talk) |
-           muse_gpio_button_poll(&s_speaker) << 13 | poll_power_button();
+    /* Each key's press counts from its own key's evidence. */
+    unsigned talk = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));
+    unsigned speaker = muse_input_press_seen_for(muse_gpio_button_poll(&s_speaker) << 13);
+    return talk | speaker | poll_power_button();
 }
 
 /*
@@ -1655,6 +1686,7 @@ static muse_board_t s_board = {
 #else
     .name = "M5Stack StopWatch",
 #endif
+    .oled = true,   /* self-lit panel: Appearance defaults to Dark */
     .width = LCD_RES,
     .height = LCD_RES,
     .round = true,
