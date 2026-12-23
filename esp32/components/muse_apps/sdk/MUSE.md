@@ -40,11 +40,12 @@ gadget is right: `device.guide` says what it has.
    VM: `gadget.h` (the API), `build.py` (the build) and `hello.c` (a small
    app to start from). Copy them exactly.
 2. Get a compiler. Your VM needs no system compiler: Zig's clang comes as a
-   Python package.
+   Python package. Install ziglang 0.17.1 exactly, the release every gadget
+   app is built with, so the same source makes the same app.
 
    ```sh
    python3 -m venv ~/gadget-sdk/venv
-   ~/gadget-sdk/venv/bin/pip install ziglang
+   ~/gadget-sdk/venv/bin/pip install ziglang==0.17.1
    ```
 
 3. Call `device.guide`, read its Markdown and keep `payload.capabilities`:
@@ -491,8 +492,8 @@ while the person has muted it.
   how many are still queued, `b` 0 if it was cut short. `snd_stop()` cuts
   them all. Sound wakes a dark screen and keeps it lit until it ends.
 - You have the speaker first: `snd_play` answers `ERR_BUSY` while you listen,
-  think or speak, or have a reply waiting to play, which goes before the next
-  queued buffer; after `muse_talk_key(1)` a talk press cuts a sound short.
+  think or speak, play a sound of your own (`sound.play`), or have a reply or
+  a sound waiting to play, which goes before the next queued buffer; after `muse_talk_key(1)` a talk press cuts a sound short.
 - For a beep, the `speaker` device's `tone` action is enough.
 - Name `"speaker"` in the manifest: in `requires` for an app that's nothing
   without sound, else in `uses`. Without it `snd_play` answers `ERR_DENIED`,
@@ -2038,10 +2039,11 @@ GADGET_IMPORT(dev_event) int32_t dev_event(int32_t device, const char *name);
  * gadget copies them, so the buffer is free again at once. Two at a time, the
  * one playing included, and one that has finished until its EV_SOUND: queue
  * the next while one plays and there's no gap between them; a third is
- * ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, or has a reply
- * waiting to play. EV_SOUND says when each has played. samples: 16-bit mono
- * samples at 16 kHz (int16_t); samples_len is in bytes, up to 64 KB (2 s).
- * Returns how many are queued now, the one playing and these included: 1 or 2.
+ * ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, plays a sound of
+ * its own, or has a reply or a sound waiting to play. EV_SOUND says when each
+ * has played. samples: 16-bit mono samples at 16 kHz (int16_t); samples_len is
+ * in bytes, up to 64 KB (2 s). Returns how many are queued now, the one
+ * playing and these included: 1 or 2.
  */
 GADGET_IMPORT(snd_play) int32_t snd_play(const void *samples, int32_t samples_len);
 
@@ -2107,9 +2109,11 @@ GADGET_IMPORT(snd_stop) int32_t snd_stop(void);
     python3 build.py app.c [more.c ...] [-o app.wasm]
 
 Uses wasi-sdk if it finds one ($WASI_SDK, ~/wasi-sdk, /opt/wasi-sdk), else Zig's
-clang from the ziglang package of the Python that runs this script:
+clang from the ziglang package of the Python that runs this script, ziglang 0.17.1
+exactly: the same source then makes the same app byte for byte (the SDK's zig.txt
+pins it with its wheels' hashes):
 
-    python3 -m venv ~/gadget-sdk/venv && ~/gadget-sdk/venv/bin/pip install ziglang
+    python3 -m venv ~/gadget-sdk/venv && ~/gadget-sdk/venv/bin/pip install ziglang==0.17.1
     ~/gadget-sdk/venv/bin/python build.py ~/workspace/gadgets/apps/hello
 
 gadget.h is next to this script. The app can use libc's pure functions (memcpy,
@@ -2465,7 +2469,8 @@ def compiler():
                     "--sysroot=" + os.path.join(d, "share", "wasi-sysroot")], "wasi-sdk"
     if importlib.util.find_spec("ziglang"):
         return [sys.executable, "-m", "ziglang", "cc", "-target", "wasm32-wasi"], "zig"
-    sys.exit("No compiler: pip install ziglang (into the Python that runs this script), or unpack wasi-sdk\n"
+    sys.exit("No compiler: pip install ziglang==0.17.1 (into the Python that runs this script; with the SDK's\n"
+             "zig.txt: pip install --require-hashes -r zig.txt), or unpack wasi-sdk\n"
              "(https://github.com/WebAssembly/wasi-sdk/releases) and set WASI_SDK to it.")
 
 

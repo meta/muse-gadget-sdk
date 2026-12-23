@@ -90,6 +90,8 @@ static bool s_apps_on;
 #endif
 #if CONFIG_MUSE_UI_THEME
 static atomic_uint s_theme;
+static atomic_bool s_theme_chosen;                        /* a stored choice; none: the panel's default */
+static atomic_uint s_theme_default = MUSE_THEME_AUTO;     /* muse_settings_set_theme_default */
 #endif
 static nvs_handle_t s_nvs;
 static muse_setting_cb_t s_listener;
@@ -204,8 +206,9 @@ esp_err_t muse_settings_init(void)
     if (nvs_get_u8(s_nvs, "face_quiet", &b) == ESP_OK) atomic_store(&s_face_down_quiet, b != 0);
 #endif
 #if CONFIG_MUSE_UI_THEME
-    b=MUSE_THEME_AUTO;load_u8("ui_theme_v1",&b);
-    atomic_store(&s_theme,b<=MUSE_THEME_LIGHT?b:MUSE_THEME_AUTO);
+    bool theme_chosen = nvs_get_u8(s_nvs, "ui_theme_v1", &b) == ESP_OK && b <= MUSE_THEME_LIGHT;
+    atomic_store(&s_theme, theme_chosen ? b : MUSE_THEME_AUTO);
+    atomic_store(&s_theme_chosen, theme_chosen);
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
     b = MUSE_AVATAR_BUILTIN;
@@ -281,19 +284,32 @@ void muse_settings_set_listener(muse_setting_cb_t cb)
 }
 
 #if CONFIG_MUSE_UI_THEME
-muse_theme_mode_t muse_settings_theme(void) {return (muse_theme_mode_t)atomic_load(&s_theme);}
+muse_theme_mode_t muse_settings_theme(void) {
+    return (muse_theme_mode_t)(atomic_load(&s_theme_chosen)?atomic_load(&s_theme):atomic_load(&s_theme_default));
+}
+void muse_settings_set_theme_default(muse_theme_mode_t mode) {
+    if(mode>=MUSE_THEME_AUTO && mode<=MUSE_THEME_LIGHT)atomic_store(&s_theme_default,(unsigned)mode);
+}
 esp_err_t muse_settings_set_theme(muse_theme_mode_t mode) {
     if(mode<MUSE_THEME_AUTO || mode>MUSE_THEME_LIGHT)return ESP_ERR_INVALID_ARG;
     esp_err_t error=ESP_OK;
     LOCKED({
-        if((unsigned)mode!=atomic_load(&s_theme)) {
+        if(!atomic_load(&s_theme_chosen) || (unsigned)mode!=atomic_load(&s_theme)) {
             error=nvs_set_u8(s_nvs,"ui_theme_v1",(uint8_t)mode);
             if(error==ESP_OK)error=nvs_commit(s_nvs);
-            if(error==ESP_OK)atomic_store(&s_theme,(unsigned)mode);
-            else {
+            if(error==ESP_OK) {
+                atomic_store(&s_theme,(unsigned)mode);
+                atomic_store(&s_theme_chosen,true);
+            } else if(atomic_load(&s_theme_chosen)) {
                 /* Do not let a later unrelated settings commit persist a
                  * theme value whose failed commit was rolled back in RAM. */
                 nvs_set_u8(s_nvs,"ui_theme_v1",(uint8_t)atomic_load(&s_theme));
+            } else {
+                /* Best-effort removal after a failed first write; RAM stays on the panel default. */
+                esp_err_t erase_err=nvs_erase_key(s_nvs,"ui_theme_v1");
+                if(erase_err!=ESP_OK && erase_err!=ESP_ERR_NVS_NOT_FOUND) {
+                    ESP_LOGW(TAG,"ui_theme_v1 erase failed: %s",esp_err_to_name(erase_err));
+                }
             }
         }
     });
@@ -469,22 +485,22 @@ void muse_settings_wifi(char ssid[MUSE_SSID_MAX + 1], char pass[MUSE_PASS_MAX + 
     });
 }
 
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1])
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1])
 {
     LOCKED(strlcpy(out, s.host, MUSE_HOST_MAX + 1));
 }
 
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1])
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1])
 {
     LOCKED(strlcpy(out, s.vm, MUSE_VM_MAX + 1));
 }
 
-void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1])
+void muse_settings_device_token(char out[MUSE_TOKEN_MAX + 1])
 {
     LOCKED(strlcpy(out, s.token, MUSE_TOKEN_MAX + 1));
 }
 
-size_t muse_settings_hatch_token_len(void)
+size_t muse_settings_device_token_len(void)
 {
     size_t n;
     LOCKED(n = strlen(s.token));
@@ -698,7 +714,7 @@ void muse_settings_set_wifi(const char *ssid, const char *pass)
     notify(MUSE_SETTING_WIFI);
 }
 
-bool muse_settings_set_hatch_host(const char *host)
+bool muse_settings_set_server_host(const char *host)
 {
     if (!muse_server_noise_allowed(host)) {
         ESP_LOGW(TAG, "Muse server not allowed in this build; keeping the current one");
@@ -713,11 +729,11 @@ bool muse_settings_set_hatch_host(const char *host)
         strlcpy(s.host, next, sizeof(s.host));
         save_str(MUSE_SETTINGS_KEY_HOST, s.host);
     });
-    notify(MUSE_SETTING_HATCH);
+    notify(MUSE_SETTING_SERVER);
     return true;
 }
 
-void muse_settings_set_hatch_vm(const char *vm)
+void muse_settings_set_vm_id(const char *vm)
 {
     bool changes = false;
     LOCKED({ changes = strncmp(s.vm, vm ? vm : "", sizeof(s.vm) - 1) != 0; });
@@ -727,10 +743,10 @@ void muse_settings_set_hatch_vm(const char *vm)
         strlcpy(s.vm, vm ? vm : "", sizeof(s.vm));
         save_str(MUSE_SETTINGS_KEY_VM, s.vm);
     });
-    notify(MUSE_SETTING_HATCH);
+    notify(MUSE_SETTING_SERVER);
 }
 
-esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
+esp_err_t muse_settings_set_device_token(const char *token, bool append)
 {
     esp_err_t err = ESP_OK;
     bool cleared = false, changes = false;
@@ -763,7 +779,7 @@ esp_err_t muse_settings_set_hatch_token(const char *token, bool append)
         cleared = err == ESP_OK && s.token[0] == '\0';
     });
     if (err == ESP_OK) {
-        notify(MUSE_SETTING_HATCH);
+        notify(MUSE_SETTING_SERVER);
     }
     if (err != ESP_ERR_INVALID_SIZE) {
         /* Stored or replaced, or a write the store may have half taken: a token that may be new. Cleared: none. */
@@ -787,6 +803,12 @@ bool muse_settings_wakeword_on(void)
         s_wakeword_loaded = true;
     }
     return s_wakeword_on;
+}
+
+bool muse_settings_wakeword_saved(void)
+{
+    uint8_t v = 0;
+    return s_nvs && nvs_get_u8(s_nvs, MUSE_SETTINGS_KEY_WAKEWORD, &v) == ESP_OK && v;
 }
 
 void muse_settings_set_wakeword_on(bool on)
@@ -831,7 +853,7 @@ void muse_settings_set_photo_notes(bool on)
 #endif
 
 /* An owner change: the live server, VM and token Muse talks to go now, so its session with the last owner's VM ends
- * (MUSE_SETTING_HATCH) before a new owner's setup completes. Their records went with the rest (main/owner_data.c);
+ * (MUSE_SETTING_SERVER) before a new owner's setup completes. Their records went with the rest (main/owner_data.c);
  * everything else this file holds goes at the restart that follows. */
 void muse_settings_forget_owner(void)
 {
@@ -845,7 +867,7 @@ void muse_settings_forget_owner(void)
     s.developer = false;
     ESP_LOGI(TAG, "owner change: Muse server, VM, device token and Developer mode back to their defaults");
     if (s_lock) {
-        notify(MUSE_SETTING_HATCH);
+        notify(MUSE_SETTING_SERVER);
         notify(MUSE_SETTING_DEVELOPER);
     }
     token_changed(false);   /* the hand-set token is gone: what's set up is read from the store again */

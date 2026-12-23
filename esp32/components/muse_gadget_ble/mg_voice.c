@@ -345,20 +345,29 @@ void mg_voice_claim(bool claim)
     mg_play_kick();
 }
 
+bool mg_voice_reply_waiting(void)
+{
+    if (!mg_active()) {
+        return false;
+    }
+    mg_lock();
+    bool waiting = mg_proto_sound_yield_owed(mg_proto_get());
+    mg_unlock();
+    return waiting;
+}
+
 bool mg_voice_claim_idle(void)
 {
     if (!mg_active()) {
         return true;
     }
     mg_lock();
-    mg_proto_t *p = mg_proto_get();
-    bool idle = !(p->cfg.play && mg_play_active(p->cfg.play));
-    if (idle) {
-        mg_proto_claim_audio(p, true);
-    }
+    bool claimed = mg_proto_claim_audio_idle(mg_proto_get());
     mg_unlock();
-    mg_play_kick();
-    return idle;
+    if (claimed) {
+        mg_play_kick();
+    }
+    return claimed;
 }
 
 bool mg_voice_playing(void)

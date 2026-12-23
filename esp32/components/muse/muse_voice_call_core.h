@@ -119,7 +119,8 @@ typedef enum {
     MUSE_VC_EV_STOP,              /* conversation.item.added session_control "stop" */
     MUSE_VC_EV_ERROR,             /* text: message; code, etype. Fatal before the call is live,
                                    * or with code "session_dead"; otherwise advisory */
-    MUSE_VC_EV_INPUT_SUPPRESSED,  /* the caller's speech was side speech: no turn */
+    MUSE_VC_EV_INPUT_SUPPRESSED,  /* the caller's input makes no turn: side speech, or
+                                   * committed input a recovered provider session abandoned */
 } muse_vc_ev_kind_t;
 
 typedef struct {
@@ -251,8 +252,9 @@ bool muse_vc_gate_audible(const muse_vc_gate_t *g, int64_t now_us);
  * MUSE_VC_TALK_OVER_DB over both the prediction and the room's floor is "over". The uplink has two states, never
  * toggled per frame (a talker chopped frame by frame never reaches the server's voice detector): attenuated until
  * MUSE_VC_TALK_ON_FRAMES of the last 10 frames are over (a talker, ~200 ms), then in full, unbroken, until Muse stops
- * (muse_vc_talk_quiet: a pause, or the barge-in's flush) or a second passes with no frame over (and at least
- * MUSE_VC_TALK_MIN_US in full). */
+ * (muse_vc_talk_quiet: a pause, or the reply's end) or a second passes with no frame over (and at least
+ * MUSE_VC_TALK_MIN_US in full). A barge-in's flush (muse_vc_talk_barge) puts it in full at once: the caller is
+ * talking, and the reply is gone. */
 #define MUSE_VC_TALK_OVER_DB 6.0f
 #define MUSE_VC_TALK_COUPLE_PAD_DB 3.0f
 #define MUSE_VC_TALK_ON_FRAMES 8
@@ -277,8 +279,10 @@ typedef struct {
 void muse_vc_talk_reset(muse_vc_talk_t *t);
 /* One speaker frame's rms dBFS (-100: silence), as it's written. */
 void muse_vc_talk_play(muse_vc_talk_t *t, float play_db);
-/* Muse stopped (a pause, the reply's end, a flush): the uplink goes back to attenuated for its next words. */
+/* Muse stopped (a pause, the reply's end): the uplink goes back to attenuated for its next words. */
 void muse_vc_talk_quiet(muse_vc_talk_t *t);
+/* A barge-in flushed the reply: the uplink in full from now, through what's still audible of it, until Muse stops. */
+void muse_vc_talk_barge(muse_vc_talk_t *t, int64_t now_us);
 /* One mic frame's rms dBFS while Muse is audible: true while it passes (a talker), false while attenuated. learning:
  * the gate still holds the mic (the call's first reply): the frame only teaches the floor and the coupling. */
 bool muse_vc_talk_frame(muse_vc_talk_t *t, float frame_db, int64_t now_us, bool learning);
@@ -338,7 +342,10 @@ bool muse_vc_talk_stats_take(muse_vc_talk_t *t, int *frames, int *passed, float 
  *    continuation whose audio came before its alias turn: it was that older
  *    work's), flushing it, and blocks new ids, which go stale, until a
  *    turn_started names the current item again. input_suppressed for the
- *    current item leaves none.
+ *    current item leaves none; when that item is the latest hold's own, the
+ *    hold's input was dropped unanswered (side speech, or committed input a
+ *    dead provider session held), and muse_vc_reply_gate_take_dropped says so
+ *    once, so the caller can be asked to say it again.
  *  - Audio without a response_id, and any new id with no current item, is
  *    dropped. A press that heard no speech so plays nothing until a later one
  *    does; there's no timer.
@@ -390,6 +397,7 @@ typedef struct {
     bool hold_full;                            /* more than fit: adopt nothing */
     char hold_last[MUSE_VC_TURN_ID_MAX];       /* the newest of them */
     bool reply_played;                         /* the current turn's reply played audio */
+    bool dropped;                              /* the latest hold's item was suppressed: cue once */
 } muse_vc_reply_gate_t;
 
 /* A new call: forgets every id. */
@@ -415,6 +423,11 @@ void muse_vc_reply_gate_overflow(muse_vc_reply_gate_t *g);
 bool muse_vc_reply_gate_captions(const muse_vc_reply_gate_t *g);
 /* MUSE_VC_GATE_FLUSH_* bits raised since the last call, cleared. */
 uint8_t muse_vc_reply_gate_take_flush(muse_vc_reply_gate_t *g);
+/* True once after input_suppressed named the latest hold's current item:
+ * Muse dropped what the caller said and won't answer it. Cleared by the call
+ * and by a press; a suppression of an older or unknown item, or a repeat,
+ * doesn't raise it. */
+bool muse_vc_reply_gate_take_dropped(muse_vc_reply_gate_t *g);
 /* The current reply's response.created id while it's open (no response.done
  * yet), else NULL: what a press may send response.cancel for. */
 const char *muse_vc_reply_gate_open_response(const muse_vc_reply_gate_t *g);
@@ -479,10 +492,14 @@ typedef struct {
 } muse_vc_turn_t;
 
 typedef struct {
-    muse_vc_turn_t active[MUSE_VC_MAX_TURNS];   /* oldest first */
+    muse_vc_turn_t active[MUSE_VC_MAX_TURNS];   /* oldest first; a suppression can retire the
+                                                 * input's own turn early (retire_suppressed) */
     uint8_t n_active;
     muse_vc_turn_t settled[MUSE_VC_MAX_TURNS];  /* a ring: settled turns, ignored if seen again */
     uint8_t n_settled, settled_next;
+    char dropped[MUSE_VC_MAX_TURNS][MUSE_VC_TURN_ID_MAX];   /* items suppressed before any turn:
+                                                             * a late turn for one never opens */
+    uint8_t dropped_next;
 } muse_vc_turns_t;
 
 typedef struct {
@@ -523,6 +540,9 @@ void muse_vc_call_init(muse_vc_call_t *c, const muse_vc_limits_t *limits, muse_v
 void muse_vc_call_begin(muse_vc_call_t *c, const char *call_id, int64_t now_us);
 uint32_t muse_vc_call_head(muse_vc_call_t *c, int status, int64_t now_us);
 uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_t now_us);
+/* Whether ev ends the caller's speech on `item`: its speech stop or suppression, or a turn for it; for unnamed speech
+ * (""), any stop or suppression, as muse_vc_call_event takes them. */
+bool muse_vc_event_ends_item(const muse_vc_event_t *ev, const char *item);
 /* A live call where Muse still has work open: a caller turn that hasn't
  * settled. Muse waiting on the caller (a boundary settlement with delegated
  * work open, such as a spoken approval, until the next turn) isn't working. */

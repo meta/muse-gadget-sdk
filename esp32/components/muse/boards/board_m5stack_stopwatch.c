@@ -85,6 +85,7 @@
 #endif
 #include "muse_audio_dma.h"
 #include "muse_board.h"
+#include "muse_press_order.h"
 #if CONFIG_CAPABILITIES_REGISTRY
 #include "capabilities_registry.h"
 #endif
@@ -250,6 +251,11 @@ static const char *TAG = "board";
 #define IOE_SPK IOE_PIN(10)
 #define IOE_OUTPUTS (IOE_AUDIO | IOE_TP_RST | IOE_LCD_RST | IOE_L3B | IOE_MOTOR | IOE_SPK)
 #define SPK_PA_PIN 10              /* es8311's pa_pin, routed to the expander by s_ioe_gpio */
+#if !CONFIG_MUSE_BOARD_M5STACK_TRIVIAPOD
+#define SPK_PA_GPIO GPIO_NUM_14     /* the amp plays only with this and IO10 both high, as M5's factory
+                                    * hal_ioe.cpp (ioe_speaker_enable) drives them; the TriviaPOD's
+                                    * speaker plays on IO10 alone and its GPIO14 is unmapped */
+#endif
 #define MOTOR_PWM_HZ 5000          /* as M5's factory firmware sets it */
 #define MOTOR_DUTY (0x0FFF * 85 / 100)   /* 12 bits: the factory's strength 80 (25-100 %) */
 #define MOTOR_PWM_ON 0x8000
@@ -520,7 +526,21 @@ static int ioe_gpio_setup(int16_t gpio, audio_gpio_dir_t dir, audio_gpio_mode_t 
 static int ioe_gpio_set(int16_t gpio, bool high)
 {
     (void)gpio;
-    return ioe_set(IOE_SPK, high) == ESP_OK ? ESP_CODEC_DEV_OK : ESP_CODEC_DEV_WRITE_FAIL;
+#ifdef SPK_PA_GPIO
+    if (!high) {
+        gpio_set_level(SPK_PA_GPIO, 0);
+    }
+#endif
+    if (ioe_set(IOE_SPK, high) != ESP_OK) {
+        return ESP_CODEC_DEV_WRITE_FAIL;
+    }
+#ifdef SPK_PA_GPIO
+    if (high && gpio_set_level(SPK_PA_GPIO, 1) != ESP_OK) {   /* only once the expander's enable took */
+        ioe_set(IOE_SPK, false);
+        return ESP_CODEC_DEV_WRITE_FAIL;
+    }
+#endif
+    return ESP_CODEC_DEV_OK;
 }
 
 static bool ioe_gpio_get(int16_t gpio)
@@ -547,6 +567,10 @@ static esp_err_t add_device(uint8_t addr, uint32_t hz, i2c_master_dev_handle_t *
     return i2c_master_bus_add_device(s_i2c, &cfg, dev);
 }
 
+/* The no-auto-sleep write failed: tp_read tries it again after its next read that works (LVGL's task; tp_reset runs
+ * before LVGL starts or while it's held). */
+static bool s_tp_awake_due;
+
 /* Reset pulse on the touch controller, then keep it answering while idle. */
 static void tp_reset(void)
 {
@@ -554,8 +578,9 @@ static void tp_reset(void)
     vTaskDelay(pdMS_TO_TICKS(10));
     ioe_set(IOE_TP_RST, true);
     vTaskDelay(pdMS_TO_TICKS(50));
-    if (reg_write(s_tp, TP_REG_NO_AUTO_SLEEP, (uint8_t[]){ 0x01 }, 1) != ESP_OK) {
-        ESP_LOGW(TAG, "touch not answering");
+    s_tp_awake_due = reg_write(s_tp, TP_REG_NO_AUTO_SLEEP, (uint8_t[]){ 0x01 }, 1) != ESP_OK;
+    if (s_tp_awake_due) {
+        ESP_LOGW(TAG, "touch not answering: keeping it awake after its next read");
     }
 }
 
@@ -838,6 +863,13 @@ static esp_err_t init(void)
     ESP_RETURN_ON_ERROR(ioe_update(IOE_OUT, IOE_OUTPUTS, IOE_AUDIO | IOE_TP_RST | IOE_LCD_RST | IOE_L3B), TAG,
                         "ioe levels");
     ESP_RETURN_ON_ERROR(ioe_update(IOE_MODE, IOE_OUTPUTS, IOE_OUTPUTS), TAG, "ioe outputs");
+#ifdef SPK_PA_GPIO
+    /* The amp's S3-side enable starts off too (factory hal_ioe.cpp: GPIO14 output, low). */
+    ESP_RETURN_ON_ERROR(gpio_reset_pin(SPK_PA_GPIO), TAG, "amp gpio reset");
+    ESP_RETURN_ON_ERROR(gpio_set_pull_mode(SPK_PA_GPIO, GPIO_FLOATING), TAG, "amp gpio no pull");
+    ESP_RETURN_ON_ERROR(gpio_set_level(SPK_PA_GPIO, 0), TAG, "amp gpio off");
+    ESP_RETURN_ON_ERROR(gpio_set_direction(SPK_PA_GPIO, GPIO_MODE_OUTPUT), TAG, "amp gpio output");
+#endif
     vTaskDelay(pdMS_TO_TICKS(10));
     ESP_RETURN_ON_ERROR(ioe_set(IOE_TP_RST | IOE_LCD_RST, false), TAG, "panel reset");
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -929,27 +961,51 @@ static muse_board_t s_board;
 static muse_button_hint_t s_hints[3];   /* talk, speaker, power, as mounted */
 static bool s_hints_saved;
 
+/* Reads in a row that fail before a press the panel can no longer read ends, as lost (it clicks nothing). */
+#define TP_LOST_READS 3
+
 /* LVGL polls this from its own task. The CST820 reports one point. */
 static void tp_read(lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;
+    static bool down, gone;   /* a press ended as lost, its finger not yet read up */
+    static lv_point_t point;
+    static int failed;
     uint8_t b[5];
-    if (reg_read(s_tp, TP_REG_POINTS, b, sizeof(b)) != ESP_OK || (b[0] & 0x0F) == 0) {
-        data->state = LV_INDEV_STATE_RELEASED;
-        return;
+    bool read = reg_read(s_tp, TP_REG_POINTS, b, sizeof(b)) == ESP_OK;
+    if (read && s_tp_awake_due) {
+        s_tp_awake_due = reg_write(s_tp, TP_REG_NO_AUTO_SLEEP, (uint8_t[]){ 0x01 }, 1) != ESP_OK;
     }
-    int x = (b[1] & 0x0F) << 8 | b[2];
-    int y = (b[3] & 0x0F) << 8 | b[4];
-    x = x < LCD_RES ? x : LCD_RES - 1;
-    y = y < LCD_RES ? y : LCD_RES - 1;
-    const int m = LCD_RES - 1;
-    switch (s_geom) {
-    case 1: data->point.x = y;     data->point.y = m - x; break;
-    case 2: data->point.x = m - x; data->point.y = m - y; break;
-    case 3: data->point.x = m - y; data->point.y = x;     break;
-    default: data->point.x = x;    data->point.y = y;     break;
+    read = read && (b[0] & 0x0F) <= 1;   /* more than the CST820's one point: a corrupt frame, a read that failed */
+    if (!read) {
+        muse_input_touch_unread();   /* not read: neither a lift nor a touch for pairing's order; the press stays */
+        if (down && ++failed >= TP_LOST_READS) {
+            if (lv_indev_active() == indev) lv_indev_wait_release(indev);
+            down = false;
+            gone = true;
+        }
+    } else if (gone && (b[0] & 0x0F) != 0) {
+        failed = 0;
+        muse_input_touch_unread();   /* the lost press's finger: neither a lift nor a touch, and no new press */
+    } else {
+        failed = 0;
+        gone = false;
+        down = (b[0] & 0x0F) != 0;
+        if (down) {
+            int x = (b[1] & 0x0F) << 8 | b[2];
+            int y = (b[3] & 0x0F) << 8 | b[4];
+            x = x < LCD_RES ? x : LCD_RES - 1;
+            y = y < LCD_RES ? y : LCD_RES - 1;
+            const int m = LCD_RES - 1;
+            switch (s_geom) {
+            case 1: point.x = y;     point.y = m - x; break;
+            case 2: point.x = m - x; point.y = m - y; break;
+            case 3: point.x = m - y; point.y = x;     break;
+            default: point.x = x;    point.y = y;     break;
+            }
+        }
     }
-    data->state = LV_INDEV_STATE_PRESSED;
+    data->point = point;
+    data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
 }
 
 /* The CO5300 turns its own addressing (MADCTL), so LVGL, video and the face
@@ -1508,8 +1564,10 @@ static unsigned poll_power_button(void)
 
 static unsigned poll_buttons(void)
 {
-    return muse_gpio_button_poll(&s_talk) |
-           muse_gpio_button_poll(&s_speaker) << 13 | poll_power_button();
+    /* Each key's press counts from its own key's evidence. */
+    unsigned talk = muse_input_press_seen_for(muse_gpio_button_poll(&s_talk));
+    unsigned speaker = muse_input_press_seen_for(muse_gpio_button_poll(&s_speaker) << 13);
+    return talk | speaker | poll_power_button();
 }
 
 /*
@@ -1629,6 +1687,7 @@ static muse_board_t s_board = {
 #else
     .name = "M5Stack StopWatch",
 #endif
+    .oled = true,   /* self-lit panel: Appearance defaults to Dark */
     .width = LCD_RES,
     .height = LCD_RES,
     .round = true,

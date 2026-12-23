@@ -51,14 +51,26 @@ muse_voice_view_t muse_voice_call_view(void);
 bool muse_voice_in_call(void);
 /* Full-duplex calls (muse_board_t.echo_cancelled): attenuate the uplink while Muse talks unless a talker stands clear
  * of its echo residue (muse_vc_talk_frame). Off by default: the uplink goes at full level, the mic shut only while the
- * canceller converges on a new reply. */
+ * canceller converges on a new reply. Any task. */
 void muse_voice_set_duplex_gate(bool on);
 /* A reply plays on the gadget now: a musegadgets client's stream_audio
  * reaching the speaker, or a Live call's subtitles band on screen
  * (it holds a lit panel until it ends; it never wakes a dark one). Any task. */
 bool muse_voice_reply_holds_panel(void);
+/* Muse's own sound (sound.play) plays now: the home's top row shows a speaker while it does. Any task. */
+bool muse_voice_sound_playing(void);
 bool muse_voice_ptt_call(void);
 bool muse_voice_ptt_enabled(void);   /* next press, not the current call */
+#if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
+/* Asked on the voice task when a push-to-talk press starts a call: true starts that call hands-free instead (an open
+ * mic and Muse's turn-taking: no holding to talk, no pre-roll), as boards without push-to-talk start theirs (a tap
+ * on the talk key included). Not asked for a gadget that's locked, during a phone's call, for a waking tap that
+ * interrupted a reply, or for a press on the screen or a touch pad, which may turn out a swipe (push-to-talk then).
+ * No default: with the hooks on, the firmware defines it, in any of its files (a missing one fails the link, never a
+ * silent default in its place). It runs on the voice task (its stack in PSRAM: no flash reads or writes) and must
+ * answer at once; a C++ definition needs C linkage (extern "C"). */
+bool muse_voice_call_handsfree(void);
+#endif
 const char *muse_voice_call_label(void);   /* NULL outside a PTT call */
 const char *muse_voice_call_hint(void);    /* yellow button, NULL outside PTT */
 /* Bounded best effort before software poweroff; suppresses new calls until
@@ -84,7 +96,8 @@ void muse_voice_request_chirp(void);
 /* An app's tone (the speaker device, board_capabilities.c): hz for ms, at
  * volume % of the speaker's volume. Any task; doesn't block. The voice task
  * plays it while idle, and a new tone replaces one still playing. False while
- * Muse listens, thinks or speaks, in a call or while a client's audio plays. */
+ * Muse listens, thinks or speaks, while its own sound (sound.play) waits or
+ * plays, in a call or while a client's audio plays. */
 bool muse_voice_request_tone(int hz, int ms, int volume);
 /* Ends the app's tone, playing or not yet: its app has stopped. Any task. */
 void muse_voice_stop_tone(void);
@@ -94,8 +107,9 @@ void muse_voice_stop_tone(void);
  * is through with them (played false: cut short or not written; left: buffers
  * still queued after them). Two at a time, one playing and
  * one next, with no gap between them. Returns how many are queued, these
- * and one still finishing included; 0 while Muse listens, thinks or speaks, in a call, while
- * a client's audio plays, or with two waiting. Any task; doesn't block.
+ * and one still finishing included; 0 while Muse listens, thinks or speaks, while its own
+ * sound (sound.play) waits or plays, in a call, while a client's audio plays, or with two
+ * waiting. Any task; doesn't block.
  * done() runs on the voice task, or in muse_voice_stop_sound() on its
  * caller's, one at a time; it mustn't block. */
 typedef void (*muse_voice_sound_done_t)(void *ctx, bool played, int left);
@@ -109,6 +123,46 @@ void muse_voice_request_loopback(void);
 
 /* Bench test: decodes and plays a built-in MP3 reply. */
 void muse_voice_request_mp3test(void);
+
+#if CONFIG_MUSE_SOUND_PLAY
+/* sound.play: the voice task runs and the board has a speaker. Any task. */
+bool muse_voice_clip_supported(void);
+/* The owner a clip is for: it changes with muse_voice_notes_forget(). Any task. */
+unsigned muse_voice_owner(void);
+/* The speaker off, at volume 0 or quiet face down (muse_motion_quiet()): a clip wouldn't be heard. Any task. */
+bool muse_voice_clip_muted(void);
+/* The speaker setting or face-down quiet changed (their listeners call it): muted now, a clip waiting to play or
+ * to go on after a reply is stopped for good, as one playing is. Any task. */
+void muse_voice_clip_mute_changed(void);
+/* A phone's Live call starting (muse_call.c): a sound asked for before it is stale, and goes for good. Any task. */
+void muse_voice_clip_call_started(void);
+/* A clip queued or playing: another would need PSRAM beside it. Any task. */
+bool muse_voice_clip_pending(void);
+/* The stops for good so far (a talk press, a call starting, a client's capture, a mute): read as a sound is asked
+ * for, and passed to muse_voice_request_clip() once it's ready. Any task. */
+uint32_t muse_voice_clip_drops(void);
+/* Whether a clip's token (its session, say) is still current: checked before each chunk, so it must not block. */
+typedef bool (*muse_voice_clip_fence_t)(uint32_t token);
+typedef enum {
+    MUSE_VOICE_CLIP_QUEUED,
+    MUSE_VOICE_CLIP_BUSY,          /* another clip waits or plays */
+    MUSE_VOICE_CLIP_MUTED,         /* muse_voice_clip_muted() */
+    MUSE_VOICE_CLIP_UNSUPPORTED,   /* not muse_voice_clip_supported() */
+    MUSE_VOICE_CLIP_STALE,         /* owner isn't muse_voice_owner() any more */
+    MUSE_VOICE_CLIP_DROPPED,       /* a stop for good since drops: it would have stopped it queued */
+    MUSE_VOICE_CLIP_FENCED,        /* fence(token) is false */
+} muse_voice_clip_t;
+/* Queues a decoded 16 kHz mono clip for owner while fence(token) holds, taking it on QUEUED. The voice task
+ * plays it at the current volume once it and a client's reply are idle and no reply from Muse waits, however
+ * long a reply holds the speaker. A client's reply, one from Muse or a call asked for stops it, and it goes on
+ * from there after; a talk press, a call starting (a hands-free one or a phone's), a client's capture, a mute, an
+ * owner change, a failed fence, a shutdown or a failed write stops it for good, and one since drops
+ * (muse_voice_clip_drops() when it was asked for) refuses it, so a sound still downloading never plays after the
+ * call or the turn. One queued once a call is under way waits the call out. Playing, it wakes a dark screen and
+ * holds it lit until it ends, with the home's sound icon up (muse_voice_sound_playing). */
+muse_voice_clip_t muse_voice_request_clip(int16_t *pcm, size_t frames, unsigned owner, uint32_t drops,
+                                          muse_voice_clip_fence_t fence, uint32_t token);
+#endif
 
 /*
  * A musegadgets client's assistant_state (mg_assistant_state_t), for the
@@ -131,8 +185,8 @@ bool muse_voice_notes_waiting(void);
 int muse_voice_notes_saved(void);
 
 /* The gadget changed hands (a Link setup's owner change): every note recorded so far, one being recorded included, was
- * the last owner's, and none of them goes. Any task: it wakes the voice task, which drops them at once. Notes recorded
- * after it stay. */
+ * the last owner's, and none of them goes, nor does a sound.play clip queued or playing. Any task: it wakes the voice
+ * task, which drops them at once. Notes recorded after it stay. */
 void muse_voice_notes_forget(void);
 
 /* A voice note over Wi-Fi is under way (recorded, going up, or its reply on
@@ -148,6 +202,8 @@ void muse_voice_talk_released(void);
  * decides the press (a tap resumes it, a hold claims the turn): the
  * barge-in echo rule (mg_proto_barge_pause). */
 void muse_voice_talk_pressed(void);
+/* A talk press that starts nothing (the passcode keypad's): Muse's sound still stops. Input task. */
+void muse_voice_clip_pressed(void);
 /* Where the voice task is (a static string) and for how long, *ms: the
  * input task's stuck-task report (muse_input.c) and the console's voice?. */
 const char *muse_voice_where(uint32_t *ms);
