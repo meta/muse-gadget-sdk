@@ -1287,6 +1287,17 @@ class BondsOnTheHostsStore(unittest.TestCase):
                          "ram: ours A1 B2 C3 | theirs A1\nnvs: " + all_three)
         self.assertEqual(again, "ram: " + all_three + "nvs: " + all_three)
 
+    def test_a_phone_with_one_record_loaded_is_not_refused_as_a_new_one(self) -> None:
+        _, cut_short = self.boots(
+            "boot connect:A:proven pair connect:B:proven pair connect:C:proven pair",
+            "nvs:fail-read:peer_sec_2:2 boot connect:C:id pair dump")
+        # The same start: of C's bond, only our keys for it are in RAM, in a full table. C, on its identity address,
+        # is a phone with a bond here: its Pairing Request isn't refused for the full table, and it pairs for this
+        # connection (nothing is written until the next restart).
+        self.assertEqual(cut_short,
+                         "C pairs: paired\n"
+                         "ram: ours A1 B2 C3 | theirs A1\nnvs: ours A1 B2 C3 | theirs A1 B2 C3\n")
+
 
 class MgBleTest(unittest.TestCase):
     def test_protocol_queue_and_routing(self) -> None:

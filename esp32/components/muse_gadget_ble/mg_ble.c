@@ -3818,8 +3818,10 @@ void mg_ble_ota_log(void)
 #error "turn CONFIG_BT_NIMBLE_HANDLE_REPEAT_PAIRING_DELETION off: the device session decides repeat pairing"
 #endif
 
-/* The connection's peer has a bond here, by its identity address. A peer on the all-zero public address has none:
- * the store reads that address (BLE_ADDR_ANY) as "any bond". */
+/* The connection's peer has a bond here, by its identity address: either of a bond's two records (the phone's keys
+ * and ours for it, which the store keeps in two tables and NimBLE checks for room one at a time; a start that
+ * didn't load every bond can leave one without the other). A peer on the all-zero public address has none: the
+ * store reads that address (BLE_ADDR_ANY) as "any bond". */
 static bool session_peer_bonded(uint16_t conn)
 {
     struct ble_gap_conn_desc d;
@@ -3828,7 +3830,7 @@ static bool session_peer_bonded(uint16_t conn)
     }
     struct ble_store_key_sec key = { .peer_addr = d.peer_id_addr };
     struct ble_store_value_sec v;
-    return ble_store_read_peer_sec(&key, &v) == 0;
+    return ble_store_read_peer_sec(&key, &v) == 0 || ble_store_read_our_sec(&key, &v) == 0;
 }
 
 /* The bond store's status events (ble_hs_cfg.store_status_cb). */
