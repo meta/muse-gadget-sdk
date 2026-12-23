@@ -1263,35 +1263,34 @@ try:
 except FileNotFoundError:
     text = ""
 lines = text.splitlines(keepends=True)
-start = None
-end = len(lines)
+# BlueZ reads this with GKeyFile, which merges repeated groups: the last
+# ExchangeMTU in any [GATT] group is the one that counts.
+in_gatt = False
+header = active = commented = None
 for i, raw in enumerate(lines):
     if raw.strip().startswith("["):
-        if start is not None:
-            end = i
-            break
-        if raw.strip() == "[GATT]":
-            start = i + 1
+        in_gatt = raw.strip() == "[GATT]"
+        if in_gatt:
+            header = i
+    elif in_gatt:
+        match = re.fullmatch(r"\s*ExchangeMTU\s*=\s*(\d+)\s*", raw)
+        if match:
+            active, value = i, int(match.group(1))
+        elif commented is None and re.match(r"\s*#\s*ExchangeMTU\s*=", raw):
+            commented = i
 line = "ExchangeMTU = 256\n"
-if start is None:
+if header is None:
     text = text.rstrip("\n") + ("\n\n" if text else "") + "[GATT]\n" + line
 else:
-    commented = None
-    for i in range(start, end):
-        active = re.fullmatch(r"\s*ExchangeMTU\s*=\s*(\d+)\s*", lines[i])
-        if active:
-            if int(active.group(1)) <= 256:
-                print("unchanged"); sys.exit()
-            lines[i] = line
-            break
-        if commented is None and re.match(r"\s*#\s*ExchangeMTU\s*=", lines[i]):
-            commented = i
+    if active is not None:
+        if value <= 256:
+            print("unchanged"); sys.exit()
+        lines[active] = line
+    elif commented is not None:
+        lines[commented] = line
     else:
-        if commented is not None:
-            lines[commented] = line
-        else:
-            lines[start - 1] = lines[start - 1].rstrip("\n") + "\n"
-            lines.insert(start, line)
+        lines[header] = lines[header].rstrip("\n") + "\n"
+        lines.insert(header + 1, line)
     text = "".join(lines)
 backup = path + ".pre-musegadget"
 if os.path.isfile(path) and not os.path.lexists(backup):

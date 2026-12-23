@@ -2423,6 +2423,8 @@ def test_every_init_starts_musegadget_after_bluez():
     ("[GATT]\nExchangeMTU = 512\n", "[GATT]\nExchangeMTU = 256\n"),
     ("[GATT]\nExchangeMTU = 128\n", "[GATT]\nExchangeMTU = 128\n"),
     ("[GATT]", "[GATT]\nExchangeMTU = 256\n"),
+    ("[GATT]\n#ExchangeMTU = 517\n[General]\n[GATT]\nExchangeMTU = 517\n",
+     "[GATT]\n#ExchangeMTU = 517\n[General]\n[GATT]\nExchangeMTU = 256\n"),
 ])
 def test_exchange_mtu_only_changes_gatt(tmp_path, before, expected):
     conf = tmp_path / "main.conf"
