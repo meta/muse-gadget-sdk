@@ -163,13 +163,11 @@ On the robot:
 Limits:
 - **Command list:** link.register, the list of commands the gadget registers with Muse, must fit 8,192 bytes, or
   the gadget can't register with Muse. With the size test's longest legal names and network fields
-  (`tests/test_link_device_description.py`), the stock Stack-Chan with the camera (and `sound.play`, on by default)
-  registers 4,566 bytes. With WebAssembly apps as well it's 8,376 (measured with the same strings; the test keeps
-  only builds that fit), over, while `sound.play` is on: such a build needs
-  `CONFIG_MUSE_SOUND_PLAY=n` (8,139 bytes then). Another option that brings commands on top of the camera and apps
-  goes over even then (the wake word makes it 8,416 bytes, the avatar face 8,867). Some combinations go over without
-  the camera too (apps, the avatar face and the wake word: 8,416 bytes). More commands later may need that limit
-  raised.
+  (`tests/test_link_device_description.py`, which measures every build the camera can be in), the stock Stack-Chan
+  with the camera (and `sound.play`, on by default) registers 4,566 bytes, and 5,571 with the avatar face and the
+  wake word too. With WebAssembly apps it's 8,139 bytes: Kconfig leaves `sound.play` out of that build, and turns
+  the camera off in a build with apps beside the avatar face or the wake word. Any of the three takes it over (8,376
+  to 9,144 bytes). More commands later may need that limit raised.
 - One camera command at a time: another while one runs gets an error saying the camera is busy. The upload takes its turn with a WebAssembly
   app's whole-file write (`app.put`): one that finds the other under way reports it busy.
 - A capture takes up to about 2.5 MB of PSRAM while the sensor streams: esp_video's two frame buffers, the DVP

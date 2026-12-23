@@ -1095,8 +1095,9 @@ menu "ESP32 Device SDK"
         # The download is bound to the session that asked, and a BLE-only gadget's session runs through the phone,
         # which closes it when idle.
         depends on !MUSE_GADGET_BLE_STANDALONE
-        # Not with the BLE commands, nor with apps and the avatar face: either makes link.register larger than 8 KB.
-        depends on !HOMEHUB_BLE_COMMANDS && !(MUSE_WASM_APPS && MUSE_AVATAR_FACE)
+        # Not with the BLE commands, nor with apps and the avatar face or the Stack-Chan's camera: any of those makes
+        # link.register larger than 8 KB.
+        depends on !HOMEHUB_BLE_COMMANDS && !(MUSE_WASM_APPS && (MUSE_AVATAR_FACE || MUSE_STACKCHAN_CAMERA))
         # Not on a classic ESP32 (the StickC Plus2's 2 MB, the Core2's bank-switched PSRAM): its memory for the
         # file and its sound beside the voice buffers isn't measured.
         depends on !IDF_TARGET_ESP32

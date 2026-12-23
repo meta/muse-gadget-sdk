@@ -2623,10 +2623,9 @@ static char *build_register_json(void) {
     // into one buffer sized to fit instead.
     // link.register must fit 8,192 bytes, the largest buffer here: one that doesn't isn't built, and the gadget can't
     // register with Muse. With the longest legal names and network fields (test_link_device_description's) the stock
-    // Stack-Chan with its camera (and sound.play) is about 4.6 KB. With WebAssembly apps too it's about 8.4 KB, over,
-    // while sound.play is on (its default); about 8.1 KB with it off. Another option that brings commands on top of
-    // the camera and apps, such as the wake word, goes over even then, as some combinations without the camera
-    // already do. More commands later may need this limit raised.
+    // Stack-Chan with its camera (and sound.play) is about 4.6 KB; with WebAssembly apps, about 8.1 KB. Kconfig keeps
+    // sound.play out of that build, and the camera from apps beside the avatar face or the wake word, which take it
+    // over. More commands later may need this limit raised.
     char *json = nullptr;
     int json_size = 0;
     for (int size = 2048; size <= 8192 && !json; size += 512) {
