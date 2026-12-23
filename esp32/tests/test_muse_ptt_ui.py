@@ -57,8 +57,9 @@ class StopWatchPTT(unittest.TestCase):
         # ble=1 builds: with musegadgets BLE audio, where a press may go to the
         # phone instead.
         # Board 5: a touch board with the phone video view (CONFIG_MUSE_VIDEO), its input only.
+        # (0, 0, 1): BLE audio with neither apps (the capability registry) nor sound.play, as the BLE-only C6's.
         for board, realtime, ble in ((1, 1, 0), (0, 1, 0), (1, 0, 0), (0, 0, 0), (2, 0, 0), (3, 0, 0),
-                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1), (1, 0, 2)):
+                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1), (1, 0, 2), (0, 0, 1)):
             stage = Path(cls.tmp.name) / f'{board}-{realtime}-{ble}'
             stage.mkdir()
             # Byte-identical production units/headers. No function extraction or
@@ -1086,11 +1087,13 @@ int main(void)
         # says (mg_route.c, the real decision): to the phone over BLE, into the
         # queue for it, nowhere, or Muse's realtime voice over Wi-Fi, which then
         # runs exactly as on a build without BLE (a call on the StopWatch,
-        # otherwise a voice note). No route leaves a call mark behind.
+        # otherwise a voice note). No route leaves a call mark behind. The same with BLE audio alone, neither apps
+        # nor sound.play compiled in (board 0).
         for scenario in range(60, 69):
             with self.subTest(scenario=scenario):
                 self.run_case('voice', scenario, ble=1)
                 self.run_case('voice', scenario, realtime=0, ble=1)
+                self.run_case('voice', scenario, board=0, realtime=0, ble=1)
 
     def test_release_post_roll_to_the_phone(self):
         # A release keeps capturing ~200 ms, then

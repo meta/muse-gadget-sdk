@@ -3464,13 +3464,13 @@ static void voice_task(void *arg)
              * and for a client's reply to end: it claims the speaker only
              * while none plays (a claim ends a client's stream). */
             bool app_sound = app_sound_waiting() && !app_sound_yields() && !client_playing();
-#else
-            bool app_sound = false;
 #endif
             if (s_chirp || s_mp3test || s_loopback) {
                 claim_audio(true);
+#if CONFIG_CAPABILITIES_REGISTRY
             } else if (app_sound && !claim_idle()) {
                 app_sound = false;   /* a client's reply started since the check: the sound waits for it */
+#endif
             }
             if (s_chirp) {
                 s_chirp = false;
