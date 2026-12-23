@@ -1329,6 +1329,18 @@ class BondsOnTheHostsStore(unittest.TestCase):
                          "B pairs: paired\n"
                          "ram: ours A1 B3 | theirs A1 B3\nnvs: ours A1 B3 | theirs A1 B3\n")
 
+    def test_no_bond_is_made_of_two_pairings_keys(self) -> None:
+        out, = self.boots("boot connect:V:proven pair nvs:fail-erase:our_sec unpair:V nvs:ok dump"
+                          " connect:E pair:as=V dump")
+        # Another part of the firmware forgets V's bond, and the erase of the first record fails (28,
+        # BLE_HS_ESTORE_FAIL): the store has dropped our keys for V from RAM and still holds V's own. E, unproven,
+        # then pairs and distributes V's identity address. Our keys from E's pairing aren't written beside V's
+        # record, where E, connecting on V's address, would encrypt its link as V.
+        left = "ram: ours | theirs V1\nnvs: ours V1 | theirs V1\n"
+        self.assertEqual(out,
+                         "V pairs: paired\nunpair V: rc 28\n" + left +
+                         "E pairs under another identity: paired\n" + left)
+
 
 class MgBleTest(unittest.TestCase):
     def test_protocol_queue_and_routing(self) -> None:
