@@ -142,10 +142,12 @@ On the robot:
   or a stream that fails, is "camera sent no frame".
 - **The photo:** then the photo itself, the 640x480 frame halved to fill the 320x240 screen, for 10 s or until a
   tap (or a talk press), then back to what was under it. The screen then times out as usual. In a voice call the
-  call keeps its screens, and so do an app and a video's view: the photo isn't shown (and doesn't surface after). If Muse draws on the screen while the photo shows (any
-  `display.*` picture, an image from a session, an app or a video opening), the photo is wiped completely first,
-  its 10 s with it: nothing drawn shows over part of it (a frame the screen is drawing at that instant can mix
-  for that one frame; the next redraws all of it), and the new picture follows its own rules.
+  call keeps its screens, and so do an app and a video's view: the photo isn't shown (and doesn't surface after).
+  Neither is it while a picture of Muse's is still downloading (`display.draw_file`, `display.draw_url`, an image
+  from a session), whose rows so far it would wipe: the reply's `shown` is false. If Muse draws on the screen while
+  the photo shows (any `display.*` picture, an image from a session, an app or a video opening), the photo is wiped
+  completely first, its 10 s with it: nothing drawn shows over part of it (a frame the screen is drawing at that
+  instant can mix for that one frame; the next redraws all of it), and the new picture follows its own rules.
 - **Power:** the sensor is held in reset between captures (its line on the AW9523, as at boot) and esp_video's
   frame buffers and the DVP controller exist only while a capture runs. esp_video itself starts at the first capture
   and stays started until a restart: its sensor object, SCCB device, DVP port and video device (small records, not

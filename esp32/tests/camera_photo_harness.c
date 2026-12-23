@@ -20,7 +20,8 @@
  * JPEG itself, its size and quality, and where it went), an upload or a store
  * that fails leaving the capture a success that says so, the upload only on
  * the session the command came on, camera output only while the proof holds,
- * a request id kept whole, and camera.last_photo's answers. */
+ * a request id kept whole, no photo shown between the bands of a picture
+ * still downloading, and camera.last_photo's answers. */
 #include <assert.h>
 #include <string.h>
 
@@ -182,9 +183,29 @@ int stackchan_camera_quality(const camera_frame_t *frame)
     return frame->width == 640 ? 85 : 100;
 }
 
+/* The one-download slot (image_fetch.h): held by a picture downloading band by band (display.draw_file, a
+ * session's image), and by whoever claims it. */
+static bool downloading, slot_held;
+static int claims;
+bool image_fetch_claim(void)
+{
+    if (downloading || slot_held) return false;
+    slot_held = true;
+    claims++;
+    return true;
+}
+
+void image_fetch_release(void)
+{
+    assert(slot_held && !downloading);   /* only the camera's own claim */
+    slot_held = false;
+}
+
 bool stackchan_camera_show(const camera_frame_t *frame, uint32_t job_epoch)
 {
     assert(frame->priv == jpeg);
+    /* Never between a download's bands: the slot is the camera's while the photo goes up, so none starts. */
+    assert(slot_held && !downloading);
     if (job_epoch != epoch) return false;
     shows++;
     return true;
@@ -412,7 +433,19 @@ int main(void)
         assert(!strcmp(upload_path, str(p, "file")) && upload_len == sizeof(jpeg) && bound_session == 5);
         assert(upload_timeout == 22000 - 2000);   /* what's left of the 22 s the upload may take, from the request */
         assert(!cJSON_GetObjectItem(p, "upload_error") && !cJSON_GetObjectItem(p, "store_error"));
+        assert(claims == 1 && !slot_held);   /* the download slot claimed for the photo, and back once it was up */
     }
+    clear();
+
+    /* A photo taken while Muse's picture is still downloading isn't shown over it: that picture's rows stay (a
+     * preview between its bands would wipe them), and the slot stays the download's. Kept and sent as ever. */
+    downloading = true;
+    assert(is_async(camera_photo_capture(NULL, "req-1", 7, output_ok)));
+    run();
+    assert(shows == 0 && takes == 1 && saves == 1 && uploads == 1);
+    assert(cJSON_IsFalse(cJSON_GetObjectItem(payload(), "shown")) && str(payload(), "data_base64"));
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(payload(), "stored")) && str(payload(), "file"));
+    downloading = false;
     clear();
 
     /* The next is taken once the last has answered; 320x240 asked for by name. */

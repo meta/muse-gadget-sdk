@@ -17,7 +17,8 @@
 session): one job at a time, another refused as busy; the resolution's two
 values; the reply's payload; an upload or a store that fails leaves the
 capture a success that says so; camera output only while the proof holds;
-and camera.last_photo's answers."""
+no photo shown between the bands of a picture still downloading; and
+camera.last_photo's answers."""
 
 from __future__ import annotations
 

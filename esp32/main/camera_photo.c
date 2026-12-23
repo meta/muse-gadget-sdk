@@ -30,6 +30,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
+#include "image_fetch.h"
 #include "mbedtls/base64.h"
 #include "muse_vm_upload.h"
 #include "noise_control.h"
@@ -203,7 +204,14 @@ static cJSON *capture_job(const job_t *j)
         return error_result(err == ESP_ERR_INVALID_STATE ? "busy" : "camera_capture_failed", message);
     }
     int quality = stackchan_camera_quality(&frame);
-    bool shown = stackchan_camera_show(&frame, j->epoch);
+    /* Not between the bands of a picture still downloading (display.draw_file or draw_url, a session's image): its next
+     * band would wipe the photo and the rows drawn so far, and the picture would end up part drawn. The download's
+     * slot, held while the photo goes up, keeps one from starting meanwhile. */
+    bool shown = image_fetch_claim();
+    if (shown) {
+        shown = stackchan_camera_show(&frame, j->epoch);
+        image_fetch_release();
+    }
     photo_store_meta_t meta = { .width = frame.width, .height = frame.height, .quality = quality,
                                 .taken_unix = photo_store_now_unix() };
     esp_err_t stored = ours(j) ? photo_store_save_for(frame.jpeg, frame.len, &meta, j->store_gen)
