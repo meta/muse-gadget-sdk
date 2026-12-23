@@ -3,10 +3,10 @@ name: gadget-bambu-lab-printers
 description: >-
   Read Bambu Lab printer status (job, progress, temperatures, filament) over the local network with the printer's
   access code; grab chamber-camera snapshots and monitor a running print (RTSPS on a P2S while cloud mode is
-  kept, JPEG stills on P1 and A1 models); list and download sliced files over the local FTPS channel; and,
-  only with LAN Only mode and Developer Mode enabled by the owner, start an owner-approved print. Not Bambu
-  Cloud sign-in, arbitrary G-code, firmware or configuration changes; never enable Developer Mode on the
-  user's behalf.
+  kept, JPEG stills on P1 and A1 models in LAN Only and Developer Mode); list and download sliced files over
+  the local FTPS channel; and, only with LAN Only mode and Developer Mode enabled by the owner, start an
+  owner-approved print. Not Bambu Cloud sign-in, arbitrary G-code, firmware or configuration changes; never
+  enable Developer Mode on the user's behalf.
 ---
 
 # Bambu Lab Printers
@@ -49,9 +49,10 @@ Walk through these in order. For a missing layer, give the user the step instead
    Liveview is a separate toggle from LAN Only Mode: with Liveview on and LAN Only off, the printer stays on Bambu
    Cloud, Bambu Handy and its live video keep working, and the local camera stream opens on the LAN. Verify Handy
    live video after changing the setting, and revert if it breaks.
-3. **Developer Mode is the owner's decision, made knowingly, and only for print starts.** Starting prints
-   from third-party tools requires LAN Only mode plus Developer Mode, enabled by the owner on the printer's
-   touchscreen. Before they decide, state the trade plainly: while it is on, Bambu Handy, cloud printing,
+3. **Developer Mode is the owner's decision, made knowingly.** Starting prints from third-party tools
+   requires LAN Only mode plus Developer Mode, enabled by the owner on the printer's touchscreen, and the P1
+   and A1 camera and FTPS file channel are verified only in that mode.
+   Before they decide, state the trade plainly: while it is on, Bambu Handy, cloud printing,
    cloud print history and online firmware updates stop working; Bambu Studio on the same network still
    prints, and switching the mode off restores cloud features, though prints made in LAN mode are not added
    to the cloud history. Never enable it on the user's behalf, and never treat a question about printing as
@@ -62,7 +63,7 @@ Walk through these in order. For a missing layer, give the user the step instead
 Read and follow the Home Link networking and safety rules in `~/docs/devices/home_link.md`.
 
 - The guided setup check passes for the path being used (LAN status in either mode, P2S camera and
-  monitoring, or Developer-Mode print start).
+  monitoring, P1/A1 camera and file channel in LAN Only and Developer Mode, or Developer-Mode print start).
 - For a print start: a file the user explicitly selected, already sliced for this exact printer model, plus the user's
   confirmation that the build plate is clear and the printer is ready. Do not substitute another file.
 - For pausing: the user's explicit request for that job, or a standing authorization the user gave for
@@ -96,7 +97,8 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
    FFmpeg-based library using `rtsp_transport=tcp` and certificate verification on. Never pass a
    credential-bearing URL to a command such as `ffmpeg -i`. Write each snapshot to a new file; take snapshots
    only while a print is active if that is the user's rule.
-3. **Camera snapshot over TLS JPEG stills (P1 and A1 families).** These models have no RTSP interface. The
+3. **Camera snapshot over TLS JPEG stills (P1 and A1 families).** These models have no RTSP interface, and
+   this path is verified only with LAN Only mode and Developer Mode on. The
    chamber camera serves JPEG still frames over a TLS connection to port 6000, authenticated by an 80-byte
    packet rather than a URL: little-endian uint32 `0x40` at offset 0, uint32 `0x3000` at offset 4, the username
    `bblp` at offset 16, and the LAN access code at offset 48, zero-padded to 80 bytes. Read the code from the
@@ -126,9 +128,9 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
    telemetry-only problems get an alert, not a pause. Pause acceptance in cloud mode has not been confirmed:
    always verify after pausing (see below), and never present a cloud-mode pause as working until it is.
    Resume and stop use the same topic and shape, with `"command": "resume"` or `"command": "stop"`, and only
-   on the user's explicit request for that job — never under a monitoring pause authorization. None of these
-   commands is acknowledged by the printer: a published command is not proof it took effect, so verify every
-   one with a follow-up status read (see below). Stop is not reversible.
+   on the user's explicit request for that job — never under a monitoring pause authorization. The printer
+   echoes each command on `device/<serial>/report` with a `result` field, but the check that counts is a
+   follow-up status read: confirm each command from `gcode_state` (see below). Stop is not reversible.
 7. **Print start (Developer Mode only), each step from a fresh status read:**
    - Confirm the printer is idle with no active or paused job and no error.
    - Confirm the loaded filament (AMS tray or external spool) matches the file's material. If the printer cannot
@@ -141,7 +143,8 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
    read from the credential file. The same channel lists and downloads the sliced files already on the
    printer (`.gcode.3mf` and similar), which is useful for confirming what is stored there or retrieving a
    file the user names. Upload only sliced print files the user explicitly selected, and confirm the remote
-   name with the user before overwriting anything already on the printer.
+   name with the user before overwriting anything already on the printer. The file channel is verified only
+   with LAN Only mode and Developer Mode on.
 
    Report the start with the slicer's own estimates (filament, time) and the exact file and printer used,
    not guesses.
@@ -155,8 +158,9 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
 - After a requested pause, stop or resume, re-read status and report it done only when the state has changed.
 - A published MQTT command is not proof it took effect. After a pause, wait about 15 seconds, read status again,
   and report the pause as done only when `gcode_state` reads PAUSE. If status still reads RUNNING after a pause
-  attempt, report the pause as failed and tell the user to pause in Bambu Handy right away. Control commands can
-  be refused when the printer is not in LAN or Developer Mode.
+  attempt, report the pause as failed and tell the user to pause it on the printer's screen right away (or in
+  Bambu Handy, if the printer is on Bambu Cloud). Control commands can be refused when the printer is not in LAN
+  or Developer Mode.
 - Before describing or attaching a snapshot, check that the client exited successfully and wrote a new file
   for this request, then view it. Never describe an older image as the current view.
 
