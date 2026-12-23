@@ -505,6 +505,48 @@ void muse_voice_shutdown(int wait_ms)
 
 void muse_voice_cancel_shutdown(void) { atomic_store(&s_shutdown, false); }
 
+/*
+ * A toggled note's stop that isn't a press (NOTE_TOGGLE): muse_voice_note_stop() names the note recording now by
+ * its number, and only that note's own loops (toggle_gate, record) read it, so no idle, reply or later-note path can
+ * take it for a press, and once that note is over it names none. Numbers skip 0 (none).
+ */
+#if NOTE_TOGGLE
+static atomic_uint s_note_now;    /* the toggled note recording now (note_toggled), 0: none */
+static atomic_uint s_note_stop;   /* the note muse_voice_note_stop() stopped */
+static uint32_t s_note_count;     /* voice task */
+#endif
+
+void muse_voice_note_stop(void)
+{
+#if NOTE_TOGGLE
+    uint32_t note = atomic_load(&s_note_now);
+    if (note) {
+        atomic_store(&s_note_stop, note);
+    }
+#endif
+}
+
+/* The toggled note recording now, 0: none (voice task). */
+static uint32_t note_now(void)
+{
+#if NOTE_TOGGLE
+    return atomic_load(&s_note_now);
+#else
+    return 0;
+#endif
+}
+
+/* Whether muse_voice_note_stop() stopped this note (note_now()'s; 0 never is). */
+static bool note_stop_asked(uint32_t note)
+{
+#if NOTE_TOGGLE
+    return note && atomic_load(&s_note_stop) == note;
+#else
+    (void)note;
+    return false;
+#endif
+}
+
 /* The caption while a link comes up: a call connecting, or a press while a
  * client's BLE link is up but not ready for it. */
 #define CAPTION_CONNECTING "Connecting"
@@ -1198,6 +1240,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
     bool released = false;
     size_t at_release = 0;
     size_t stop_at = MAX_FRAMES;
+    uint32_t note = note_now();   /* a toggled note: muse_voice_note_stop() stops this one */
     while (n + MUSE_AUDIO_CHUNK <= stop_at && !hands_free_off()) {
         if (muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) != ESP_OK) {
             s_capture_failed = !released;
@@ -1255,10 +1298,14 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
          */
         /* A wake word note ends at its synthetic release (endpointing or
          * disable) in toggle builds too: no second press is coming. */
-        if (!released && got_event(NOTE_TOGGLE && !seeded ? MUSE_PTT_DOWN : MUSE_PTT_UP)) {
+        /* A toggled note's stop that isn't a press (muse_voice_note_stop: a power-off begins) ends it here, with no
+         * tail. Read before the queue: a stop press posted before it is queued by then, and goes with it, so none is
+         * left for the reply to take for a new press. */
+        bool stop_asked = !released && note_stop_asked(note);
+        if (!released && (got_event(NOTE_TOGGLE && !seeded ? MUSE_PTT_DOWN : MUSE_PTT_UP) || stop_asked)) {
             released = true;
             at_release = n;
-            stop_at = n + TAIL_FRAMES < MAX_FRAMES ? n + TAIL_FRAMES : MAX_FRAMES;
+            stop_at = stop_asked ? n : (n + TAIL_FRAMES < MAX_FRAMES ? n + TAIL_FRAMES : MAX_FRAMES);
         }
     }
     if (hands_free_off()) {
@@ -1611,7 +1658,7 @@ static void set_resting(bool rest)
 typedef enum {
     TOGGLE_RECORD,      /* NOTE_MIN_RECORD_FRAMES in the ring: record() takes it from here */
     TOGGLE_TOO_SHORT,   /* the stop press came first: nothing went */
-    TOGGLE_CANCELLED,   /* END_CALL, a dropped edge (a new input epoch), shutting down */
+    TOGGLE_CANCELLED,   /* END_CALL, a dropped edge (a new input epoch), shutting down, its stop (muse_voice_note_stop) */
     TOGGLE_MIC_ERROR,
 } toggle_t;
 
@@ -1634,7 +1681,11 @@ static toggle_t toggle_gate(bool barge_in)
     muse_state_set_progress(0);
     muse_state_set_caption("%s", "");   /* no "Listening" text: the ring says it */
     toggle_t result = TOGGLE_RECORD;
+    uint32_t note = note_now();
     for (size_t captured = 0; captured < NOTE_MIN_RECORD_FRAMES;) {
+        /* Its stop that isn't a press (muse_voice_note_stop) cancels it once the queue is empty: read first, so a
+         * stop press posted before it is taken (too short), never left for the idle loop to take for a new note. */
+        bool stop_asked = note_stop_asked(note);
         if (atomic_load(&s_shutdown) || s_press_input_epoch != muse_input_call_epoch()) {
             result = TOGGLE_CANCELLED;
             break;
@@ -1663,9 +1714,13 @@ static toggle_t toggle_gate(bool barge_in)
             }
             continue;   /* letting go doesn't stop a toggled note */
         }
+        if (stop_asked) {
+            result = TOGGLE_CANCELLED;
+            break;
+        }
         AT("toggled note's opening");
         if (muse_audio_read(s_chunk, MUSE_AUDIO_CHUNK) != ESP_OK) {
-            result = atomic_load(&s_shutdown) || s_press_input_epoch != muse_input_call_epoch()
+            result = atomic_load(&s_shutdown) || s_press_input_epoch != muse_input_call_epoch() || note_stop_asked(note)
                 ? TOGGLE_CANCELLED : TOGGLE_MIC_ERROR;
             break;
         }
@@ -2988,10 +3043,17 @@ static void claim_turn(void)
 #define claim_for_clip() true
 #endif
 
-/* While a toggled note records, the buttons treat talk as held: no menu or sleep (#297). */
+/* While a toggled note records, the buttons treat talk as held: no menu or sleep (#297). Its number, for
+ * muse_voice_note_stop(), is new for each note and 0 between them. */
 static void note_toggled(bool on)
 {
 #if NOTE_TOGGLE
+    if (on) {
+        do {
+            s_note_count++;
+        } while (!s_note_count);
+    }
+    atomic_store(&s_note_now, on ? s_note_count : 0);
     muse_input_note_toggled(on);
 #else
     (void)on;

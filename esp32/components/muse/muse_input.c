@@ -629,12 +629,11 @@ static void shut_down(bool low_battery)
          * called off. A new press after it needs a new press (low_battery_off_returned). */
         talk_button(MUSE_BTN_TALK_RELEASE);
     }
-    if (NOTE_TOGGLED()) {
-        /* A toggled note goes on past a release and stops at the next press, which made meanwhile may never be
-         * read (low_battery_off_returned): its stop press, a press and its release, for the same reason. */
-        post(MUSE_PTT_DOWN, false);
-        post(MUSE_PTT_UP, false);
-    }
+    /* A toggled note goes on past a release and stops at the next press, which made meanwhile may never be read
+     * (low_battery_off_returned): it stops here, as its stop press would. Not a press: a stop for the note recording
+     * now alone (muse_voice_note_stop), which no reply, idle pass or later note can take for one; nothing without a
+     * toggled note. */
+    muse_voice_note_stop();
     muse_voice_shutdown(3000);   /* bounded best effort; never drop power before requesting end-call */
     muse_state_set_asleep(false);
     update_power();

@@ -32,6 +32,7 @@ static int turn_ended_calls;
 /* muse_voice's call-start mode lines (call: full duplex / call: half duplex), counted. */
 #include "esp_log.h"   /* (the fakes, before ESP_LOGI is replaced for muse_voice.c) */
 static int full_duplex_lines, half_duplex_lines;
+static int reply_interrupts;   /* chat_reply's "reply interrupted" lines: a press took the reply */
 static void voice_logi(const char *fmt, ...)
 {
     char line[192];
@@ -40,6 +41,7 @@ static void voice_logi(const char *fmt, ...)
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
     full_duplex_lines += !strncmp(line, "call: full duplex", 17);
+    reply_interrupts += !strncmp(line, "reply interrupted", 17);
     half_duplex_lines += !strncmp(line, "call: half duplex", 17);
 }
 #undef ESP_LOGI
@@ -200,16 +202,20 @@ void *heap_caps_malloc(size_t n, unsigned caps) {
 void *heap_caps_realloc(void *p, size_t n, unsigned caps) { (void)caps; return realloc(p,n); }
 static int pokes;
 static int64_t poked_us, idle_clock_at_idle = -1;
+static void (*on_mode)(void);   /* at each face the voice task sets */
 void muse_state_set_mode(muse_mode_t m) {
     mode=m; ++mode_sets;
+    if(on_mode) on_mode();
     if (first_mode_us<0) first_mode_us=clock_us;
     if (m==MUSE_MODE_IDLE) idle_clock_at_idle = clock_us - poked_us;   /* what check_sleep() would see */
     if (frame<128) { views[frame]=muse_voice_call_view(); level_at[frame]=level; }
 }
 muse_mode_t muse_state_mode(float *s) { if(s) *s=0; return mode; }
+static void (*on_level)(float v);   /* at each level the voice task sets */
 void muse_state_set_level(float v) {
     level=v;
     if(frame<128) level_at[frame]=v;
+    if(on_level) on_level(v);
 }
 static bool ring_script;
 void muse_state_set_progress(float v) {
@@ -313,13 +319,15 @@ muse_chat_fail_t muse_chat_turn_failure(void) { return last_fail; }
  * that sets stop_at_note. The wake word and resend unit scenarios (167-169,
  * 190-215) record or send their notes. */
 static bool toggle_records(void) { return scenario==164 || scenario==166; }
+/* 320-327: a toggled note and a power-off called off, through the voice task; each note's reply plays (below). */
+static bool toggle_off(void) { return scenario>=320 && scenario<=327; }
 static bool stop_at_note;
 static bool unit_note(void) { return (scenario>=167 && scenario<=169) || (scenario>=190 && scenario<=215) || scenario==217 || scenario==218 || scenario==89 || scenario==92; }
 static bool (*turn_guard)(void);
 void muse_chat_turn_begin(void) {
     ++notes; note_begin_us=clock_us; last_fail=MUSE_CHAT_FAIL_NONE; turn_guard=NULL;
     if(scenario==185 || stop_at_note) longjmp(finish,3);
-    if(toggle_records() || (scenario>=160 && scenario<=163) || unit_note()) return;
+    if(toggle_records() || toggle_off() || (scenario>=160 && scenario<=163) || unit_note()) return;
     if(scenario>=20) longjmp(finish,2);
     assert(!"PTT opened a note");
 }
@@ -331,10 +339,33 @@ void muse_chat_turn_audio(const int16_t *p,size_t n) {
     note_frames+=n; note_burst+=n;
     if(note_burst>note_max_burst) note_max_burst=note_burst;
 }
+/* 324: Muse takes none of the note while it records (its session still connecting), then none for a second of
+ * 100 ms waits, then ten chunks a wait (feed_rest, after the recording). */
+static bool slow_upload;
+static int slow_waits;
 size_t muse_chat_turn_audio_wait(const int16_t *p,size_t n,int ms) {
-    (void)ms; muse_chat_turn_audio(p,n); return n;
+    if(slow_upload) {
+        if(!ms) return 0;
+        clock_us+=(int64_t)ms*1000;
+        if(++slow_waits<=10) return 0;
+        if(n>10*MUSE_AUDIO_CHUNK) n=10*MUSE_AUDIO_CHUNK;
+    }
+    muse_chat_turn_audio(p,n); return n;
 }
-void muse_chat_turn_end(void) { ++turn_ends; if(toggle_records()) longjmp(finish,4); }
+static size_t sent_at_end[4], kept_at_end[4];   /* 320-327: what Muse had of each note, and the note, at its end */
+static size_t sent_before;
+void muse_chat_turn_end(void) {
+    ++turn_ends;
+    if(toggle_records()) longjmp(finish,4);
+    if(toggle_off()) {
+        if(turn_ends<=4) { sent_at_end[turn_ends-1]=note_frames-sent_before; kept_at_end[turn_ends-1]=s_rec ? s_rec_n : 0; }
+        sent_before=note_frames;
+        /* Its reply: Muse has the note, and is done. */
+        script(MUSE_CHAT_EV_SENT,MUSE_CHAT_FAIL_NONE,"");
+        script(MUSE_CHAT_EV_DONE,MUSE_CHAT_FAIL_NONE,"");
+        ev_script_gate=turn_ends-1;
+    }
+}
 /* muse_chat_turn_guard: what the session asks before each part (turn_guard, above) */
 void muse_chat_turn_guard(bool (*wanted)(void)) { turn_guard=wanted; }
 void muse_chat_turn_cancel(void) { ++turn_cancels; }
@@ -1067,6 +1098,70 @@ static void jump_then_client_stops(void) {
     client_stops();
 }
 #endif
+#endif
+
+#if CONFIG_MUSE_VOICE_NOTE_TOGGLE
+/*
+ * 320-327: the input task's own shut_down() (muse_input.c), run inline at a chosen point of a toggled note: a
+ * low-battery power-off that USB calls off during its goodbye (the battery still low at the first recheck, USB at
+ * the second). What it reaches beside the voice task is faked here: the power readings and the battery's rechecks,
+ * the captions it puts back, and the talk key's press path, which it takes only for a talk key held (none here).
+ */
+static int power_reads, power_offs, power_offs_tried;
+static esp_err_t toggle_read_power(muse_power_t *p) {
+    *p=(muse_power_t){ .battery_pct=4, .usb=power_reads++>0 };   /* USB plugged in during the goodbye */
+    return ESP_OK;
+}
+static esp_err_t toggle_power_off(void) { ++power_offs_tried; return ESP_FAIL; }
+bool muse_battery_recheck(const muse_power_t *p) { return p && !p->usb; }   /* USB calls it off */
+void muse_battery_call_off(const char *why) { (void)why; }
+muse_power_t muse_state_power(void) { return (muse_power_t){ .battery_pct=4 }; }
+void muse_state_set_power(const muse_power_t *p) { (void)p; }
+void muse_state_set_power_unknown(void) {}
+bool muse_state_replace_caption(uint32_t token, const char *text) { (void)token; snprintf(caption,sizeof(caption),"%s",text); return true; }
+bool muse_console_host(void) { return false; }
+bool muse_ui_dark(void) { return false; }
+muse_link_state_t muse_link_state(void) { return MUSE_LINK_ONLINE; }
+bool muse_link_confirm_press(uint32_t up_seq) { (void)up_seq; return false; }
+bool muse_link_touch_press(bool talk_key, uint32_t up_seq) { (void)talk_key; (void)up_seq; return false; }
+bool muse_menu_is_open(void) { return false; }
+void muse_menu_key(muse_menu_key_t key) { (void)key; }
+bool muse_passcode_locked_at_press(void) { return false; }
+static void power_off_called_off(void) {
+    ++power_offs; power_reads=0;
+    shut_down(true);
+    assert(!atomic_load(&s_shutdown) && !power_offs_tried && mode==MUSE_MODE_IDLE);   /* called off after the goodbye */
+}
+/* The toggled notes the voice task opened (the buttons told, muse_input_note_toggled: looked at each read and each
+ * face, so one opened straight after another's reply counts too), and the last read one recorded. */
+static int toggle_opens, last_toggled_frame = -1;
+static bool was_toggled;
+static void toggle_watch(void) {
+    bool toggled=atomic_load(&s_note_toggled);
+    toggle_opens+=toggled && !was_toggled;
+    was_toggled=toggled;
+}
+/* Each read, as the input task posts around it: the note's first press let go (frame 2), its stop press and release
+ * (toggle_stop_frame: posted before a power-off at the same read, as in one input poll), the power-off
+ * (toggle_off_frame), and 326's next note (a press, let go, then its stop). */
+static int toggle_stop_frame = -1, toggle_off_frame = -1, next_press_frame = -1, next_stop_frame = -1;
+static void toggle_off_read(void) {
+    toggle_watch();
+    if(atomic_load(&s_note_toggled)) last_toggled_frame=frame;
+    if(frame==2 || frame==next_press_frame+2) post(MUSE_PTT_UP,false);
+    if(frame==toggle_stop_frame || frame==next_stop_frame) { post(MUSE_PTT_DOWN,false); post(MUSE_PTT_UP,false); }
+    if(frame==toggle_off_frame) power_off_called_off();
+    if(frame==next_press_frame) post(MUSE_PTT_DOWN,false);
+}
+/* 323: the power-off as the note reaches its 15 s cap, before the voice task lets its toggle go (record()'s level
+ * back to 0 after its last read). */
+static bool toggle_off_at_cap;
+static void toggle_off_level(float v) {
+    if(toggle_off_at_cap && v==0 && s_rec && s_rec_n+MUSE_AUDIO_CHUNK>MAX_FRAMES && atomic_load(&s_note_toggled)) {
+        toggle_off_at_cap=false;   /* (shut_down() sets the level too) */
+        power_off_called_off();
+    }
+}
 #endif
 
 int main(int argc,char **argv) {
@@ -2289,6 +2384,51 @@ int main(int argc,char **argv) {
         assert(record(true,false,&held,why,sizeof(why)) && notes==1);
         assert(turn_ended_calls==1);
         drop_rec(); free(s_pre); return 0;
+    }
+#endif
+#if CONFIG_MUSE_VOICE_NOTE_TOGGLE
+    if (toggle_off()) {
+        /* A toggled note (CONFIG_MUSE_VOICE_NOTE_TOGGLE) and a low-battery power-off that USB calls off during its
+         * goodbye, through the voice task and the input task's own shut_down(), run inline at the read named (its
+         * waits and its call-off are over when the voice task goes on, as for a note held up behind a slow upload).
+         * The power-off stops the note recording, and that stop is no press: nothing after the note reads it, so
+         * the note's reply plays whole and no other note opens the mic.
+         *   320: the note records, never stopped, as the power-off begins: it ends there (within a stop's tail, never
+         *        at the 15 s cap), goes up whole and its reply plays.
+         *   321: the note's stop press (and its release) and the power-off in the same input poll.
+         *   322: the power-off 40 ms into the 120 ms tail after the stop press.
+         *   323: the note reaches its 15 s cap, and the power-off begins before the voice task lets its toggle go.
+         *   324: as 322, with Muse slow to take the note (its session still connecting: the rest goes after the
+         *        recording, in feed_rest).
+         *   325: the power-off in the note's first 500 ms, before anything went: it ends with nothing sent.
+         *   326: as 322, then the person's next press starts a note that records on to its own stop press: the last
+         *        note's stop never reaches it.
+         *   327: as 321 in the note's first 500 ms: the stop press is the note's (too short), never a new note's. */
+        notes_mode=true; clock_us=1000000;
+        voice_board.read_power=toggle_read_power; voice_board.power_off=toggle_power_off;
+        on_read=toggle_off_read; on_level=toggle_off_level; on_mode=toggle_watch;
+        toggle_stop_frame=scenario==320 || scenario==323 || scenario==325 ? -1 : scenario==327 ? 10 : 40;
+        toggle_off_frame=scenario==320 || scenario==321 ? 40 : scenario==325 || scenario==327 ? 10 : scenario==323 ? -1 : 42;
+        toggle_off_at_cap=scenario==323;
+        slow_upload=scenario==324;
+        if(scenario==326) { next_press_frame=100; next_stop_frame=170; }
+        terminate_task=true; terminate_after=scenario==323 ? 1100 : scenario==326 ? 260 : 150;
+        post(MUSE_PTT_DOWN,false);   /* the press that starts the note */
+        int outcome=setjmp(finish);
+        if(!outcome) voice_task(NULL);
+        int sent=scenario==325 || scenario==327 ? 0 : scenario==326 ? 2 : 1;   /* notes that went to Muse */
+        assert(outcome==1 && power_offs==1);
+        /* No press but the person's: no reply cut short, no turn given up, no note but theirs. */
+        assert(!reply_interrupts && !turn_cancels);
+        assert(toggle_opens==(scenario==326 ? 2 : 1) && notes==sent && turn_ends==sent);
+        assert(!queue.n && !atomic_load(&s_note_toggled) && !muse_mic_ring_on() && mode==MUSE_MODE_IDLE && !s_rec);
+        for(int i=0;i<sent;i++) assert(sent_at_end[i] && sent_at_end[i]==kept_at_end[i]);   /* each note went up whole */
+        if(scenario==323) assert(sent_at_end[0]==MAX_FRAMES);   /* to the cap */
+        else if(scenario==326) assert(last_toggled_frame>=next_stop_frame);   /* the next note, to its own stop */
+        else if(scenario<325) assert(sent_at_end[0]<MAX_FRAMES && last_toggled_frame<=40+TAIL_FRAMES/MUSE_AUDIO_CHUNK);
+        if(scenario==327) assert(!strcmp(caption,"Record a longer note"));   /* the press stopped it */
+        if(scenario==324) assert(slow_waits>10);   /* the rest went after the recording */
+        free(s_pre); return 0;
     }
 #endif
     if (scenario>=164 && scenario<=186) {

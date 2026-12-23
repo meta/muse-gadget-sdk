@@ -77,6 +77,11 @@ const char *muse_voice_call_hint(void);    /* yellow button, NULL outside PTT */
  * shutdown is cancelled (only when the board's power-off operation fails). */
 void muse_voice_shutdown(int wait_ms);
 void muse_voice_cancel_shutdown(void);
+/* CONFIG_MUSE_VOICE_NOTE_TOGGLE: the toggled note recording now stops, as its stop press would stop it, with no
+ * tail (a power-off as it begins). Any task. A stop for that note alone, never a press: nothing else reads it (a
+ * reply, the idle loop, a later note), and a note that has stopped already, or none, makes it a no-op. Without
+ * the option it does nothing. */
+void muse_voice_note_stop(void);
 
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 /* Wake word: the next record() starts with this audio (copied,

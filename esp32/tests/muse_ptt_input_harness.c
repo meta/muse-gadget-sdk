@@ -92,10 +92,13 @@ muse_talk_mode_t muse_settings_talk_mode(void) { return talk_mode; }
 bool muse_ui_has_hold_region(void) { return hold_region; }
 static int ups_at_shutdown = -1, downs_at_shutdown = -1;   /* MUSE_PTT_UPs and DOWNs posted by the time the shutdown
                                                                * began (its waits follow) */
+static int note_stops, note_stops_at_shutdown = -1;   /* muse_voice_note_stop(): asked, and by the time the shutdown began */
+void muse_voice_note_stop(void) { ++note_stops; }
 void muse_voice_shutdown(int ms) {
     assert(ms==3000); ++shutdown; call=false;
     ups_at_shutdown=downs_at_shutdown=0;
     for(int i=0;i<queue.n;i++) { ups_at_shutdown+=queue.items[i].type==MUSE_PTT_UP; downs_at_shutdown+=queue.items[i].type==MUSE_PTT_DOWN; }
+    note_stops_at_shutdown=note_stops;
 }
 static int cancels;
 void muse_voice_cancel_shutdown(void) { assert(shutdown > cancels); ++cancels; }   /* undoes a shutdown */
@@ -933,29 +936,28 @@ int main(int argc,char **argv) {
 #if CONFIG_MUSE_VOICE_NOTE_TOGGLE
     } else if(scenario==66) {
         /* A toggled note recording (CONFIG_MUSE_VOICE_NOTE_TOGGLE: talk let go, the next press stops it) when a
-         * low-battery power-off begins: its stop press, a press and its release, is posted before the shutdown waits
-         * out the calls and the goodbye, so it records nothing past it. A stop press made during the goodbye is of
-         * unknown age once the power-off is called off (USB) and goes with the board's latch, so it can't be what
-         * ends the note. Held still, its release goes first. A person's power-off does the same. */
+         * low-battery power-off begins: the note's stop is asked (muse_voice_note_stop) before the shutdown waits out
+         * the calls and the goodbye, so it records nothing past it, and no press is posted for it: one posted here
+         * would be left for whatever takes the next press once the note had stopped on its own (its stop press, its
+         * tail, its cap), and a reply would take it for an interruption and the idle loop for a new note (voice
+         * scenarios 320-326 run both through the voice task). A stop press made during the goodbye is of unknown age
+         * once the power-off is called off (USB) and goes with the board's latch. Held still, its release goes first.
+         * A person's power-off does the same. */
         muse_board=&low_keys_board; mode=MUSE_MODE_LISTENING;
         talk_button(MUSE_BTN_TALK_PRESS); talk_button(MUSE_BTN_TALK_RELEASE);   /* the press that started it */
         muse_input_note_toggled(true); queue.n=0;
         fresh[0]=pw(false,4,false); fresh[1]=pw(true,4,false); fresh_failed[0]=fresh_failed[1]=false;
         recheck_hook=stop_during_goodbye;
-        fresh_n=shutdown=cancels=stale_calls=0; low_off_asked(); shut_down(true);
+        fresh_n=shutdown=cancels=stale_calls=note_stops=0; low_off_asked(); shut_down(true);
         assert(shutdown==1 && cancels==1 && stale_calls==1 && latched_keys==MUSE_BTN_TALK_RELEASE);
-        assert(downs_at_shutdown==1 && ups_at_shutdown==1 && !s_talk_down);
-        assert(queue.n==2 && queue.items[0].type==MUSE_PTT_DOWN && queue.items[1].type==MUSE_PTT_UP);
+        assert(note_stops==1 && note_stops_at_shutdown==1 && !queue.n && !s_talk_down);
         recheck_hook=NULL; latched_keys=0;
-        queue.n=0; talk_button(MUSE_BTN_TALK_PRESS);   /* held still */
-        fresh_n=shutdown=cancels=0; low_off_asked(); shut_down(true);
-        assert(downs_at_shutdown==2 && ups_at_shutdown==2 && !s_talk_down && queue.n==4);
-        assert(queue.items[1].type==MUSE_PTT_UP && queue.items[2].type==MUSE_PTT_DOWN && queue.items[3].type==MUSE_PTT_UP);
-        queue.n=0; shutdown=cancels=powered_off=0; power_off();
-        assert(powered_off==1 && downs_at_shutdown==1 && ups_at_shutdown==1 && queue.n==2);
-        /* No toggled note: nothing is posted. */
-        muse_input_note_toggled(false); queue.n=0; shutdown=cancels=powered_off=0; power_off();
-        assert(powered_off==1 && !queue.n);
+        talk_button(MUSE_BTN_TALK_PRESS); queue.n=0;   /* held still */
+        fresh_n=shutdown=cancels=note_stops=0; low_off_asked(); shut_down(true);
+        assert(note_stops_at_shutdown==1 && !downs_at_shutdown && ups_at_shutdown==1 && !s_talk_down);
+        assert(queue.n==1 && queue.items[0].type==MUSE_PTT_UP);
+        queue.n=0; shutdown=cancels=powered_off=note_stops=0; power_off();
+        assert(powered_off==1 && note_stops_at_shutdown==1 && !queue.n);
 #endif
     } else {
         fprintf(stderr, "unknown input scenario %d\n", scenario);
