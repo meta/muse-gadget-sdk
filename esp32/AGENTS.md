@@ -1946,8 +1946,14 @@ its constants.
   **Staleness bound** (`MG_OUTPUT_STALE_MS`): held
   output not released within 3 s of the capture's end (or of a re-proof's
   challenge, for a capture already over) is discarded, logged and counted
-  (checked at every pump, the worker looking every 20 ms while a hold is
-  armed, and before any release). **A client's start_mic before the
+  (checked at every pump, a token proof answer waiting on Control
+  notwithstanding, the worker looking every 20 ms while a hold is
+  armed, and before any release). Output released before its bound drains as
+  the link takes it, however long that takes: no bound cuts it. A held live
+  turn (below) has its own bound, from its own end; an earlier capture's
+  bound discards only what's queued in front of the turn, recording or not,
+  and taking the turn (the clip queue, a cut, a mute) leaves that bound as it
+  was (`mg_capq_t.stale_at`). **A client's start_mic before the
   proof** opens the mic only while a token-proof challenge is outstanding
   on this connection (its output held); otherwise it's answered
   `proof_required` and the mic stays closed. With no proof key (not set up)

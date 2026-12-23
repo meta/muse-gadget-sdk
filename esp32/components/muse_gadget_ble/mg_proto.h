@@ -472,10 +472,16 @@ typedef struct {
     uint64_t ht_unix_ms;          /* ...on the wall clock, for its clip (0: not set) */
     uint32_t ht_live, ht_queued;  /* held turns that went live, and that went to the clip queue */
     mg_audio_format_t ht_fmt;     /* its audio's format (type 0 until its change_data_type is queued) */
-    /* The held turn's staleness bound (MG_OUTPUT_STALE_MS): a capture that ended while held (or was still held when a
-     * re-proof began) is discarded at stale_at unless released first. */
+    /* The staleness bound (MG_OUTPUT_STALE_MS): output still held when its bound passes is discarded unsent, logged
+     * and counted; output released before it (the proof matched, the bench switch, a held turn gone live) drains as
+     * the link takes it, however long that takes, and no bound cuts it. Two holds have one each. stale_at: what's
+     * queued in front of a held live turn (all of it while there's none), from its capture's end, or from a re-proof's
+     * challenge for a capture already over (once: the earliest counts). ht_stale_at: the held live turn's own, from
+     * its end (or such a challenge), unless the clip queue can take it (the queue wins); never the earlier one's. */
     bool stale_armed;
     uint32_t stale_at;
+    bool ht_stale_armed;
+    uint32_t ht_stale_at;
     uint32_t proof_stale, proof_stale_bytes;   /* holds discarded as stale, and their bytes */
     uint8_t fallback[MG_CAPQ_FALLBACK];
 } mg_capq_t;
@@ -946,7 +952,10 @@ bool mg_proto_proof_take_nonces(mg_proto_t *p, uint8_t client_nonce[MG_TOKEN_PRO
  * proof key, or a reset that leaves none discards the hold unsent and ends
  * the capture; the link's end discards it too. Held output not released
  * within MG_OUTPUT_STALE_MS of the capture's end is discarded (staleness,
- * checked at every pump and before any release). A client's
+ * checked at every pump, a proof answer waiting on Control notwithstanding,
+ * and before any release); output released before then drains however long
+ * the link takes, and a held live turn is bound by its own end, never by an
+ * earlier capture's (mg_capq_t.stale_at). A client's
  * start_mic before the proof opens the mic only while a token-proof
  * challenge is outstanding on this connection; otherwise it's answered
  * proof_required. With no proof key at all no capture starts for the
