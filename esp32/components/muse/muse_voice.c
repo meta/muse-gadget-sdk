@@ -3475,10 +3475,6 @@ static void voice_task(void *arg)
 #endif
             if (s_chirp || s_mp3test || s_loopback) {
                 claim_audio(true);
-#if CONFIG_CAPABILITIES_REGISTRY
-            } else if (app_sound && !claim_idle()) {
-                app_sound = false;   /* a client's reply started since the check: the sound waits for it */
-#endif
             }
             if (s_chirp) {
                 s_chirp = false;
@@ -3507,6 +3503,10 @@ static void voice_task(void *arg)
                 pre_reset();
             }
 #if CONFIG_CAPABILITIES_REGISTRY
+            /* After the bench sounds, under its own claim, not theirs: a client's reply that starts during it is held
+             * for it (app_sound_cut), never refused busy. One started since the check keeps the speaker: the sound
+             * waits for it. */
+            app_sound = app_sound && claim_idle();
             if (app_sound && s_tone) {
                 play_tone();
                 pre_reset();

@@ -1173,7 +1173,7 @@ int main(int argc,char **argv) {
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
     if((scenario>=252 && scenario<=254) || scenario==256 || scenario==258 || (scenario>=260 && scenario<=262) ||
-       (scenario>=270 && scenario<=274) || scenario==330 || scenario==331 || (scenario>=334 && scenario<=340)) {
+       (scenario>=270 && scenario<=274) || scenario==330 || scenario==331 || (scenario>=334 && scenario<=341)) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -1455,6 +1455,24 @@ int main(int argc,char **argv) {
                 fprintf(stderr,"340: how %d notes %d dones %d played %d queued %d\n",how,notes,app_dones,app_played,s_sounds);
             assert(how==2 && notes==1);   /* the press's note began */
             assert(app_dones==1 && !app_played && app_left==0 && !s_sounds);
+        } else if(scenario==341) {
+            /* A bench sound (the chirp) and an app's sound in one idle pass: the app's plays under its own claim, as
+             * alone (338), so a client's reply starting during it is held and plays at once, never refused busy. */
+#if CONFIG_MUSE_GADGET_BLE_AUDIO
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            muse_voice_request_chirp();
+            on_write=client_starts_during_app_sound;
+            on_read=client_stops;
+            terminate_task=true; terminate_after=frame+40;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false; on_write=NULL; on_read=NULL;
+            if(!(client_holds==1 && !client_refused))
+                fprintf(stderr,"341: client held %d, refused %d\n",client_holds,client_refused);
+            assert(!s_chirp && client_holds==1 && !client_refused && release_frame==hold_frame);
+            assert(!claim_aborts && app_dones==1 && app_played && app_last_write_frame>=client_stops_at);
+#else
+            assert(0);
+#endif
         } else if(scenario==261) {
             /* A phone's turn shows Muse thinking: a sound already queued waits for it to end. */
             assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
