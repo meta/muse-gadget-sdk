@@ -14,7 +14,9 @@
 
 """"Hey Muse" on the Link voice path (main/wake_word.c): its build and opt-in contract."""
 
+import os
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -237,6 +239,26 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertLess(block.index("devices/sdkconfig.muse-wakeword"),
                         block.index("devices/sdkconfig.muse-$profile-wakeword"))
         self.assertIn('[ -f "devices/sdkconfig.muse-$profile-wakeword" ]', block)
+
+    def test_ci_builds_the_watcher_wake_word_profile_board_sh_builds(self):
+        # CI's Watcher wake word row is MUSE_WAKEWORD=1 tools/muse/board.sh build watcher: the same target and the
+        # same overlays in the same order, the board's own wake word overlay included. board.sh's own case lines and
+        # overlay code, run in bash here with only MUSE_WAKEWORD set, say what it builds.
+        script = read("tools", "muse", "board.sh")
+        start = script.index("case $board in")
+        cases = script[start : script.index("\nesac\n", start) + 6]
+        start = script.index('defaults="sdkconfig.defaults;')
+        overlays = script[start : re.compile(r"^log=", re.M).search(script, start).start()]
+        run = subprocess.run(["bash", "-c", "set -u\nboard=watcher; B=build\n" + cases + overlays + 'echo "$target $defaults"\n'],
+                             cwd=ROOT, env={"PATH": os.environ["PATH"], "MUSE_WAKEWORD": "1"},
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        out = run.stdout.split()
+        self.assertIn("devices/sdkconfig.muse-sensecap-watcher-wakeword", out[1].split(";"))
+        workflow = (ROOT.parent / ".github" / "workflows" / "esp32.yml").read_text()
+        row = re.search(r"- board: muse-sensecap-watcher-wakeword\n\s+target: (\S+)\n\s+overlays: \"([^\"]*)\"", workflow)
+        self.assertIsNotNone(row, "CI builds the Watcher's wake word profile")
+        self.assertEqual([row.group(1), "sdkconfig.defaults" + row.group(2)], out)
 
 
 if __name__ == "__main__":
