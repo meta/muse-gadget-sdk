@@ -271,6 +271,20 @@ def test_editor_bounds_utf8_bytes(display):
     assert 'shorten' in display.status_text
 
 
+@pytest.mark.parametrize(('text', 'expected'), [
+    ('木\tX', ['木  X']),
+    ('e\u0301\tX', ['e\u0301   X']),
+    ('a\tX', ['a   X']),
+    ('木\tX\ne\u0301\tY', ['木  X', 'e\u0301   Y']),
+])
+def test_tabs_advance_by_terminal_cells(text, expected):
+    assert list(_wrap(text, 5)) == expected
+
+
+def test_tab_after_a_full_stop_advances_to_the_next_stop():
+    assert list(_wrap('木木\tX\tY', 13)) == ['木木    X   Y']
+
+
 def test_wrap_counts_wide_and_combining_characters():
     assert list(_wrap('a界bé\u0301c\nend', 4)) == ['a界b', 'é\u0301c', 'end']
 
