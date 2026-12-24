@@ -2048,10 +2048,11 @@ GADGET_IMPORT(dev_event) int32_t dev_event(int32_t device, const char *name);
  * one playing included, and one that has finished until its EV_SOUND: queue
  * the next while one plays and there's no gap between them; a third is
  * ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, plays a sound of
- * its own, or has a reply or a sound waiting to play. EV_SOUND says when each
- * has played. samples: 16-bit mono samples at 16 kHz (int16_t); samples_len is
- * in bytes, up to 64 KB (2 s). Returns how many are queued now, the one
- * playing and these included: 1 or 2.
+ * its own, or has a reply or a sound waiting to play. A power-off or restart
+ * cuts them short (EV_SOUND b 0), a speaker tone too, and refuses new ones
+ * with ERR_BUSY. EV_SOUND says when each has played. samples: 16-bit mono
+ * samples at 16 kHz (int16_t); samples_len is in bytes, up to 64 KB (2 s).
+ * Returns how many are queued now, the one playing and these included: 1 or 2.
  */
 GADGET_IMPORT(snd_play) int32_t snd_play(const void *samples, int32_t samples_len);
 

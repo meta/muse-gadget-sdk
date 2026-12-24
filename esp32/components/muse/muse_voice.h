@@ -73,8 +73,9 @@ bool muse_voice_call_handsfree(void);
 #endif
 const char *muse_voice_call_label(void);   /* NULL outside a PTT call */
 const char *muse_voice_call_hint(void);    /* yellow button, NULL outside PTT */
-/* Bounded best effort before software poweroff; suppresses new calls until
- * shutdown is cancelled (only when the board's power-off operation fails). */
+/* Bounded best effort before software poweroff; stops Muse's sound and an app's,
+ * and suppresses new calls and sounds until shutdown is cancelled (only when
+ * the board's power-off operation fails). */
 void muse_voice_shutdown(int wait_ms);
 void muse_voice_cancel_shutdown(void);
 /* CONFIG_MUSE_VOICE_NOTE_TOGGLE: the toggled note recording now stops, as its stop press would stop it, with no
@@ -102,7 +103,7 @@ void muse_voice_request_chirp(void);
  * volume % of the speaker's volume. Any task; doesn't block. The voice task
  * plays it while idle, and a new tone replaces one still playing. False while
  * Muse listens, thinks or speaks, while its own sound (sound.play) waits or
- * plays, in a call or while a client's audio plays. */
+ * plays, in a call, while a client's audio plays or during a shutdown. */
 bool muse_voice_request_tone(int hz, int ms, int volume);
 /* Ends the app's tone, playing or not yet: its app has stopped. Any task. */
 void muse_voice_stop_tone(void);
@@ -113,8 +114,8 @@ void muse_voice_stop_tone(void);
  * still queued after them). Two at a time, one playing and
  * one next, with no gap between them. Returns how many are queued, these
  * and one still finishing included; 0 while Muse listens, thinks or speaks, while its own
- * sound (sound.play) waits or plays, in a call, while a client's audio plays, or with two
- * waiting. Any task; doesn't block.
+ * sound (sound.play) waits or plays, in a call, while a client's audio plays, during a shutdown,
+ * or with two waiting. Any task; doesn't block.
  * done() runs on the voice task, or in muse_voice_stop_sound() on its
  * caller's, one at a time; it mustn't block. */
 typedef void (*muse_voice_sound_done_t)(void *ctx, bool played, int left);

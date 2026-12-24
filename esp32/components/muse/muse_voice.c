@@ -534,6 +534,10 @@ void muse_voice_shutdown(int wait_ms)
 #if CONFIG_MUSE_SOUND_PLAY
     clip_drop("shutdown");   /* for good: not after a power-off that didn't happen either */
 #endif
+#if CONFIG_CAPABILITIES_REGISTRY
+    muse_voice_stop_sound();   /* an app's too, told as cut (EV_SOUND b 0), and its tone; new ones are refused */
+    muse_voice_stop_tone();
+#endif
     int64_t until = esp_timer_get_time() + (int64_t)wait_ms * 1000;
     while (muse_voice_in_call() && esp_timer_get_time() < until) {
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -4031,7 +4035,7 @@ int muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_do
     }
     xSemaphoreTake(s_sound_mutex, portMAX_DELAY);
     int queued = 0;
-    if (s_sounds < 2) {
+    if (s_sounds < 2 && !atomic_load(&s_shutdown)) {   /* checked under the lock a shutdown drops them under */
         s_sound[s_sounds] = (sound_t){ pcm, frames, 0, done, ctx };
         queued = ++s_sounds + (s_ending.done != NULL);   /* one finishing is still playing */
     }
@@ -4058,13 +4062,18 @@ bool muse_voice_request_tone(int hz, int ms, int volume)
         return false;
     }
     taskENTER_CRITICAL(&s_tone_lock);
-    s_tone_next.hz = (uint16_t)hz;
-    s_tone_next.ms = (uint16_t)ms;
-    s_tone_next.volume = (uint8_t)volume;
-    s_tone = true;
+    bool taken = !atomic_load(&s_shutdown);   /* under the lock a shutdown stops it under */
+    if (taken) {
+        s_tone_next.hz = (uint16_t)hz;
+        s_tone_next.ms = (uint16_t)ms;
+        s_tone_next.volume = (uint8_t)volume;
+        s_tone = true;
+    }
     taskEXIT_CRITICAL(&s_tone_lock);
-    muse_state_nudge();
-    return true;
+    if (taken) {
+        muse_state_nudge();
+    }
+    return taken;
 }
 
 void muse_voice_stop_tone(void)

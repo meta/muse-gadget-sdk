@@ -1208,6 +1208,11 @@ static void phone_thinks_at_a_glide(void) {
 #endif
 static bool stop_told;
 static void stop_during_last_write(void) { muse_voice_stop_sound(); stop_told = app_dones==1 && !app_played; }
+/* 343: a power-off (or restart) starting as an app's sound plays its first chunk, asked for on the input task. */
+static void shutdown_at_first_write(void) {
+    if(writes!=1) return;
+    input_context=true; muse_voice_shutdown(0); input_context=false;
+}
 static void app_done(void *ctx, bool played, int left) { (void)ctx; ++app_dones; app_played = played; app_left = left; }
 static int depth_at_last_write;
 static int16_t next_pcm[MUSE_AUDIO_CHUNK];
@@ -1285,7 +1290,7 @@ int main(int argc,char **argv) {
     s_pre=calloc(PRE_CAP_CHUNKS,sizeof(*s_pre));
 #if CONFIG_CAPABILITIES_REGISTRY
     if((scenario>=252 && scenario<=254) || scenario==256 || scenario==258 || (scenario>=260 && scenario<=262) ||
-       (scenario>=270 && scenario<=274) || scenario==330 || scenario==331 || (scenario>=334 && scenario<=342)) {
+       (scenario>=270 && scenario<=274) || scenario==330 || scenario==331 || (scenario>=334 && scenario<=345)) {
         /* An app's samples (muse_voice_play_sound), played by the voice task's idle pass. */
         s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);
         static int16_t pcm[2*MUSE_AUDIO_CHUNK];
@@ -1604,6 +1609,57 @@ int main(int argc,char **argv) {
 #else
             assert(0);
 #endif
+        } else if(scenario==343) {
+            /* A power-off starting as an app's buffer plays cuts it and the one queued at its next chunk, each told
+             * cut (EV_SOUND b 0), as it stops Muse's own sound; a tone playing then stops at its next chunk too. */
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            assert(muse_voice_play_sound(pcm,MUSE_AUDIO_CHUNK,app_done,NULL));
+            on_write=shutdown_at_first_write;
+            play_sound();
+            on_write=NULL;
+            if(!(app_dones==2 && !app_played && app_left==0 && !s_sounds && writes==2))
+                fprintf(stderr,"343: dones %d played %d left %d queued %d writes %d\n",
+                        app_dones,app_played,app_left,s_sounds,writes);
+            assert(app_dones==2 && !app_played && app_left==0 && !s_sounds);
+            assert(writes==2);   /* its first chunk and the fade-out */
+            muse_voice_cancel_shutdown();
+            writes=0;
+            assert(muse_voice_request_tone(440,2000,50));
+            on_write=shutdown_at_first_write;
+            play_tone();
+            on_write=NULL;
+            if(!(writes==2 && !s_tone)) fprintf(stderr,"343: tone writes %d\n",writes);
+            assert(writes==2 && !s_tone);   /* its first chunk and the fade-out; the 2 s tone would be 100 writes */
+            muse_voice_cancel_shutdown();
+        } else if(scenario==344) {
+            /* An app's sound or tone asked for during a power-off is refused (ERR_BUSY), so none plays through its
+             * goodbye, as a sound.play clip is refused. */
+            input_context=true; muse_voice_shutdown(0); input_context=false;
+            int queued=muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL);
+            bool toned=muse_voice_request_tone(440,40,50);
+            terminate_task=true; terminate_after=frame+20;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false;
+            if(queued || toned || writes) fprintf(stderr,"344: play_sound %d request_tone %d writes %d\n",queued,toned,writes);
+            assert(!queued && !toned && !writes && !app_dones && !app_sound_waiting());
+            muse_voice_cancel_shutdown();
+        } else if(scenario==345) {
+            /* A power-off called off (USB came during the goodbye, or the board couldn't power off): what it cut
+             * stays cut, and an app's sound and tone asked for after it play whole. */
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));
+            assert(muse_voice_request_tone(440,2000,50));
+            input_context=true; muse_voice_shutdown(0); muse_voice_cancel_shutdown(); input_context=false;
+            if(!(app_dones==1 && !app_played && !app_sound_waiting()))
+                fprintf(stderr,"345: dones %d played %d queued %d tone %d\n",app_dones,app_played,s_sounds,s_tone);
+            assert(app_dones==1 && !app_played && app_left==0 && !app_sound_waiting());   /* told cut at the shutdown */
+            assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL)==1);
+            assert(muse_voice_request_tone(440,40,50));
+            terminate_task=true; terminate_after=frame+20;
+            if(!setjmp(finish)) voice_task(NULL);
+            terminate_task=false;
+            if(!(app_dones==2 && app_played && writes==5)) fprintf(stderr,"345: dones %d played %d writes %d\n",app_dones,app_played,writes);
+            assert(app_dones==2 && app_played && app_left==0 && !app_sound_waiting());
+            assert(writes==5);   /* the 40 ms tone's two chunks, then the buffer's two and its fade-out */
         } else if(scenario==261) {
             /* A phone's turn shows Muse thinking: a sound already queued waits for it to end. */
             assert(muse_voice_play_sound(pcm,2*MUSE_AUDIO_CHUNK,app_done,NULL));

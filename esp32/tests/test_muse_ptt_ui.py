@@ -308,6 +308,15 @@ class StopWatchPTT(unittest.TestCase):
     def test_an_apps_next_tone_plays_after_a_clients_reply_its_tone_stopped_for(self):
         self.run_case('voice', 342, board=1, realtime=0, ble=1)
 
+    def test_a_power_off_cuts_an_apps_sound_and_tone(self):
+        self.run_case('voice', 343, board=1, realtime=0)
+
+    def test_an_apps_sound_asked_for_during_a_power_off_is_refused(self):
+        self.run_case('voice', 344, board=1, realtime=0)
+
+    def test_an_apps_sound_plays_after_a_power_off_called_off(self):
+        self.run_case('voice', 345, board=1, realtime=0)
+
     def test_a_sound_play_clip_is_queued_for_its_owner_and_session(self):
         # Played whole; refused while another waits, muted, for an earlier owner or a session that has gone, or
         # with no speaker or voice task (288). An owner change (289) or the same owner's switch to another VM
