@@ -329,6 +329,8 @@ static bool g_ignore_range;     // answer Range with the whole file
 static size_t g_drop_at;        // the session ends once this many bytes are sent
 static int g_stall_after;       // frames sent before the daemon goes quiet
 static bool g_connected;        // false: the session refuses requests
+static bool g_ble;              // the device session over BLE: its sends need no TLS DMA reserve
+bool noise_ctrl_tx_needs_dma_reserve(void) { return !g_ble; }
 static size_t g_alloc_limit;    // larger allocations fail; 0 for none
 
 // Every request, and the one being answered.
@@ -356,6 +358,7 @@ static void reset_vm(size_t file_len) {
     g_drop_at = 0;
     g_stall_after = 1 << 30;
     g_connected = true;
+    g_ble = false;
     memset(g_ranges, 0, sizeof(g_ranges));
     g_requests = g_cancels = g_frames_sent = 0;
     g_bytes_sent = 0;
@@ -384,7 +387,7 @@ int64_t noise_ctrl_req_open(const char *verb, const char *path, const char *cons
     for (const char *const *h = headers; h && *h; h++) request_bytes += strlen(*h) + 1;
     void *request = image_test_malloc(request_bytes);
     if (!request) return 0;
-    CHECK(heap_caps_get_free_size(MALLOC_CAP_DMA) >= NOISE_TX_DMA_RESERVE_BYTES,
+    CHECK(g_ble || heap_caps_get_free_size(MALLOC_CAP_DMA) >= NOISE_TX_DMA_RESERVE_BYTES,
           "download blocked Noise TX with only %zu DMA bytes free",
           heap_caps_get_free_size(MALLOC_CAP_DMA));
     image_test_free(request);
@@ -578,6 +581,13 @@ static int g_wake_commands;
 void daily_wake_command(void) {
     CHECK(!image_fetch_claim(), "the after-command minute restarted after the download slot opened");
     ++g_wake_commands;
+}
+
+// A download began (a refresh's image is one begun after its request).
+static int g_wake_draw_begins;
+
+void daily_wake_draw_begin(void) {
+    ++g_wake_draw_begins;
 }
 #endif
 
@@ -848,6 +858,27 @@ static void test_vm_file_is_drawn(void) {
     CHECK(g_opens == 0, "no HTTP for a VM file");
 }
 
+// A BLE gadget in its device session (e.g. Waveshare S3 1.75C post-call: ~22 K internal free beside the session): an
+// image from the VM is drawn, since that session's sends need no TLS DMA reserve. A Wi-Fi session at the same RAM is
+// still refused at the initial admission check, saying why, before any request.
+static void test_vm_image_over_a_ble_session_at_22k(void) {
+    reset_server();
+    reset_vm(5 * ROW_BYTES);
+    g_internal_free = g_dma_free = 22 * 1024;
+    g_ble = true;
+    fetch_vm("workspace/devices/gadget-43a0e4/face.raw");
+    CHECK(g_result.ok && g_rows_drawn == 5, "BLE session at 22 K: %s", g_result.message);
+
+    reset_server();
+    reset_vm(5 * ROW_BYTES);
+    g_internal_free = g_dma_free = 22 * 1024;
+    const char *code = NULL, *message = NULL;
+    CHECK(!image_fetch_start_vm("workspace/devices/gadget-43a0e4/face.raw", 0, on_done, NULL, &code, &message),
+          "a Wi-Fi session at 22 K must keep its send reserve");
+    CHECK(strcmp(code, "out_of_memory") == 0 && strcmp(message, "not enough internal RAM to start the download") == 0,
+          "refusal %s: %s", code, message);
+    CHECK(g_requests == 0 && !g_internal_used && !g_external_used, "nothing requested or held");
+}
 #if CONFIG_HOMEHUB_DAILY_WAKE
 // Only a whole image the panel shows ends the daily wake's wait; a refresh
 // that fails is reported, so Muse sends it again.
@@ -856,8 +887,10 @@ static void test_daily_wake_draws(void) {
     reset_vm(5 * ROW_BYTES);
     g_wake_drawn = 0;
     g_wake_commands = 0;
+    g_wake_draw_begins = 0;
     fetch_vm("a.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_wake_draw_begins == 1, "the download's beginning told the daily wake %d times", g_wake_draw_begins);
     CHECK(g_result.ok && g_wake_drawn == 1, "a whole image: %s, %d", g_result.message, g_wake_drawn);
 
     // The rows of a transfer that broke off show, but aren't the image.
@@ -867,8 +900,10 @@ static void test_daily_wake_draws(void) {
     g_wake_drawn = 0;
     g_wake_gone = 0;
     g_wake_commands = 0;
+    g_wake_draw_begins = 0;
     fetch_vm("big.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_wake_draw_begins == 1, "the download's beginning told the daily wake %d times", g_wake_draw_begins);
     CHECK(!g_result.ok && g_rows_drawn > 0, "a broken transfer: %s, %d rows", g_result.message, g_rows_drawn);
     CHECK(g_wake_drawn == 0, "a broken transfer ended the wait");
     // ...and its rows went up over the last image: that one no longer counts.
@@ -880,8 +915,10 @@ static void test_daily_wake_draws(void) {
     g_refresh_fails = true;
     g_wake_drawn = 0;
     g_wake_commands = 0;
+    g_wake_draw_begins = 0;
     fetch_vm("a.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_wake_draw_begins == 1, "the download's beginning told the daily wake %d times", g_wake_draw_begins);
     g_refresh_fails = false;
     expect_failure("refresh failed");
     CHECK(strcmp(g_result.code, "display_failed") == 0, "code %s", g_result.code);
@@ -893,8 +930,10 @@ static void test_daily_wake_draws(void) {
     g_refresh_skipped = true;
     g_wake_drawn = 0;
     g_wake_commands = 0;
+    g_wake_draw_begins = 0;
     fetch_vm("a.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_wake_draw_begins == 1, "the download's beginning told the daily wake %d times", g_wake_draw_begins);
     g_refresh_skipped = false;
     expect_failure("image replaced before it showed");
     CHECK(g_wake_drawn == 0, "a skipped refresh ended the wait");
@@ -903,8 +942,10 @@ static void test_daily_wake_draws(void) {
     reset_server();
     reset_vm(0);
     g_wake_commands = 0;
+    g_wake_draw_begins = 0;
     fetch_vm("empty.raw");
     CHECK(g_wake_commands == 1, "after-command minute restarted %d times", g_wake_commands);
+    CHECK(g_wake_draw_begins == 1, "the download's beginning told the daily wake %d times", g_wake_draw_begins);
     CHECK(g_result.ok && g_wake_drawn == 0, "empty file: %s", g_result.message);
 }
 #endif
@@ -1232,6 +1273,7 @@ int main(void) {
     test_jpeg_without_sof0_is_refused();
     test_jpeg_block_larger_than_the_buffer_is_refused();
     test_vm_file_is_drawn();
+    test_vm_image_over_a_ble_session_at_22k();
 #if CONFIG_HOMEHUB_DAILY_WAKE
     test_daily_wake_draws();
 #endif

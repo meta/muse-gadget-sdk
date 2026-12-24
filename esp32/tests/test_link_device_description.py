@@ -118,8 +118,8 @@ class DeviceDescriptionTest(unittest.TestCase):
         sources = [HOST_CJSON]
         if ble:
             (tmp / "ble_client_stubs.c").write_text(BLE_CLIENT_STUBS)
-            sources += [ROOT / "main/ble_commands.c", tmp / "ble_client_stubs.c"]
-            flags += ["-I", str(ROOT / "tests/ble_commands_fakes"), "-I", str(ROOT / "main")]
+            sources += [ROOT.parent / "xplat/ble_commands/src/ble_commands.c", tmp / "ble_client_stubs.c"]
+            flags += ["-I", str(ROOT.parent / "xplat/ble_commands/include")]
         if apps:   # the apps' own commands, as muse_apps.c advertises them
             source = (ROOT / "components/muse_apps/muse_apps.c").read_text()
             (tmp / "apps_advertise.c").write_text(
@@ -183,6 +183,13 @@ static bool tunnel_relay_lan_address(char *ip, size_t size, int *prefix) {{
     return true;
 }}
 bool led_status_display_info(int *w, int *h) {{ *w = 800; *h = 480; return true; }}
+/* face.set's description names the face file and its largest size: the longest node id's path. */
+static const char *mg_face_own_path(void) {{
+    static char path[128];
+    snprintf(path, sizeof(path), "workspace/devices/%s/face.jpg", s_node_id);
+    return path;
+}}
+static unsigned mg_face_max_bytes(void) {{ return 40960; }}
 int led_status_display_bits(void) {{ return bits; }}
 void ble_commands_register(cJSON *commands);
 void muse_apps_advertise(cJSON *commands);
@@ -319,17 +326,21 @@ int main(void) {{
 
     def test_register_fits_on_the_stack_chan_with_its_commands(self) -> None:
         # The Stack-Chan's profile with stackchan.look, stackchan.gesture and stackchan.lights, at the largest
-        # values the build accepts. Kconfig keeps them apart from the apps, which with them wouldn't fit.
+        # values the build accepts, and with every other command a Stack-Chan can build with: sound.play (on by
+        # default), the avatar face's face.set and the wake word's wakeword.disable (both opt-in). Kconfig keeps
+        # them apart from the apps, which with them wouldn't fit.
         kconfig = (ROOT / "components/muse/Kconfig").read_text()
         option = kconfig[kconfig.index("config MUSE_STACKCHAN_COMMANDS"):]
         self.assertIn("depends on MUSE_BOARD_M5STACK_STACKCHAN && !MUSE_WASM_APPS", option.split("help")[0])
         model_id, model_name = "z" * 64, "~" * 128
         common = ["-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1", "-DCONFIG_HOMEHUB_LED_BACKEND_MUSE=1",
                   "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1", "-DCONFIG_MUSE_STACKCHAN_COMMANDS=1",
+                  "-DCONFIG_MUSE_SOUND_PLAY=1", "-DCONFIG_MUSE_AVATAR_FACE=1", "-DCONFIG_MUSE_WAKEWORD_ENABLE=1",
                   f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"']
         lines = self.registrations(common, "n" * 31, "d" * 31, ssid='\\"' * 32)
         for line in lines:
             commands = json.loads(line)["params"]["commands_v2"]
+            self.assertLessEqual({"sound.play", "face.set", "wakeword.disable"}, set(commands))
             look, gesture, lights = (commands[name] for name in
                                      ("stackchan.look", "stackchan.gesture", "stackchan.lights"))
 
@@ -350,21 +361,37 @@ int main(void) {{
             self.assertFalse(any(name.startswith("stackchan.") for name in json.loads(line)["params"]["commands_v2"]))
 
     def test_register_fits_with_webassembly_apps(self) -> None:
-        # Apps add their app.* commands; Kconfig keeps them apart from the
-        # BLE commands, which together wouldn't fit.
+        # Apps add their app.* commands, and sound.play its own; Kconfig keeps
+        # both apart from the BLE commands, which together wouldn't fit. Apps
+        # with the avatar face's face.set are over 8 KB at the longest names
+        # without sound.play too, so Kconfig keeps sound.play off there; it
+        # fits beside apps and the wake word, or the face and the wake word.
         kconfig = (ROOT / "components/muse_apps/Kconfig").read_text()
         self.assertIn("depends on !HOMEHUB_BLE_COMMANDS", kconfig)
+        sound = KCONFIG[KCONFIG.index("config MUSE_SOUND_PLAY\n"):]
+        self.assertIn("depends on !HOMEHUB_BLE_COMMANDS && !(MUSE_WASM_APPS && MUSE_AVATAR_FACE)",
+                      sound[:sound.index("help")])
         model_id, model_name = "z" * 64, "~" * 128
         common = ["-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1", "-DCONFIG_HOMEHUB_LED_BACKEND_MUSE=1",
-                  "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1",
+                  "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1", "-DCONFIG_MUSE_SOUND_PLAY=1",
                   f'-DCONFIG_MUSE_DEVICE_MODEL_ID="{model_id}"', f'-DCONFIG_MUSE_DEVICE_MODEL_NAME="{model_name}"']
-        for profile, options in {"full UI, apps": ["CONFIG_MUSE_WATCHER_CAMERA"],
-                                 "full UI, P4 camera, apps": ["CONFIG_MUSE_P4_CSI_CAMERA"]}.items():
+        profiles = {}
+        face, wake = "CONFIG_MUSE_AVATAR_FACE", "CONFIG_MUSE_WAKEWORD_ENABLE"
+        for camera, name in (("CONFIG_MUSE_WATCHER_CAMERA", "full UI"), ("CONFIG_MUSE_P4_CSI_CAMERA", "full UI, P4 camera")):
+            profiles[f"{name}, apps, sound.play"] = (True, [camera])
+            profiles[f"{name}, apps, wake word, sound.play"] = (True, [camera, wake])
+            profiles[f"{name}, avatar face, wake word, sound.play"] = (False, [camera, face, wake])
+        for profile, (apps, options) in profiles.items():
             with self.subTest(profile=profile):
                 lines = self.registrations([*common, *(f"-D{option}=1" for option in options)], "n" * 31, "d" * 31,
-                                           ssid='\\"' * 32, apps=True)
+                                           ssid='\\"' * 32, apps=apps)
                 for line in lines:
-                    self.assertIn("app.run", json.loads(line)["params"]["commands_v2"])
+                    commands = json.loads(line)["params"]["commands_v2"]
+                    self.assertEqual("app.run" in commands, apps)
+                    self.assertEqual("face.set" in commands, "CONFIG_MUSE_AVATAR_FACE" in options)
+                    self.assertEqual("wakeword.disable" in commands, "CONFIG_MUSE_WAKEWORD_ENABLE" in options)
+                    self.assertEqual(set(commands["sound.play"]["required"]), {"path"})
+                    self.assertEqual(commands["sound.play"]["timeout_ms"], 60000)
                 size = max(len(line) for line in lines)
                 print(f"link.register, {profile}: {size} of {REGISTER_LIMIT} bytes")
                 self.assertLessEqual(size + 5, REGISTER_LIMIT)

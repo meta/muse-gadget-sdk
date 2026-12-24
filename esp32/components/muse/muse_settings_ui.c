@@ -33,6 +33,7 @@
 #include "esp_system.h"
 #include "esp_mac.h"
 #include "esp_timer.h"
+#include "mbedtls/platform_util.h"
 #include "sdkconfig.h"
 #if CONFIG_ESP_HOSTED_ENABLED
 #include "esp_wifi.h"
@@ -44,6 +45,13 @@
 #include "muse_board.h"
 #include "muse_touch.h"
 #include "muse_chat.h"
+/* Settings > Chat: side chats are the voice session's (Link's chat, muse_chat_link.c, has none), and a BLE-only
+ * build's turns go through the phone, never the session. */
+#define CHAT_PAGE (CONFIG_MUSE_VOICE_SESSION && !CONFIG_MUSE_GADGET_BLE_STANDALONE)
+#if CHAT_PAGE
+#include "muse_chat_priv.h"   /* muse_chat_new_side_chat */
+#endif
+#include "esp_log.h"
 #include "muse_icons.h"
 #include "muse_input.h"
 #include "muse_lang.h"
@@ -55,6 +63,9 @@
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "muse_avatar.h"
 #endif
+#if CONFIG_MUSE_PIXEL_AVATAR
+#include "muse_pixel_avatar.h"
+#endif
 #include "muse_state.h"
 #include "muse_text.h"
 #include "muse_type.h"
@@ -64,6 +75,7 @@
 #include "muse_voice.h"
 #include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
+#include "muse_wifi_portal.h"
 #include "network_proxy.h"
 #if CONFIG_MUSE_APP_VIEW
 #include "muse_app_view.h"
@@ -229,6 +241,18 @@ static int s_text_scale = 466;
 static lv_obj_t *s_tile;
 static lv_obj_t *s_current;
 static lv_obj_t *s_proxy;
+#if CONFIG_MUSE_WIFI_PORTAL
+static lv_obj_t *s_portal, *s_phone_list;
+static muse_portal_state_t s_phone_state;
+static unsigned s_phone_left;
+static bool s_phone_started;
+static lv_obj_t *s_phone_timer;
+/* The proposal the page asks about (muse_portal_view_t.proposal), whether its Join is on show for it (a showing
+ * reported, muse_portal_shown) or asked to be (muse_ui_settings_prompt_ask), and Join's touch under way: down as one
+ * that may approve, where it was last seen up, on which proposal (on_phone_confirm). */
+static uint32_t s_phone_proposal, s_join_seq, s_join_proposal;
+static bool s_phone_on_show, s_phone_asked, s_join_down;
+#endif
 static char s_proxy_ssid[MUSE_SSID_MAX + 1];
 static network_proxy_config_t s_proxy_edit;
 static lv_obj_t *s_proxy_mode, *s_proxy_host, *s_proxy_port, *s_proxy_user, *s_proxy_pass, *s_proxy_status;
@@ -236,14 +260,21 @@ static bool s_proxy_saving;
 #if CONFIG_MUSE_UI_THEME
 static lv_obj_t *s_appearance,*s_appearance_mode,*s_home_appearance,*s_appearance_status;
 #endif
-static lv_obj_t *s_home, *s_wifi, *s_hatch, *s_ble, *s_sound, *s_sleep, *s_battery, *s_power, *s_text;
+static lv_obj_t *s_home, *s_wifi, *s_muse, *s_ble, *s_sound, *s_sleep, *s_battery, *s_power, *s_text;
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 static lv_obj_t *s_weather, *s_weatherxm;
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
 static lv_obj_t *s_avatar, *s_avatar_source, *s_avatar_status, *s_home_avatar, *s_avatar_refresh;
+#if CONFIG_MUSE_PIXEL_AVATAR
+static lv_obj_t *s_avatar_sources, *s_avatar_clear, *s_avatar_source_error;
+#endif
 #endif
 static lv_obj_t *s_talk, *s_aboutp, *s_dev, *s_tests, *s_vib;
+static lv_obj_t *s_chatp;   /* Settings > Chat */
+#if CHAT_PAGE
+static lv_obj_t *s_home_chat;
+#endif
 static lv_obj_t *s_passp, *s_pass_lockp;                   /* Passcode and its Lock */
 static lv_obj_t *s_facep;                                   /* Watch face */
 static lv_obj_t *s_about_reset;
@@ -267,7 +298,7 @@ static const page_t *s_page;       /* the sub-page on show (NULL: Settings) */
 static bool s_going_back;
 
 /* Home values. */
-static lv_obj_t *s_home_wifi, *s_home_hatch, *s_home_ble, *s_home_sound, *s_home_sleep, *s_home_battery, *s_about;
+static lv_obj_t *s_home_wifi, *s_home_muse, *s_home_ble, *s_home_sound, *s_home_sleep, *s_home_battery, *s_about;
 static lv_obj_t *s_home_talk, *s_home_about, *s_home_power, *s_home_dev, *s_home_pass, *s_home_pass_val;
 static lv_obj_t *s_home_restart;
 static lv_obj_t *s_home_face;   /* Watch face */
@@ -294,7 +325,7 @@ static int64_t s_forget_armed_us;
 static char s_join_ssid[MUSE_SSID_MAX + 1];
 
 /* Muse page. */
-static lv_obj_t *s_hatch_status, *s_hatch_host, *s_hatch_vm, *s_hatch_token, *s_hatch_sdk_token;
+static lv_obj_t *s_muse_status, *s_muse_host, *s_muse_vm, *s_muse_token, *s_muse_sdk_token;
 static lv_obj_t *s_link_status, *s_link_reset_lbl;
 static int64_t s_link_reset_armed_us;
 static int64_t s_sdk_token_bad_us;   /* when an invalid SDK token was entered */
@@ -931,6 +962,11 @@ static lv_obj_t *dev_row(lv_obj_t *list, const char *text)
     return label(c, s_font_value, COLOR_ACCENT, "");
 }
 
+/* ---- The firmware's last reset and restart ----
+ * With CONFIG_MUSE_SETTINGS_RESTART_HOOKS the firmware defines both, in any of its files, and there are no defaults
+ * here: a default would satisfy the link, and hooks in a file nothing else needs would be left out. Off, as on every
+ * board here, these: */
+#if !CONFIG_MUSE_SETTINGS_RESTART_HOOKS
 /* Why the chip last reset, for About. */
 static const char *reset_name(esp_reset_reason_t r)
 {
@@ -948,16 +984,16 @@ static const char *reset_name(esp_reset_reason_t r)
     }
 }
 
-/* The firmware's own record (muse_restart) may replace this with more detail. */
-__attribute__((weak)) const char *muse_settings_ui_last_reset(void)
+const char *muse_settings_ui_last_reset(void)
 {
     return reset_name(esp_reset_reason());
 }
 
-__attribute__((weak)) void muse_settings_ui_restart(void)
+void muse_settings_ui_restart(void)
 {
     muse_restart_soon(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one, off LVGL's stack */
 }
+#endif
 
 /* ---------- navigation ---------- */
 
@@ -977,15 +1013,24 @@ static void drop(lv_obj_t *p)
     if (p == s_sound) {
         s_vol_live = s_gain_live = false;
     }
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_PIXEL_AVATAR
+    if (p == s_avatar_sources) s_avatar_source_error = NULL;
+#endif
     forget_controls(p);   /* the bench's named controls never point into a freed page */
-    lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
-                                 &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
+    lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
+                                 &s_talk, &s_chatp, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
                                  &s_facep, &s_proxy,
+#if CONFIG_MUSE_WIFI_PORTAL
+                                 &s_portal,
+#endif
 #if CONFIG_MUSE_UI_THEME
                                  &s_appearance,
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
                                  &s_avatar,
+#if CONFIG_MUSE_PIXEL_AVATAR
+                                 &s_avatar_sources,
+#endif
 #endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
                                  &s_weather, &s_weatherxm,
@@ -1005,14 +1050,20 @@ static void vib_leave(void);
  * under Vibration), freed on the way back to Settings. */
 static void drop_all_but(lv_obj_t *keep)
 {
-    lv_obj_t **const pages[] = { &s_wifi, &s_hatch, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
-                                 &s_talk, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
+    lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
+                                 &s_talk, &s_chatp, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
                                  &s_facep, &s_proxy,
+#if CONFIG_MUSE_WIFI_PORTAL
+                                 &s_portal,
+#endif
 #if CONFIG_MUSE_UI_THEME
                                  &s_appearance,
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
                                  &s_avatar,
+#if CONFIG_MUSE_PIXEL_AVATAR
+                                 &s_avatar_sources,
+#endif
 #endif
     };
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
@@ -1028,6 +1079,9 @@ static void show(lv_obj_t *p)
     if (prev == p) {
         return;
     }
+#if CONFIG_MUSE_WIFI_PORTAL
+    if (prev && prev == s_portal) muse_portal_cancel();
+#endif
     if (prev) {
         lv_obj_add_flag(prev, LV_OBJ_FLAG_HIDDEN);
     }
@@ -1069,6 +1123,12 @@ static void go_back(void)
 {
     if (s_current == s_text) {
         close_text();
+#if CONFIG_MUSE_WIFI_PORTAL
+    } else if (s_current == s_portal) {
+        lv_obj_t *prev = s_portal;
+        show(s_wifi);
+        drop(prev);
+#endif
     } else if (s_current == s_proxy) {
         lv_obj_t *prev = s_proxy;
         network_proxy_wipe(&s_proxy_edit, sizeof(s_proxy_edit));
@@ -1146,7 +1206,7 @@ static void on_text_ready(lv_event_t *e)
         done(text);
     }
     if (text) {
-        memset(text, 0, strlen(text));
+        mbedtls_platform_zeroize(text, strlen(text));
         free(text);
     }
 }
@@ -1350,6 +1410,182 @@ static void open_text(const char *title, const char *initial, bool password, int
 }
 
 /* ---------- Wi-Fi ---------- */
+
+#if CONFIG_MUSE_WIFI_PORTAL
+static const char *phone_message(muse_portal_state_t state)
+{
+    switch (state) {
+    case PORTAL_REQUEST: return "Starting phone setup...";
+    case PORTAL_SCAN: return "Looking for nearby networks...";
+    case PORTAL_JOIN: return "Checking the connection...";
+    case PORTAL_SAVED: return "Connected and saved.\nYour phone can leave setup.";
+    case PORTAL_FAILED: return "Could not connect. Check the network name and password, then try again.";
+    case PORTAL_EXPIRED: return "Setup timed out. Go back and start again for a new code.";
+    case PORTAL_CANCELLED: return "Setup cancelled.";
+    case PORTAL_BUSY: return "Turn on Wi-Fi and finish any calls or scans before trying again.";
+    case PORTAL_STORAGE: return "Could not save the network.";
+    default: return "Could not start setup. Go back and try again.";
+    }
+}
+
+/* Join takes a tap, as a setup prompt's Confirm does (muse_ui.c on_pair_ok): a finger on the panel that went down
+ * on it and lifts on it, never a bench press, a Nordic UART line's or the cable mirror's (on a release build), and only
+ * if it went down after this proposal's Join was on show (muse_portal_confirm). */
+static void on_phone_confirm(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        s_join_down = muse_ui_touch_confirms(&s_join_seq);
+        s_join_proposal = s_phone_proposal;
+        if (!s_join_down) {
+            ESP_LOGW("muse_settings_ui", "phone setup: a real press is needed");
+        }
+        return;
+    }
+    bool down = s_join_down;
+    s_join_down = false;
+    uint32_t seq;
+    if (code != LV_EVENT_CLICKED || !down || !muse_ui_touch_confirms(&seq)) {
+        return;   /* PRESS_LOST, or not a real touch's tap */
+    }
+    lv_point_t pt;
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev) {
+        return;
+    }
+    lv_indev_get_point(indev, &pt);
+    if (!lv_obj_hit_test(lv_event_get_current_target(e), &pt)) {
+        return;   /* let go off the control: no tap */
+    }
+    if (muse_ui_settings_prompt_covered() || !muse_portal_confirm(s_join_proposal, s_join_seq)) {
+        ESP_LOGI("muse_settings_ui", "phone setup: a press that began before Join was on show approves nothing");
+    }
+}
+
+/* Join is on the panel for the proposal the page shows, as of showing seq (muse_ui_settings_prompt_ask). */
+static void on_phone_join_shown(uint32_t seq)
+{
+    s_phone_asked = false;
+    if (s_current != s_portal || s_phone_state != PORTAL_CONFIRM) {
+        return;
+    }
+    s_phone_on_show = true;
+    muse_portal_shown(s_phone_proposal, seq);
+}
+
+/* While the page asks: Join arms once it's on the panel, and disarms while anything covers it (a press then, or one
+ * that went down before it showed again, approves nothing). */
+static void sync_phone_join(void)
+{
+    if (s_phone_state != PORTAL_CONFIRM) {
+        if (s_phone_asked) {
+            muse_ui_settings_prompt_ask(NULL);
+        }
+        s_phone_on_show = s_phone_asked = false;
+    } else if (muse_ui_settings_prompt_covered()) {
+        if (s_phone_on_show || s_phone_asked) {
+            muse_portal_shown(s_phone_proposal, 0);
+            muse_ui_settings_prompt_ask(NULL);
+            s_phone_on_show = s_phone_asked = false;
+        }
+    } else if (!s_phone_on_show && !s_phone_asked) {
+        s_phone_asked = true;
+        muse_ui_settings_prompt_ask(on_phone_join_shown);
+    }
+}
+
+static void tick_phone(void)
+{
+    if (!s_phone_started) return;
+    muse_portal_view_t v;
+    muse_portal_view(&v);
+    // Input is on the phone. Reset the independent 30-second LVGL menu
+    // timer while setting up, and once on completion to show the result.
+    // The hotspot has its own fixed deadline and Back still cancels it.
+    // Another proposal asking is a new page too: Join is for the one it shows.
+    bool changed = v.state != s_phone_state || (v.state == PORTAL_CONFIRM && v.proposal != s_phone_proposal);
+    if (changed || muse_portal_active()) lv_display_trigger_activity(lv_display_get_default());
+    if (changed) {
+        s_phone_state = v.state;
+        lv_obj_clean(s_phone_list);
+        s_phone_timer = NULL;
+        if (s_phone_asked) {
+            muse_ui_settings_prompt_ask(NULL);   /* the last proposal's Join, if still waiting for its frame */
+        }
+        s_phone_on_show = s_phone_asked = s_join_down = false;
+        s_phone_proposal = v.state == PORTAL_CONFIRM ? v.proposal : 0;
+        if (v.state == PORTAL_READY && v.key[0]) {
+            s_phone_timer = note(s_phone_list, "");
+            s_phone_left = UINT32_MAX;
+            lv_obj_t *qr = lv_qrcode_create(s_phone_list);
+            char text[96];
+            snprintf(text, sizeof(text), "WIFI:T:WPA;S:%s;P:%s;;", v.ssid, v.key);
+            if (qr) {
+                lv_qrcode_set_size(qr, 192);
+                lv_qrcode_set_quiet_zone(qr, true);
+                lv_qrcode_set_dark_color(qr, lv_color_black());
+                lv_qrcode_set_light_color(qr, lv_color_white());
+                if (lv_qrcode_update(qr, text, strlen(text)) != LV_RESULT_OK) lv_obj_delete(qr);
+            }
+            snprintf(text, sizeof(text), "%s\nPassword: %s", v.ssid, v.key);
+            note(s_phone_list, text);
+            network_proxy_wipe(text, sizeof(text));
+            note(s_phone_list, "No page? Open http://192.168.4.1\nBack to cancel");
+        } else if (v.state == PORTAL_CONFIRM) {
+            note(s_phone_list, "Join this Wi-Fi network?");
+            note(s_phone_list, v.ssid);
+            note(s_phone_list, v.has_password ? "Password supplied" : "No password");
+            lv_obj_t *join = button(s_phone_list, "Join network", COLOR_ACCENT, on_phone_confirm, NULL);
+            lv_obj_add_event_cb(join, on_phone_confirm, LV_EVENT_PRESSED, NULL);
+            lv_obj_add_event_cb(join, on_phone_confirm, LV_EVENT_PRESS_LOST, NULL);
+            note(s_phone_list, "Back to cancel");
+            s_phone_timer = note(s_phone_list, "");
+            s_phone_left = UINT32_MAX;
+        } else {
+            note(s_phone_list, phone_message(v.state));
+        }
+    }
+    sync_phone_join();
+    // From the tap to the result the display stays awake, whatever its sleep
+    // setting: a setup queued behind the keeper's join, its scan, the QR,
+    // the confirmation and the join (asleep, the keeper takes it as cancelled).
+    if (v.state >= PORTAL_REQUEST && v.state <= PORTAL_JOIN) {
+        static int64_t next_poke;
+        int64_t now = esp_timer_get_time();
+        if (now >= next_poke) {
+            muse_state_poke();
+            next_poke = now + 1000000;
+        }
+    }
+    if (s_phone_timer && v.remaining != s_phone_left) {
+        s_phone_left = v.remaining;
+        char timer[56];
+        snprintf(timer, sizeof(timer), "%s  %u:%02u",
+                 v.state == PORTAL_CONFIRM ? "Confirm within" : "Join with your phone",
+                 v.remaining / 60, v.remaining % 60);
+        lv_label_set_text(s_phone_timer, timer);
+    }
+    network_proxy_wipe(&v, sizeof(v));
+}
+
+static void on_phone_portal(lv_event_t *e)
+{
+    (void)e;
+    s_portal = page(s_tile, "Phone setup", true, &s_phone_list);
+    lv_obj_set_style_pad_row(s_phone_list, 6, 0);
+    s_phone_state = PORTAL_IDLE;
+    s_phone_timer = NULL;
+    muse_ui_settings_prompt_ask(NULL);
+    s_phone_on_show = s_phone_asked = s_join_down = false;
+    show(s_portal);
+    s_phone_started = muse_settings_wifi_on() && muse_portal_start();
+    if (!s_phone_started) {
+        note(s_phone_list, muse_settings_wifi_on() ? phone_message(PORTAL_BUSY) : "Turn on Wi-Fi first.");
+        return;
+    }
+    tick_phone();
+}
+#endif
 
 static void on_wifi_sw(lv_event_t *e)
 {
@@ -1607,6 +1843,10 @@ static void build_wifi_page(lv_obj_t *tile)
     s_forget_armed = -1;
     s_wifi_sw = switch_row(list, "Wi-Fi", muse_settings_wifi_on(), on_wifi_sw);
     s_wifi_status = note(list, "");
+#if CONFIG_MUSE_WIFI_PORTAL
+    button(list, "Set up with phone", COLOR_ACCENT, on_phone_portal, NULL);
+    note(list, "Pauses Muse for up to 3 minutes.");
+#endif
 
     s_wifi_saved = column(list);
     s_wifi_scan_btn = button(list, LV_SYMBOL_REFRESH "  Scan for networks", COLOR_ACCENT, on_wifi_scan, &s_wifi_scan_lbl);
@@ -1674,60 +1914,60 @@ static void tick_wifi(void)
 
 /* ---------- Muse ---------- */
 
-static void on_hatch_host_done(const char *text)
+static void on_muse_host_done(const char *text)
 {
-    s_host_bad_us = muse_settings_set_hatch_host(text) ? 0 : esp_timer_get_time();
+    s_host_bad_us = muse_settings_set_server_host(text) ? 0 : esp_timer_get_time();
 }
-static void on_hatch_vm_done(const char *text) { muse_settings_set_hatch_vm(text); }
+static void on_muse_vm_done(const char *text) { muse_settings_set_vm_id(text); }
 
-static void on_hatch_token_done(const char *text)
+static void on_muse_token_done(const char *text)
 {
     if (text[0]) {
-        s_token_bad_us = muse_settings_set_hatch_token(text, false) == ESP_OK ? 0 : esp_timer_get_time();
+        s_token_bad_us = muse_settings_set_device_token(text, false) == ESP_OK ? 0 : esp_timer_get_time();
     }
 }
 
 /* A valid token is stored and the device restarts to use it. */
-static void on_hatch_sdk_token_done(const char *text)
+static void on_muse_sdk_token_done(const char *text)
 {
     if (text[0] && !muse_link_sdk_token_set(text)) {
         s_sdk_token_bad_us = esp_timer_get_time();
     }
 }
 
-static void on_hatch_sdk_token(lv_event_t *e)
+static void on_muse_sdk_token(lv_event_t *e)
 {
     (void)e;
     open_text("SDK token", "", true, 48 /* mgst_ and 43 more */, "Empty keeps the current one; a new one restarts",
-              on_hatch_sdk_token_done, s_hatch);
+              on_muse_sdk_token_done, s_muse);
 }
 
-static void on_hatch_host(lv_event_t *e)
+static void on_muse_host(lv_event_t *e)
 {
     (void)e;
     char host[MUSE_HOST_MAX + 1];
-    muse_settings_hatch_host(host);
-    open_text("Muse server", host, false, MUSE_HOST_MAX, "Empty for the default", on_hatch_host_done, s_hatch);
+    muse_settings_server_host(host);
+    open_text("Muse server", host, false, MUSE_HOST_MAX, "Empty for the default", on_muse_host_done, s_muse);
 }
 
-static void on_hatch_vm(lv_event_t *e)
+static void on_muse_vm(lv_event_t *e)
 {
     (void)e;
     char vm[MUSE_VM_MAX + 1];
-    muse_settings_hatch_vm(vm);
-    open_text("VM ID", vm, false, MUSE_VM_MAX, "Optional", on_hatch_vm_done, s_hatch);
+    muse_settings_vm_id(vm);
+    open_text("VM ID", vm, false, MUSE_VM_MAX, "Optional", on_muse_vm_done, s_muse);
 }
 
-static void on_hatch_token(lv_event_t *e)
+static void on_muse_token(lv_event_t *e)
 {
     (void)e;
-    open_text("Device token", "", true, MUSE_TOKEN_MAX, "Empty keeps the current one", on_hatch_token_done, s_hatch);
+    open_text("Device token", "", true, MUSE_TOKEN_MAX, "Empty keeps the current one", on_muse_token_done, s_muse);
 }
 
-static void on_hatch_test(lv_event_t *e)
+static void on_muse_test(lv_event_t *e)
 {
     (void)e;
-    muse_hatch_test();
+    muse_chat_test();
 }
 
 /* Two taps within a few seconds: this wipes Wi-Fi and the Muse app pairing. */
@@ -1744,60 +1984,60 @@ static void on_link_reset(lv_event_t *e)
     set_text(s_link_reset_lbl, "Tap again to reset");
 }
 
-static void build_hatch_page(lv_obj_t *tile)
+static void build_muse_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
-    s_hatch = page(tile, "Muse", true, &list);
+    s_muse = page(tile, "Muse", true, &list);
     s_link_reset_armed_us = 0;
     s_link_status = note(list, "");
-    s_hatch_status = note(list, "");
-    row(list, NULL, "Server", &s_hatch_host, on_hatch_host, NULL);
-    row(list, NULL, "VM ID", &s_hatch_vm, on_hatch_vm, NULL);
-    row(list, NULL, "Device token", &s_hatch_token, on_hatch_token, NULL);
-    row(list, NULL, "SDK token", &s_hatch_sdk_token, on_hatch_sdk_token, NULL);
-    button(list, "Test connection", COLOR_ACCENT, on_hatch_test, NULL);
+    s_muse_status = note(list, "");
+    row(list, NULL, "Server", &s_muse_host, on_muse_host, NULL);
+    row(list, NULL, "VM ID", &s_muse_vm, on_muse_vm, NULL);
+    row(list, NULL, "Device token", &s_muse_token, on_muse_token, NULL);
+    row(list, NULL, "SDK token", &s_muse_sdk_token, on_muse_sdk_token, NULL);
+    button(list, "Test connection", COLOR_ACCENT, on_muse_test, NULL);
     note(list, "Pair with the Muse app to use your account; a device token here overrides it, and a long one is easier to send over Bluetooth. The VM ID picks one of your VMs. The SDK token is from gadgets.muse.ai; one set here replaces the firmware's. It shows as its length and the start of its SHA-256, never any of it. Reset pairing is on the Bluetooth page.");
 }
 
-static void tick_hatch(void)
+static void tick_muse(void)
 {
     char link[96];
-    const char *paired = !muse_link_hatch_linked()    ? "not paired"
+    const char *paired = !muse_link_vm_linked()    ? "not paired"
                          : muse_link_sdk_token_changed() ? "paired with another SDK token, pair again to use this one"
                                                          : "paired";
     snprintf(link, sizeof(link), T("Muse app: %s\n%s"), T(paired), T(muse_link_state_name(muse_link_state())));
     set_text(s_link_status, link);
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
+    muse_chat_status_t h;
+    muse_chat_status(&h);
     char buf[96];
     if (h.detail[0]) {
-        snprintf(buf, sizeof(buf), "%s\n%s", T(muse_hatch_state_name(h.state)), h.detail);
+        snprintf(buf, sizeof(buf), "%s\n%s", T(muse_chat_state_name(h.state)), h.detail);
     } else {
-        strlcpy(buf, muse_hatch_state_name(h.state), sizeof(buf));
+        strlcpy(buf, muse_chat_state_name(h.state), sizeof(buf));
     }
-    set_text(s_hatch_status, buf);
-    muse_theme_set_style_text_color(s_hatch_status, lv_color_hex(h.state == MUSE_HATCH_REACHABLE ? COLOR_OK :
-                                                             h.state == MUSE_HATCH_UNREACHABLE ? COLOR_WARN : COLOR_DIM), 0);
+    set_text(s_muse_status, buf);
+    muse_theme_set_style_text_color(s_muse_status, lv_color_hex(h.state == MUSE_CHAT_REACHABLE ? COLOR_OK :
+                                                             h.state == MUSE_CHAT_UNREACHABLE ? COLOR_WARN : COLOR_DIM), 0);
 
     char host[MUSE_HOST_MAX + 1], vm[MUSE_VM_MAX + 1];
-    muse_settings_hatch_host(host);
-    muse_settings_hatch_vm(vm);
+    muse_settings_server_host(host);
+    muse_settings_vm_id(vm);
     if (s_host_bad_us && esp_timer_get_time() - s_host_bad_us < 5000000) {
-        set_text(s_hatch_host, "Not allowed");
+        set_text(s_muse_host, "Not allowed");
     } else {
         s_host_bad_us = 0;
-        set_text(s_hatch_host, host);
+        set_text(s_muse_host, host);
     }
     /* One set here, else the one it connected to. */
-    set_text(s_hatch_vm, vm[0] ? vm : h.vm_id[0] ? h.vm_id : "Not set");
+    set_text(s_muse_vm, vm[0] ? vm : h.vm_id[0] ? h.vm_id : "Not set");
     /* The device token is a credential, so none of it shows. Pairing stores one
-     * (muse_link_hatch_linked); one typed in here overrides it. */
+     * (muse_link_vm_linked); one typed in here overrides it. */
     if (s_token_bad_us && esp_timer_get_time() - s_token_bad_us < 5000000) {
-        set_text(s_hatch_token, "Not saved");   /* the store refused it */
+        set_text(s_muse_token, "Not saved");   /* the store refused it */
     } else {
         s_token_bad_us = 0;
-        set_text(s_hatch_token, muse_settings_hatch_token_len() ? "Set here" :
-                                muse_link_hatch_linked() ? "Set" : "Not set");
+        set_text(s_muse_token, muse_settings_device_token_len() ? "Set here" :
+                                muse_link_vm_linked() ? "Set" : "Not set");
     }
     /* None of the SDK token shows (a screenshot ends up in a transcript):
      * whether one is set, its length and the start of its SHA-256 on a second
@@ -1810,10 +2050,10 @@ static void tick_hatch(void)
         snprintf(buf, sizeof(buf), sdk_fp[0] ? "Set, %u chars\n%s" : "Set, %u chars", sdk_len, sdk_fp);
     }
     if (s_sdk_token_bad_us && esp_timer_get_time() - s_sdk_token_bad_us < 5000000) {
-        set_text(s_hatch_sdk_token, "Not a token");
+        set_text(s_muse_sdk_token, "Not a token");
     } else {
         s_sdk_token_bad_us = 0;
-        set_text(s_hatch_sdk_token, sdk ? buf : "Not set");
+        set_text(s_muse_sdk_token, sdk ? buf : "Not set");
     }
 }
 
@@ -2424,6 +2664,87 @@ static void on_haptics_sw(lv_event_t *e)
 {
     muse_settings_set_haptics(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED));
 }
+
+/* ---------- Chat (which Muse chat turns go to) ---------- */
+
+#if CHAT_PAGE
+
+static lv_obj_t *s_chat_main, *s_chat_side, *s_chat_side_row, *s_chat_note;
+
+#define CHAT_NOTE "Where your voice notes go. A side chat keeps them out of your main chat in the Muse app; " \
+                  "New side chat starts another."
+#define CHAT_TAG 4   /* the id's first characters, to tell one side chat from the next */
+
+static void tick_chat(void)
+{
+    char sid[MUSE_CHAT_SESSION_MAX + 1], side[MUSE_CHAT_SESSION_MAX + 1];
+    muse_settings_chat_session(sid, sizeof(sid));
+    muse_settings_side_chat(side, sizeof(side));
+    set_text(s_chat_main, sid[0] ? "" : LV_SYMBOL_OK);
+    /* Which side chat: its tag, ticked when turns go there (a new one, or the
+     * session's own after Muse refused a deleted one, shows as a new tag). */
+    char value[CHAT_TAG + sizeof(" " LV_SYMBOL_OK)];
+    snprintf(value, sizeof(value), "%.*s%s", CHAT_TAG, side, sid[0] ? " " LV_SYMBOL_OK : "");
+    set_text(s_chat_side, value);
+    lv_obj_set_style_text_color(s_chat_side, lv_color_hex(sid[0] ? COLOR_ACCENT : COLOR_DIM), 0);
+    lv_obj_set_flag(s_chat_side_row, LV_OBJ_FLAG_HIDDEN, !side[0]);
+}
+
+/* Turns go to `id` ("" the main chat); the session's subscription follows it from the next turn, or at once between
+ * turns. */
+static void chat_choose(const char *id)
+{
+    char sid[MUSE_CHAT_SESSION_MAX + 1];
+    muse_settings_chat_session(sid, sizeof(sid));
+    if (strcmp(sid, id) && muse_settings_set_chat_session(id)) {
+        ESP_LOGI("muse_settings_ui", "chat: %s", id[0] ? id : "main");
+    }
+    tick_chat();
+}
+
+static void on_chat_main(lv_event_t *e)
+{
+    (void)e;
+    chat_choose("");
+}
+
+static void on_chat_side(lv_event_t *e)
+{
+    (void)e;
+    char side[MUSE_CHAT_SESSION_MAX + 1];
+    muse_settings_side_chat(side, sizeof(side));
+    if (side[0]) {
+        chat_choose(side);
+    }
+}
+
+/* A fresh side chat, which Muse starts on its first turn. */
+static void on_chat_new(lv_event_t *e)
+{
+    (void)e;
+    char id[MUSE_CHAT_SESSION_MAX + 1];
+    if (muse_chat_new_side_chat(id, sizeof(id))) {
+        ESP_LOGI("muse_settings_ui", "chat: %s", id);
+        /* Nothing is sent yet: Muse makes the chat on its first message. */
+        char text[96];
+        snprintf(text, sizeof(text), "New side chat %.*s starts with your next note.", CHAT_TAG, id);
+        set_text(s_chat_note, text);
+    }
+    tick_chat();
+}
+
+static void build_chat_page(lv_obj_t *tile)
+{
+    lv_obj_t *list;
+    s_chatp = page(tile, "Chat", true, &list);
+    row(list, NULL, "Main chat", &s_chat_main, on_chat_main, NULL);
+    s_chat_side_row = row(list, NULL, "Side chat", &s_chat_side, on_chat_side, NULL);
+    lv_obj_set_style_text_color(s_chat_main, lv_color_hex(COLOR_ACCENT), 0);
+    row(list, LV_SYMBOL_PLUS, "New side chat", NULL, on_chat_new, NULL);
+    s_chat_note = note(list, CHAT_NOTE);
+    tick_chat();
+}
+#endif   /* CHAT_PAGE */
 
 static void build_talk_page(lv_obj_t *tile)
 {
@@ -3549,25 +3870,93 @@ static void build_appearance(lv_obj_t *tile) {
 static const page_t APPEARANCE={&s_appearance,build_appearance,NULL};
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
+static const page_t AVATAR;
+enum { AVATAR_CHOICE_BUILTIN, AVATAR_CHOICE_PERSONAL, AVATAR_CHOICE_LOCAL };
+static const char *const AVATAR_SOURCE_NAMES[] = {
+    "Built-in", "My Muse",
+#if CONFIG_MUSE_PIXEL_AVATAR
+    "Local Pixel Pack",
+#endif
+};
+
+static int avatar_source_choice(void) {
+#if CONFIG_MUSE_PIXEL_AVATAR
+    if (muse_pixel_avatar_local_source()) return AVATAR_CHOICE_LOCAL;
+#endif
+    return muse_avatar_source() == MUSE_AVATAR_PERSONAL ? AVATAR_CHOICE_PERSONAL : AVATAR_CHOICE_BUILTIN;
+}
+
+#if CONFIG_MUSE_PIXEL_AVATAR
+static void on_avatar_source_choice(lv_event_t *e) {
+    int choice = (int)(intptr_t)lv_event_get_user_data(e);
+    bool local = choice == AVATAR_CHOICE_LOCAL;
+    /* Choosing the local pack shows it: the pixel style goes on with it. */
+    if ((local != muse_pixel_avatar_local_source() && !muse_pixel_avatar_select_local_source(local)) ||
+        (local && !muse_pixel_avatar_set_enabled(true))) {
+        set_text(s_avatar_source_error, "Could not save avatar source");
+        return;
+    }
+    if (!local) {
+        muse_avatar_select(choice == AVATAR_CHOICE_PERSONAL ? MUSE_AVATAR_PERSONAL : MUSE_AVATAR_BUILTIN);
+    }
+    go_back();
+}
+
+static void build_avatar_sources(lv_obj_t *tile) {
+    lv_obj_t *list;
+    s_avatar_sources = page(tile, "Source", true, &list);
+    int selected = avatar_source_choice();
+    for (size_t i = 0; i < sizeof(AVATAR_SOURCE_NAMES) / sizeof(AVATAR_SOURCE_NAMES[0]); i++) {
+        lv_obj_t *check;
+        row(list, NULL, AVATAR_SOURCE_NAMES[i], &check, on_avatar_source_choice, (void *)(intptr_t)i);
+        set_text(check, (int)i == selected ? LV_SYMBOL_OK : "");
+    }
+    s_avatar_source_error = note(list, "");
+}
+
+static const page_t AVATAR_SOURCES = { &s_avatar_sources, build_avatar_sources, &AVATAR };
+#else
 static void on_avatar_source(lv_event_t *e) {
     (void)e;
     muse_avatar_select(muse_avatar_source() == MUSE_AVATAR_PERSONAL ? MUSE_AVATAR_BUILTIN : MUSE_AVATAR_PERSONAL);
 }
+#endif
+
 static void on_avatar_refresh(lv_event_t *e) { (void)e; muse_avatar_refresh(); }
 static void on_avatar_clear(lv_event_t *e) { (void)e; muse_avatar_clear(); }
 static void tick_avatar(void) {
-    set_text(s_avatar_source, muse_avatar_source() == MUSE_AVATAR_PERSONAL ? "My Muse" : "Built-in");
-    set_text(s_avatar_status, muse_avatar_status());
-    if (muse_avatar_source() == MUSE_AVATAR_PERSONAL) lv_obj_remove_state(s_avatar_refresh, LV_STATE_DISABLED);
+    int choice = avatar_source_choice();
+    set_text(s_avatar_source, AVATAR_SOURCE_NAMES[choice]);
+    const char *status = muse_avatar_status();
+#if CONFIG_MUSE_PIXEL_AVATAR
+    if (choice == AVATAR_CHOICE_LOCAL) {
+        const muse_pixel_avatar_t *pack = muse_pixel_avatar_acquire();
+        status = pack ? "Ready" : "No matching pixel pack";
+        muse_pixel_avatar_release(pack);
+    }
+    lv_obj_set_flag(s_avatar_refresh, LV_OBJ_FLAG_HIDDEN, choice == AVATAR_CHOICE_LOCAL);
+    lv_obj_set_flag(s_avatar_clear, LV_OBJ_FLAG_HIDDEN, choice == AVATAR_CHOICE_LOCAL);
+#endif
+    set_text(s_avatar_status, status);
+    if (choice == AVATAR_CHOICE_PERSONAL) lv_obj_remove_state(s_avatar_refresh, LV_STATE_DISABLED);
     else lv_obj_add_state(s_avatar_refresh, LV_STATE_DISABLED);
 }
 static void build_avatar_page(lv_obj_t *tile) {
     lv_obj_t *list;
     s_avatar = page(tile, "AVATAR", true, &list);
+#if CONFIG_MUSE_PIXEL_AVATAR
+    row(list, NULL, "Source", &s_avatar_source, on_nav, (void *)&AVATAR_SOURCES);
+#else
     row(list, NULL, "Source", &s_avatar_source, on_avatar_source, NULL);
+#endif
     s_avatar_status = info_row(list, "Status");
     s_avatar_refresh = row(list, LV_SYMBOL_REFRESH, "Refresh now", NULL, on_avatar_refresh, NULL);
-    row(list, LV_SYMBOL_TRASH, "Clear saved avatar", NULL, on_avatar_clear, NULL);
+    lv_obj_t *clear = row(list, LV_SYMBOL_TRASH, "Clear saved avatar", NULL, on_avatar_clear, NULL);
+#if CONFIG_MUSE_PIXEL_AVATAR
+    s_avatar_clear = clear;
+#else
+    (void)clear;
+#endif
     tick_avatar();
 }
 static const page_t AVATAR = { &s_avatar, build_avatar_page, NULL };
@@ -3646,13 +4035,16 @@ static void on_about_fw(lv_event_t *e)
 /* ---------- Home: the v1.0 menu ---------- */
 
 static const page_t WIFI = { &s_wifi, build_wifi_page, NULL };
-static const page_t HATCH = { &s_hatch, build_hatch_page, NULL };
+static const page_t MUSE = { &s_muse, build_muse_page, NULL };
 static const page_t BLE = { &s_ble, build_ble_page, NULL };
 static const page_t SOUND = { &s_sound, build_sound_page, NULL };
 static const page_t SLEEP = { &s_sleep, build_sleep_page, NULL };
 static const page_t FACE = { &s_facep, build_face_page, NULL };
 static const page_t BATTERY = { &s_battery, build_battery_page, NULL };
 static const page_t TALK = { &s_talk, build_talk_page, NULL };
+#if CHAT_PAGE
+static const page_t CHAT = { &s_chatp, build_chat_page, NULL };
+#endif
 static const page_t ABOUT = { &s_aboutp, build_about_page, NULL };
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 static const page_t WEATHER = { &s_weather, build_weather_page, NULL };
@@ -3739,6 +4131,9 @@ static void build_home(lv_obj_t *tile)
     if (muse_input_talk_choice()) {
         icon_row(list, MUSE_ICON_MIC, "Talk", &s_home_talk, on_nav, (void *)&TALK);
     }
+#if CHAT_PAGE
+    row(list, LV_SYMBOL_LIST, "Chat", &s_home_chat, on_nav, (void *)&CHAT);
+#endif
     icon_row(list, MUSE_ICON_BATTERY, "Battery", &s_home_battery, on_nav, (void *)&BATTERY);
     icon_row(list, MUSE_ICON_BLUETOOTH, "Bluetooth", &s_home_ble, on_nav, (void *)&BLE);
 #if !CONFIG_MUSE_GADGET_BLE_STANDALONE
@@ -3746,7 +4141,7 @@ static void build_home(lv_obj_t *tile)
         icon_row(list, MUSE_ICON_WIFI, "Wi-Fi", &s_home_wifi, on_nav, (void *)&WIFI);
     }
 #endif
-    icon_row(list, MUSE_ICON_HOME, "Muse", &s_home_hatch, on_nav, (void *)&HATCH);
+    icon_row(list, MUSE_ICON_HOME, "Muse", &s_home_muse, on_nav, (void *)&MUSE);
 #if CONFIG_MUSE_APP_VIEW
     switch_row(list, "Run apps", muse_settings_apps_on(), on_apps_sw);
     if (muse_settings_apps_on()) {
@@ -3778,7 +4173,7 @@ static void tick_home(void)
     set_text(s_home_appearance,appearance_name());
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
-    set_text(s_home_avatar, muse_avatar_source() == MUSE_AVATAR_PERSONAL ? "My Muse" : "Built-in");
+    set_text(s_home_avatar, AVATAR_SOURCE_NAMES[avatar_source_choice()]);
 #endif
     sync_dev_row();
     muse_wifi_status_t w;
@@ -3788,9 +4183,9 @@ static void tick_home(void)
         set_text(s_home_wifi, w.state == MUSE_WIFI_CONNECTED ? w.ssid : WIFI_VALUES[w.state]);
     }
 
-    muse_hatch_status_t h;
-    muse_hatch_status(&h);
-    set_text(s_home_hatch, muse_hatch_state_name(h.state));
+    muse_chat_status_t h;
+    muse_chat_status(&h);
+    set_text(s_home_muse, muse_chat_state_name(h.state));
 
     muse_ble_status_t b;
     muse_ble_status(&b);
@@ -3818,6 +4213,13 @@ static void tick_home(void)
     if (s_home_pass_val) {
         set_text(s_home_pass_val, muse_passcode_on() ? "On" : "Off");
     }
+#if CHAT_PAGE
+    if (s_home_chat) {
+        char sid[MUSE_CHAT_SESSION_MAX + 1];
+        muse_settings_chat_session(sid, sizeof(sid));
+        set_text(s_home_chat, sid[0] ? "Side" : "Main");
+    }
+#endif
     if (s_home_talk) {
         static const char *const SHORT[] = { "Both", "Screen", "Button" };
         set_text(s_home_talk, SHORT[muse_settings_talk_mode() % 3]);
@@ -3987,6 +4389,9 @@ void muse_settings_ui_tick(bool visible)
         muse_voice_set_monitor(visible && s_current == s_sound && !muse_board->epaper && !screen_only());
     }
     if (!visible) {
+#if CONFIG_MUSE_WIFI_PORTAL
+        if (s_current && s_current == s_portal) muse_portal_cancel();
+#endif
         return;
     }
     if (s_current == s_home) {
@@ -4001,10 +4406,14 @@ void muse_settings_ui_tick(bool visible)
 #endif
     } else if (s_current == s_proxy) {
         tick_proxy();
+#if CONFIG_MUSE_WIFI_PORTAL
+    } else if (s_current && s_current == s_portal) {
+        tick_phone();
+#endif
     } else if (s_current == s_wifi) {
         tick_wifi();
-    } else if (s_current == s_hatch) {
-        tick_hatch();
+    } else if (s_current == s_muse) {
+        tick_muse();
     } else if (s_current == s_ble) {
         tick_ble();
     } else if (s_current == s_sound) {
@@ -4017,6 +4426,10 @@ void muse_settings_ui_tick(bool visible)
         tick_battery();
     } else if (s_current == s_talk) {
         tick_talk();
+#if CHAT_PAGE
+    } else if (s_current == s_chatp) {
+        tick_chat();
+#endif
     } else if (s_current == s_aboutp) {
         tick_about();
     } else if (s_current == s_dev) {
@@ -4048,7 +4461,7 @@ void muse_settings_ui_open(const char *name)
         const page_t *page;
     } pages[] = {
         { "sound", &SOUND }, { "display", &SLEEP }, { "talk", &TALK }, { "battery", &BATTERY },
-        { "bluetooth", &BLE }, { "wifi", &WIFI }, { "muse", &HATCH }, { "about", &ABOUT }, { "developer", &DEV },
+        { "bluetooth", &BLE }, { "wifi", &WIFI }, { "muse", &MUSE }, { "about", &ABOUT }, { "developer", &DEV },
         { "passcode", &PASS }, { "watchface", &FACE },
 #if CONFIG_MUSE_UI_THEME
         { "appearance", &APPEARANCE },
@@ -4221,7 +4634,7 @@ const char *muse_settings_ui_page_name(void)
         lv_obj_t *page;
         const char *name;
     } names[] = {
-        { s_home, "home" }, { s_wifi, "wifi" }, { s_hatch, "muse" }, { s_ble, "bluetooth" },
+        { s_home, "home" }, { s_wifi, "wifi" }, { s_muse, "muse" }, { s_ble, "bluetooth" },
         { s_sound, "sound" }, { s_sleep, "sleep" }, { s_battery, "battery" }, { s_power, "power" },
         { s_text, "text" }, { s_talk, "talk" }, { s_aboutp, "about" }, { s_dev, "developer" },
         { s_tests, "tests" }, { s_vib, "vibration" }, { s_passp, "passcode" }, { s_pass_lockp, "passcode_lock" },

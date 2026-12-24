@@ -16,6 +16,7 @@
 
 #include "sim_board.h"
 #include "sim_platform.h"
+#include "muse_home.h"
 
 #include "lvgl.h"   /* with LV_USE_SDL, LVGL 9.6 declares its SDL driver here */
 
@@ -173,8 +174,12 @@ const muse_board_t *sim_board_get(void)
     }
     s_board = s_sim_board;
     const char *which = getenv("MUSE_SIM_BOARD");
+    /* The boards' Muse builds: the StopWatch, Mosaico, Watcher and WG1200 have Wi-Fi builds; the C6's (c6ble) is
+     * BLE-only (the home's top row). */
+    muse_home_set_wifi_build(!(which && !strcmp(which, "c6")));
     if (which && !strcmp(which, "stopwatch")) {
         s_board.name = "M5Stack StopWatch Simulator";
+        s_board.oled = true;
         s_board.width = s_board.height = 466;
         s_board.diagonal_in = 1.75f;
         s_board.panel_w_mm = 43.8;
@@ -189,6 +194,7 @@ const muse_board_t *sim_board_get(void)
         s_board.set_rotation = sim_set_rotation;
     } else if (which && !strcmp(which, "w175")) {
         s_board.name = "Waveshare S3 1.75C Simulator";
+        s_board.oled = true;
         s_board.width = s_board.height = 466;
         s_board.diagonal_in = 1.75f;
         s_board.panel_w_mm = 0;   /* as the board: no measured width */
@@ -198,6 +204,7 @@ const muse_board_t *sim_board_get(void)
         s_board.aux_hint = (muse_button_hint_t){ LV_ALIGN_CENTER, 153, 129 };
     } else if (which && !strcmp(which, "mosaico")) {
         s_board.name = "ESP-Mosaico Simulator";
+        s_board.oled = true;
         s_board.width = s_board.height = 480;
         s_board.round = false;
         s_board.corner_px = 70;
@@ -209,6 +216,7 @@ const muse_board_t *sim_board_get(void)
         s_board.talk_hint = (muse_button_hint_t){ LV_ALIGN_TOP_RIGHT, -20, 6 };
     } else if (which && !strcmp(which, "c6")) {
         s_board.name = "Waveshare C6 1.8 Simulator";
+        s_board.oled = true;
         s_board.width = 368;
         s_board.height = 448;
         s_board.round = false;
@@ -241,14 +249,6 @@ const muse_board_t *sim_board_get(void)
         s_board.charged = MUSE_CHARGED_NONE;
     }
     return &s_board;
-}
-
-/* The boards' Muse builds: the StopWatch, Mosaico, Watcher and WG1200 have Wi-Fi
- * builds; the C6's (c6ble) is BLE-only (the home's top row). */
-bool muse_home_wifi_build(void)
-{
-    const char *which = getenv("MUSE_SIM_BOARD");
-    return !(which && !strcmp(which, "c6"));
 }
 
 /* The firmware's board lookup (for code that asks before muse_board is set). */

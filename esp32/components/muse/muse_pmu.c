@@ -15,6 +15,7 @@
  */
 
 #include "muse_pmu.h"
+#include "muse_press_order.h"
 
 #include "esp_check.h"
 #include "esp_log.h"
@@ -213,6 +214,22 @@ esp_err_t muse_pmu_set_key_shutdown(bool on)
     return err != ESP_OK ? err : err16;
 }
 
+/* The pairing prompt's showing read before the last key read that left nothing latched (it found none, or cleared
+ * what it took): a press latched by a later read was pressed after it. */
+static uint32_t s_key_read_seq;
+
+bool muse_pmu_key_due(unsigned *tick, unsigned every)
+{
+    bool due = (*tick)++ % every == 0;
+    return due || s_key_read_seq != muse_link_prompt_seq();   /* a showing no read has covered yet: now */
+}
+
+/* PWR down after the edges reported so far; a press held back from the read that reported the release before it, and
+ * the showing it was seen up under. */
+static bool s_key_down, s_press_due;
+static uint32_t s_press_due_up;
+
+/* The latched bits as they are, the edges and gestures a read saw. */
 static unsigned key_events(uint8_t sts)
 {
     unsigned ev = 0;
@@ -231,38 +248,86 @@ static unsigned key_events(uint8_t sts)
     return ev;
 }
 
-unsigned muse_pmu_poll_key(void)
+/* One read and clear of the latch, for both muse_pmu_poll_key() and muse_pmu_poll_key_witnessed(): ESP_OK, *seen
+ * what it reports. A failed read sees nothing. A failed clear leaves *seen what the read saw, as it was latched, and
+ * reports nothing as pressed after this read: its edges are still latched (or not, a clear that fails may have taken
+ * effect), so neither the showing it covers nor the key's state moves on. */
+static esp_err_t poll_key(unsigned *seen)
 {
     uint8_t sts;
-    if (!s_dev || rd(REG_INTSTS2, &sts) != ESP_OK) {
-        return 0;
-    }
-    sts &= PKEY_ALL;
-    if (!sts) {
-        return 0;
-    }
-    wr(REG_INTSTS2, sts);   /* write-1-to-clear */
-    return key_events(sts);
-}
-
-esp_err_t muse_pmu_poll_key_witnessed(unsigned *seen)
-{
-    uint8_t sts;
-    if (!seen) {
-        return ESP_ERR_INVALID_ARG;
-    }
+    uint32_t seq = muse_link_prompt_seq();
     *seen = 0;
     if (!s_dev) {
         return ESP_ERR_INVALID_STATE;
     }
-    ESP_RETURN_ON_ERROR(rd(REG_INTSTS2, &sts), TAG, "power-key status");
-    sts &= PKEY_ALL;
-    *seen = key_events(sts);   /* what the read saw, whatever the clear does */
-    if (sts) {
-        /* A failed clear is not a no-edge read; it may or may not have cleared them. */
-        ESP_RETURN_ON_ERROR(wr(REG_INTSTS2, sts), TAG, "power-key clear");
+    esp_err_t err = rd(REG_INTSTS2, &sts);
+    if (err != ESP_OK) {
+        return err;
     }
+    uint32_t up_seq = s_key_read_seq;
+    sts &= PKEY_ALL;
+    if (sts && (err = wr(REG_INTSTS2, sts)) != ESP_OK) {   /* write-1-to-clear */
+        *seen = key_events(sts);
+        return err;   /* still latched: reported once a clear works, never as pressed after this read */
+    }
+    s_key_read_seq = seq;
+    unsigned ev = 0;
+    if (s_press_due) {
+        s_press_due = false;
+        ev |= MUSE_PMU_KEY_PRESS;
+        muse_input_press_seen_up(s_press_due_up);
+    }
+    if (!sts) {
+        *seen = ev;
+        return ESP_OK;
+    }
+
+    bool press = sts & PKEY_NEG_EDGE, release = sts & PKEY_POS_EDGE;
+    if (press && release && s_key_down && !(ev & MUSE_PMU_KEY_PRESS) && !(sts & PKEY_SHORT)) {
+        /* Down at the last read, both edges since and no short press: its release, then a new press still down (that
+         * one let go too would have been a short press). The release now, the press at the next read, so no poll
+         * reads them as a press and its release. With a short press latched (the new press let go too, or the one
+         * held was itself short: the latch can't tell) both are reported together, and the key counts as up. */
+        s_press_due = true;
+        s_press_due_up = up_seq;   /* up at the read before, not at this report */
+        press = false;
+    } else if (press || release) {
+        s_key_down = press && !release;
+    }
+    if (press) {
+        ev |= MUSE_PMU_KEY_PRESS;
+        muse_input_press_seen_up(up_seq);   /* up at the read before, not at this report */
+    }
+    *seen = ev | (key_events(sts) & ~MUSE_PMU_KEY_PRESS);   /* the release and the gestures as latched */
     return ESP_OK;
+}
+
+unsigned muse_pmu_poll_key(void)
+{
+    unsigned ev;
+    return poll_key(&ev) == ESP_OK ? ev : 0;
+}
+
+esp_err_t muse_pmu_poll_key_witnessed(unsigned *seen)
+{
+    if (!seen) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (!s_dev) {
+        *seen = 0;
+        return ESP_ERR_INVALID_STATE;
+    }
+    esp_err_t err = poll_key(seen);
+    if (err != ESP_OK) {
+        /* A failed clear (what the read saw in *seen) is not a no-edge read; it may or may not have cleared them. */
+        ESP_LOGE(TAG, "power-key %s: %s", *seen ? "clear" : "status", esp_err_to_name(err));
+    }
+    return err;
+}
+
+bool muse_pmu_key_press_due(void)
+{
+    return s_press_due;
 }
 
 /* The reading, and in *has_battery whether the AXP2101 sees a battery (REG00[3]). */

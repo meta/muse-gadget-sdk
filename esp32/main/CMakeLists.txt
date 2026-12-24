@@ -19,7 +19,7 @@ set(GADGET_SRCS
     "ble_basic.c"
     "ble_central.c"
     "ble_client.c"
-    "ble_commands.c"
+    "ble_commands_task.c"
     "ble_coex.c"
     "pipeline_bench.cpp"
     "ghash32.c"
@@ -40,6 +40,7 @@ set(GADGET_SRCS
     "ota.c"
     "image_fetch.c"
     "session_image.c"
+    "sound_play.c"
     "mg_face.c"
     "mg_face_core.c"
     "mg_face_jpeg.c"
@@ -62,6 +63,15 @@ set(GADGET_SRCS
 
 if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
     list(APPEND GADGET_SRCS "sdk_token_console.c")
+endif()
+
+# The ble.* commands, shared with the other firmwares (xplat/ble_commands).
+if(CONFIG_HOMEHUB_BLE_COMMANDS)
+    list(APPEND GADGET_SRCS "../../xplat/ble_commands/src/ble_commands.c")
+endif()
+
+if(CONFIG_HOMEHUB_PAIR_CONFIRM_CONSOLE)
+    list(APPEND GADGET_SRCS "pair_confirm_console.c")
 endif()
 
 set(GADGET_REQUIRES
@@ -194,7 +204,7 @@ if(IDF_TARGET STREQUAL "esp32p4")
     list(APPEND GADGET_REQUIRES esp_driver_jpeg)
 endif()
 
-if(CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27 OR CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING OR CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE)
+if(CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27 OR CONFIG_HOMEHUB_LED_BACKEND_VOICE_RING OR CONFIG_HOMEHUB_LED_BACKEND_RESPEAKER_LITE OR CONFIG_HOMEHUB_LED_BACKEND_SATELLITE1)
     list(APPEND GADGET_REQUIRES led_strip)
 endif()
 
@@ -234,9 +244,14 @@ endif()
 idf_component_register(
     SRCS ${GADGET_SRCS}
     INCLUDE_DIRS "."
-    PRIV_INCLUDE_DIRS "../avatar"
+    PRIV_INCLUDE_DIRS "../avatar" "../../xplat/ble_commands/include"
     REQUIRES ${GADGET_REQUIRES}
 )
+
+if(CONFIG_MUSE_WIFI_PORTAL)
+    target_sources(${COMPONENT_LIB} PRIVATE "wifi_portal.c" "portal_wire.c" "portal_server.c")
+    target_add_binary_data(${COMPONENT_LIB} "wifi_portal.html" TEXT)
+endif()
 
 # Apply only to main; the selected component exports the include directories.
 if(control_component)

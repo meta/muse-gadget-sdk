@@ -44,11 +44,6 @@ typedef enum {
 typedef struct {
     int battery_pct;   /* -1 when no battery is connected, or when battery_pct_unknown */
     int battery_mv;    /* 0 when the board can't measure it */
-    /* A battery is connected but this reading has no percentage for it
-     * (battery_pct -1): the gauge off, or a read that failed. Set only by a
-     * reader that can tell the two apart (muse_pmu_read_power_gauged); false
-     * elsewhere. */
-    bool battery_pct_unknown;
     bool charging;
     bool usb;
     /* The charger reports charge done (its done or termination status), on
@@ -62,6 +57,11 @@ typedef struct {
     bool has_temp;
     int temp_c;
     int remaining_mah, full_mah;
+    /* A battery is connected but this reading has no percentage for it
+     * (battery_pct -1): the gauge off, or a read that failed. Set only by a
+     * reader that can tell the two apart (muse_pmu_read_power_gauged); false
+     * elsewhere. Last, so a board's positional reading keeps its meaning. */
+    bool battery_pct_unknown;
 } muse_power_t;
 
 void muse_state_init(void);
@@ -107,15 +107,25 @@ bool muse_state_replace_caption(uint32_t token, const char *text);
 /* Copies the caption if it changed since *version; returns true on change. */
 bool muse_state_caption(char *out, size_t out_len, uint32_t *version);
 
-/* A transient hint caption: cleared once MUSE_HINT_MS passes. Plain
+/* A transient hint caption: cleared once MUSE_HINT_MS passes, counted from
+ * when a display first has it on show (muse_state_caption_shown), so a hint
+ * set while something covers the caption line still shows whole. Plain
  * captions (replies, status) never expire; a hint set replaces any
  * caption, and any later plain caption cancels the pending expiry. */
 #define MUSE_HINT_MS 5000
 void muse_state_set_hint(const char *text);
 /* Like a hint, with a caller-selected lifetime. A new caption cancels it. */
 void muse_state_set_hint_for(const char *text, uint32_t duration_ms);
-/* Whether the caption is a hint that hasn't expired yet. */
+/* Whether the caption is a hint that hasn't expired yet (or hasn't shown). */
 bool muse_state_hint_pending(void);
+/* A display with the caption on show this frame: starts a pending hint's
+ * stay. Idempotent; any task. */
+void muse_state_caption_shown(void);
+/* Whether the line's caption is an owner's (set_caption_owned): one that
+ * must stay on show, which research activity never covers. */
+bool muse_state_caption_is_owned(void);
+/* How many times a caption has been written, the same text included. */
+uint32_t muse_state_caption_writes(void);
 
 /*
  * What Muse itself is doing, from the chat stream's agent.status: the face

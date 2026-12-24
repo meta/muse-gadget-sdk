@@ -99,6 +99,12 @@ static int total_writes(void)
     return n;
 }
 
+/* The pairing prompt's showings (muse_link.c's), and where the last press reported was last seen up
+ * (muse_input.c's): set to UINT32_MAX until one is. */
+static uint32_t s_prompt_seq, s_seen_up = UINT32_MAX;
+uint32_t muse_link_prompt_seq(void) { return s_prompt_seq; }
+void muse_input_press_seen_up(uint32_t seq) { s_seen_up = seq; }
+
 /* Init: 10 s hold-off in REG27[3:2], every other bit kept. It leaves REG22
  * and REG10 as they are: boards that don't talk on PWR keep the PMU's own
  * key shutdowns, and those that do turn them on themselves. */
@@ -200,6 +206,53 @@ static void sixteen_second_errors(void)
     assert(s_regs[PWROFF_EN] == 0x04 && s_writes[COMMON_CFG] == before);
     s_fail_read = -1;
     assert(muse_pmu_set_key_shutdown(true) == ESP_OK && s_regs[COMMON_CFG] == 0x34);
+}
+
+/* A latched press was pressed after the read before it: it reports that read's showing, not the one at its own
+ * read; a failed read is no read. */
+#define INTSTS2 0x49
+static void latched_press_seen_up_at_the_read_before(void)
+{
+    assert(muse_pmu_init(&s_bus, true) == ESP_OK);
+    s_regs[INTSTS2] = 0;
+    s_prompt_seq = 4;
+    assert(muse_pmu_poll_key() == 0);          /* nothing latched, read under showing 4 */
+    s_prompt_seq = 5;                          /* the prompt shows; the key goes down and up before the next read */
+    s_regs[INTSTS2] = 0x03;
+    assert(muse_pmu_poll_key() == (MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE) && s_seen_up == 4);
+    s_seen_up = UINT32_MAX;
+    s_fail_read = INTSTS2;
+    assert(muse_pmu_poll_key() == 0);          /* failed under showing 5 */
+    s_fail_read = -1;
+    s_prompt_seq = 6;
+    s_regs[INTSTS2] = 0x02;
+    assert(muse_pmu_poll_key() == MUSE_PMU_KEY_PRESS && s_seen_up == 5);   /* the last read that worked */
+    s_regs[INTSTS2] = 0x01;
+    s_seen_up = UINT32_MAX;
+    assert(muse_pmu_poll_key() == MUSE_PMU_KEY_RELEASE && s_seen_up == UINT32_MAX);   /* a release says nothing */
+    /* A clear that fails leaves the click latched: nothing is reported, and once a clear works it still counts from
+     * the read before it, never as pressed after the read whose clear failed. */
+    s_prompt_seq = 7;
+    assert(muse_pmu_poll_key() == 0);          /* nothing latched, under showing 7 */
+    s_regs[INTSTS2] = 0x03;                    /* a click before the prompt */
+    s_prompt_seq = 8;                          /* the prompt shows */
+    s_fail_write = INTSTS2;
+    assert(muse_pmu_poll_key() == 0 && s_regs[INTSTS2] == 0x03);
+    s_fail_write = -1;
+    s_seen_up = UINT32_MAX;
+    assert(muse_pmu_poll_key() == (MUSE_PMU_KEY_PRESS | MUSE_PMU_KEY_RELEASE) && s_seen_up == 7);
+    assert(s_regs[INTSTS2] == 0 && muse_pmu_poll_key() == 0);
+    /* Read every other poll, but on every poll from a new showing until a read under it works: a showing's arming
+     * reads the key whichever poll it lands on. */
+    unsigned tick = 1;
+    assert(!muse_pmu_key_due(&tick, 2) && muse_pmu_key_due(&tick, 2));
+    s_prompt_seq = 9;
+    assert(muse_pmu_key_due(&tick, 2) && muse_pmu_key_due(&tick, 2));
+    s_fail_read = INTSTS2;
+    assert(muse_pmu_poll_key() == 0 && muse_pmu_key_due(&tick, 2));   /* a failed read covers nothing */
+    s_fail_read = -1;
+    assert(muse_pmu_poll_key() == 0);
+    assert(muse_pmu_key_due(&tick, 2) && !muse_pmu_key_due(&tick, 2));   /* every other poll again */
 }
 
 /* Without a PMU, nothing goes on the bus. */
@@ -334,6 +387,30 @@ static void checked_key_read(void)
     s_regs[INTSTS2] = 0x03;
     assert(muse_pmu_poll_key_witnessed(&ev) == ESP_OK && ev == both && s_regs[INTSTS2] == 0);
     assert(muse_pmu_poll_key_witnessed(&ev) == ESP_OK && ev == 0);   /* cleared */
+    /* A complete read reports as muse_pmu_poll_key() does: held at the last read, then a release and a new press
+     * still down (no short press latched), the release now and the press at the next read, which was seen up at the
+     * read before the release's; each press counts from the read before it. */
+    s_prompt_seq = 10;
+    s_regs[INTSTS2] = 0x02;
+    assert(muse_pmu_poll_key_witnessed(&ev) == ESP_OK && ev == MUSE_PMU_KEY_PRESS);
+    s_prompt_seq = 11;
+    s_regs[INTSTS2] = 0x03;
+    s_seen_up = UINT32_MAX;
+    assert(muse_pmu_poll_key_witnessed(&ev) == ESP_OK && ev == MUSE_PMU_KEY_RELEASE && s_seen_up == UINT32_MAX);
+    s_prompt_seq = 12;
+    assert(muse_pmu_poll_key_witnessed(&ev) == ESP_OK && ev == MUSE_PMU_KEY_PRESS && s_seen_up == 10);
+    /* A failed clear moves neither on: its press, seen, is no press after that read; once a clear works it counts
+     * from the read before. */
+    s_regs[INTSTS2] = 0x01;
+    assert(muse_pmu_poll_key_witnessed(&ev) == ESP_OK && ev == MUSE_PMU_KEY_RELEASE);
+    s_prompt_seq = 13;
+    s_regs[INTSTS2] = 0x02;
+    s_fail_write = INTSTS2;
+    s_seen_up = UINT32_MAX;
+    assert(muse_pmu_poll_key_witnessed(&ev) == ESP_ERR_TIMEOUT && ev == MUSE_PMU_KEY_PRESS && s_seen_up == UINT32_MAX);
+    s_fail_write = -1;
+    s_prompt_seq = 14;
+    assert(muse_pmu_poll_key_witnessed(&ev) == ESP_OK && ev == MUSE_PMU_KEY_PRESS && s_seen_up == 12);
 }
 
 int main(int argc, char **argv)
@@ -349,6 +426,7 @@ int main(int argc, char **argv)
     case 6: low_battery_cut(); break;
     case 7: gauged_reading(); break;
     case 8: checked_key_read(); break;
+    case 9: latched_press_seen_up_at_the_read_before(); break;
     default: return 2;
     }
     return 0;

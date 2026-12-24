@@ -30,7 +30,9 @@
  */
 
 #include "bsp/esp-bsp.h"
+#include "bsp/touch.h"   /* bsp_touch_new(): esp-bsp.h doesn't include it */
 #include "esp_check.h"
+#include "esp_lcd_panel_ops.h"
 #include "esp_log.h"
 #include "driver/uart.h"
 #include "driver/gpio.h"
@@ -46,9 +48,9 @@
 #include <string.h>
 
 #include "muse_board.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_audio.h"
 #include "muse_battery_policy.h"   /* MUSE_BATTERY_SHUTDOWN_HYSTERESIS_PCT: the low-battery cut's own check */
-#include "muse_link.h"   /* MUSE_LINK_PRESS_SETTLE_MS, pairing's settle time (KEY_FRESH_MS) */
 #include "muse_mem.h"
 #include "muse_mic_ring.h"   /* muse_mic_ring_on(): the mic capturing for a talk press, from the press */
 #include "muse_pmu.h"
@@ -59,11 +61,12 @@
 #define TAG "stackchan"
 
 #define PMU_KEY_EVERY 2         /* poll the PMU over I2C every 20 ms */
-/* A press is reported within this long of its start (muse_board_t.poll_buttons): pairing's settle time, which
- * takes a press as having begun no earlier than that long before it handles it, later in the same poll. A press
- * is reported only while, with its read, its clear and the hold-off update all done, no longer than this has
- * passed since the last complete read began; an edge read later may be older, and counts for no press. */
-#define KEY_FRESH_MS MUSE_LINK_PRESS_SETTLE_MS
+/* A press is reported within this long of its start (muse_board_t.poll_buttons), 250 ms as pairing's settle
+ * time was (pairing now orders a press by where the key was last seen up, muse_pmu_poll_key): one latched longer
+ * ago, the input task held up meanwhile, is no press made now. A press is reported only while, with its read, its
+ * clear and the hold-off update all done, no longer than this has passed since the last complete read began; an
+ * edge read later may be older, and counts for no press. */
+#define KEY_FRESH_MS 250
 
 /* Servo UART settings (matches M5Stack StackChan hal_servo.cpp: UART1, 1 Mbps, TX=G6, RX=G7) */
 #define SCS_UART_NUM           UART_NUM_1
@@ -164,10 +167,12 @@ static unsigned s_motion_gen;   /* the power-offs' (input task) */
  * holds edges of unknown age until stale_keys_drain() empties it
  * (muse_board_t.keys_stale, a failed read or one too long after the last).
  * s_key_read_us: when the last complete read (read, and cleared) began;
- * 0: none yet. s_stale_release_sent: a release reported since it went
- * stale. */
+ * 0: none yet. s_press_due_us: a press that read latched and held back for
+ * the next (muse_pmu_key_press_due): when the read before it began, where
+ * that press's age runs from; 0: none. s_stale_release_sent: a release
+ * reported since it went stale. */
 static bool s_keys_stale, s_stale_release_sent;
-static int64_t s_key_read_us;
+static int64_t s_key_read_us, s_press_due_us;
 /* The PMU's hold-to-off follows the power key (key_hold_sync()):
  * s_hold_wanted, off while PWR is down (a talk can outlast it) and on while
  * it's up; s_hold_applied, what the PMU last took: 1 on, 0 off, -1 not known
@@ -1602,23 +1607,59 @@ static esp_err_t init(void)
     return ESP_OK;
 }
 
+/* LVGL's read of the BSP's touch panel (muse_lcd_indev_read: a failed read is no lift and no release). */
+static esp_lcd_touch_handle_t s_touch;
+
+static void touch_read(lv_indev_t *indev, lv_indev_data_t *data)
+{
+    (void)indev;
+    muse_lcd_indev_read(s_touch, data);
+}
+
+/* The steps of the BSP's bsp_display_start_with_config(), through its public
+ * calls, so the board holds the touch panel's handle for touch_read. Two
+ * 6.4 KB internal DMA buffers, not the BSP's default full-height one; its
+ * LVGL port supplies byte swapping and the panel/touch orientation. */
 static lv_display_t *display_start(lv_indev_t **touch)
 {
-    bsp_display_cfg_t cfg = {
-        .lvgl_port_cfg = ESP_LVGL_PORT_INIT_CONFIG(),
-        .buffer_size = BSP_LCD_H_RES * CONFIG_BSP_LCD_DRAW_BUF_HEIGHT,
-        .double_buffer = true,
-        .flags = { .buff_dma = true, .buff_spiram = false },
-    };
-    cfg.lvgl_port_cfg.task_affinity = MUSE_UI_CORE;
-    cfg.lvgl_port_cfg.task_priority = MUSE_UI_PRIORITY;
-    cfg.lvgl_port_cfg.task_stack = 10240;
-    lv_display_t *disp = bsp_display_start_with_config(&cfg);
-    if (!disp) {
+    lvgl_port_cfg_t port_cfg = ESP_LVGL_PORT_INIT_CONFIG();
+    port_cfg.task_affinity = MUSE_UI_CORE;
+    port_cfg.task_priority = MUSE_UI_PRIORITY;
+    port_cfg.task_stack = 10240;
+    if (lvgl_port_init(&port_cfg) != ESP_OK) {
         return NULL;
     }
-    *touch = bsp_display_get_input_dev();
-    return *touch ? disp : NULL;
+    esp_lcd_panel_handle_t panel;
+    esp_lcd_panel_io_handle_t io;
+    const bsp_display_config_t panel_cfg = {
+        .max_transfer_sz = BSP_LCD_H_RES * CONFIG_BSP_LCD_DRAW_BUF_HEIGHT * sizeof(uint16_t),
+    };
+    if (bsp_display_new(&panel_cfg, &panel, &io) != ESP_OK) {
+        return NULL;
+    }
+    esp_lcd_panel_disp_on_off(panel, true);
+    const lvgl_port_display_cfg_t disp_cfg = {
+        .io_handle = io,
+        .panel_handle = panel,
+        .buffer_size = BSP_LCD_H_RES * CONFIG_BSP_LCD_DRAW_BUF_HEIGHT,
+        .double_buffer = true,
+        .hres = BSP_LCD_H_RES,
+        .vres = BSP_LCD_V_RES,
+        .flags = { .buff_dma = true, .buff_spiram = false, .swap_bytes = BSP_LCD_BIGENDIAN ? true : false },
+    };
+    lv_display_t *disp = lvgl_port_add_disp(&disp_cfg);
+    if (!disp || bsp_touch_new(NULL, &s_touch) != ESP_OK) {
+        return NULL;
+    }
+    const lvgl_port_touch_cfg_t touch_cfg = { .disp = disp, .handle = s_touch };
+    *touch = lvgl_port_add_touch(&touch_cfg);
+    if (!*touch) {
+        return NULL;
+    }
+    lvgl_port_lock(0);
+    lv_indev_set_read_cb(*touch, touch_read);
+    lvgl_port_unlock();
+    return disp;
 }
 
 static bool display_lock(int timeout_ms)
@@ -1665,14 +1706,20 @@ static void keys_stale(void)
 {
     s_keys_stale = true;
     s_stale_release_sent = false;
+    s_press_due_us = 0;   /* a press held back is drained too */
 }
 
 /* The hold-off follows the key, as for any edge a read saw: off at a lone
- * press, on at a lone release (both edges in one read leave it as it was). */
+ * press, on at a release. Both edges in one read leave the key up: a tap, a
+ * click after the release of a press held (the latch's short press;
+ * muse_pmu_poll_key_witnessed reports a release and a new press still down
+ * at two reads), or in the drain a press already seen (its clear failed) and
+ * its release after it. The hold-to-off, the hardware's own way off, comes
+ * back on, as poll_buttons() counts PWR as up. */
 static void key_hold_follows(unsigned key)
 {
     bool press = key & MUSE_PMU_KEY_PRESS, release = key & MUSE_PMU_KEY_RELEASE;
-    if (press != release) {
+    if (press || release) {
         s_hold_wanted = release;
     }
 }
@@ -1736,11 +1783,16 @@ static unsigned stale_keys_drain(void)
 static unsigned poll_buttons(void)
 {
     static unsigned tick;
-    if (!s_pmu || tick++ % PMU_KEY_EVERY) {
-        return 0;
+    static bool held, click_down;   /* PWR down at the last read; a click's release, due at this poll */
+    unsigned ev = click_down ? MUSE_BTN_TALK_RELEASE : 0;
+    click_down = false;
+    if (!s_pmu || !muse_pmu_key_due(&tick, PMU_KEY_EVERY)) {
+        return ev;
     }
     if (s_keys_stale) {
-        return stale_keys_drain();
+        unsigned drained = stale_keys_drain();   /* a release at most: no press counts */
+        held = held && !(drained & MUSE_BTN_TALK_RELEASE);
+        return ev | drained;
     }
     int64_t at = esp_timer_get_time();
     unsigned key = 0;
@@ -1749,14 +1801,31 @@ static unsigned poll_buttons(void)
     key_hold_sync();
     /* The last step before a press goes out, after everything here that may block: a failed read or clear, or
      * edges that may be older than a press may be by now, are drained first, so none of them counts as a
-     * press. */
-    if (err != ESP_OK || !s_key_read_us || esp_timer_get_time() - s_key_read_us > (int64_t)KEY_FRESH_MS * 1000) {
+     * press. A press the last read held back was latched by it: its age runs from the read before that one. */
+    int64_t since = s_press_due_us ? s_press_due_us : s_key_read_us;
+    if (err != ESP_OK || !s_key_read_us || esp_timer_get_time() - since > (int64_t)KEY_FRESH_MS * 1000) {
         keys_stale();
-        return stale_edges(key);
+        unsigned seen = stale_edges(key);
+        held = held && !(seen & MUSE_BTN_TALK_RELEASE);
+        return ev | seen;
     }
+    s_press_due_us = muse_pmu_key_press_due() ? s_key_read_us : 0;
     s_key_read_us = at;
     bool press = key & MUSE_PMU_KEY_PRESS, release = key & MUSE_PMU_KEY_RELEASE;
-    return (press ? MUSE_BTN_TALK_PRESS : 0) | (release ? MUSE_BTN_TALK_RELEASE : 0);
+    if (press && release) {
+        /* Both edges in one read: a click from up (a press and its release, a tap); held at the last read, its
+         * release, a new press and that one's release too (a new press still down comes at the next read:
+         * muse_pmu_poll_key). Either way PWR counts as up after it: held, the new press takes the turn
+         * (talk_button's order) and lets it go at the next poll, so a turn never stays open with PWR up (one still
+         * held talks again at its next press). The hold-to-off is back on (key_hold_follows). */
+        ev |= MUSE_BTN_TALK_PRESS | MUSE_BTN_TALK_RELEASE;
+        click_down = held;
+        held = false;
+    } else if (press || release) {
+        held = press;
+        ev |= press ? MUSE_BTN_TALK_PRESS : MUSE_BTN_TALK_RELEASE;
+    }
+    return ev;
 }
 
 static esp_err_t read_power(muse_power_t *out)

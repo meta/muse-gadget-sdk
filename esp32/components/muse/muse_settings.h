@@ -53,7 +53,7 @@ typedef enum {
     MUSE_SETTING_SLEEP,
     MUSE_SETTING_WIFI,          /* on/off or credentials */
     MUSE_SETTING_BLE,
-    MUSE_SETTING_HATCH,
+    MUSE_SETTING_SERVER,
     MUSE_SETTING_VOICE_NOTES,
 #if CONFIG_MUSE_AVATAR_SYNC
     MUSE_SETTING_AVATAR,
@@ -96,13 +96,16 @@ esp_err_t muse_settings_set_avatar_source(muse_avatar_source_t source);
 #endif
 
 #if CONFIG_MUSE_UI_THEME
+/* The stored choice, or the panel's default while none is stored. */
 muse_theme_mode_t muse_settings_theme(void);
 esp_err_t muse_settings_set_theme(muse_theme_mode_t mode);
+/* The appearance a unit that never chose one uses: Dark on OLED panels, Automatic otherwise (muse_theme_lvgl.c). */
+void muse_settings_set_theme_default(muse_theme_mode_t mode);
 #endif
 /* A second listener, called after the first (the BLE client's setting reports). */
 void muse_settings_set_observer(muse_setting_cb_t cb);
 /* Called on the writer's task each time the hand-set token is written or erased
- * (muse_settings_set_hatch_token, muse_settings_forget_owner), whether or not
+ * (muse_settings_set_device_token, muse_settings_forget_owner), whether or not
  * the store took it: the musegadgets glue reads set up again, so a gadget with
  * only a hand-set token is set up there too. stored: a token was stored or
  * replaced, or a write may have been half taken (a new owner's token: proofs
@@ -152,10 +155,10 @@ void muse_settings_set_photo_notes(bool on);
 #endif
 
 void muse_settings_wifi(char ssid[MUSE_SSID_MAX + 1], char pass[MUSE_PASS_MAX + 1]);
-void muse_settings_hatch_host(char out[MUSE_HOST_MAX + 1]);
-void muse_settings_hatch_vm(char out[MUSE_VM_MAX + 1]);
-void muse_settings_hatch_token(char out[MUSE_TOKEN_MAX + 1]);
-size_t muse_settings_hatch_token_len(void);
+void muse_settings_server_host(char out[MUSE_HOST_MAX + 1]);
+void muse_settings_vm_id(char out[MUSE_VM_MAX + 1]);
+void muse_settings_device_token(char out[MUSE_TOKEN_MAX + 1]);
+size_t muse_settings_device_token_len(void);
 /* Whether a Muse token set by hand is there, read fresh and failing closed: any read error other than "not found"
  * counts as a token. A record NVS erased after a checksum failure reads as none (a known limit; phone-setup writes
  * still need the passkey bond). */
@@ -200,6 +203,21 @@ int muse_settings_rotation(void);
 esp_err_t muse_settings_set_rotation(int quarter_turns);
 muse_talk_mode_t muse_settings_talk_mode(void);
 void muse_settings_set_talk_mode(muse_talk_mode_t mode);
+/* Settings > Chat: the Muse side chat voice notes and typed turns go to, and
+ * whose replies the session follows (the session_id of POST /chat/stream and
+ * /chat/subscribe, as the Linux client sends it). "" is the main chat. An id
+ * Muse hasn't seen starts a new side chat. */
+#define MUSE_CHAT_SESSION_MAX 36
+void muse_settings_chat_session(char *out, size_t n);
+/* The last side chat chosen, kept when the main chat is, so Settings can switch back ("" before any). */
+void muse_settings_side_chat(char *out, size_t n);
+/* "" for the main chat; an id is also kept as the side chat. False: not letters, digits and dashes, or too long.
+ * Stores it before it returns: not on a task whose stack is in PSRAM (the session's). */
+bool muse_settings_set_chat_session(const char *id);
+/* The session's: Muse refused the side chat `was` (deleted in the Muse app), and turns go to the side chat `id`
+ * instead, if `was` is still the one chosen (false: another chat was chosen meanwhile, which stays). It takes effect
+ * at once; a task of its own stores it, so the caller's stack never writes flash. */
+bool muse_settings_replace_chat_session(const char *was, const char *id);
 /* The vibration motor's buzz at the talk threshold; a client's
  * haptics_enabled setting sets it too. Boards without a motor ignore it. */
 bool muse_settings_haptics(void);
@@ -210,10 +228,10 @@ void muse_settings_set_haptics(bool on);
  * then does Settings show the Developer row. */
 bool muse_settings_developer(void);
 void muse_settings_set_developer(bool on);
-/* An owner change (an unpair, a reset, a new owner's setup): the live Muse server, VM and device token set by hand and
- * Developer mode back to their defaults at once, so Muse's session with the last owner's VM ends now; the rest goes at
- * the restart that follows. Their records went with every other (main/owner_data.c). Works before muse_settings_init
- * too (SAFE mode never starts Muse). */
+/* An owner change (an unpair, a reset, a new owner's setup): the live Muse server, VM, device token set by hand,
+ * Settings > Chat's side chats and Developer mode back to their defaults at once, so Muse's session with the last
+ * owner's VM ends now; the rest goes at the restart that follows. Their records went with every other
+ * (main/owner_data.c). Works before muse_settings_init too (SAFE mode never starts Muse). */
 void muse_settings_forget_owner(void);
 /* muse_app.c: what Muse holds in RAM of the account it talked to (the voice notes saved to send later, the latest
  * reply) goes, before another account is used: at MUSE_SETTING_ACCOUNT and at an owner change (main/app.c). Works
@@ -233,7 +251,7 @@ bool muse_settings_wakeword_saved(void);
 void muse_settings_set_wifi(const char *ssid, const char *pass);
 /* False, changing nothing, for a server this build doesn't allow
  * (muse_server_hosts.h); empty means the default. */
-bool muse_settings_set_hatch_host(const char *host);
-void muse_settings_set_hatch_vm(const char *vm);
+bool muse_settings_set_server_host(const char *host);
+void muse_settings_set_vm_id(const char *vm);
 /* append=true adds to the stored token (for chunked BLE writes). */
-esp_err_t muse_settings_set_hatch_token(const char *token, bool append);
+esp_err_t muse_settings_set_device_token(const char *token, bool append);

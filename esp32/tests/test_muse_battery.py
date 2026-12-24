@@ -186,6 +186,20 @@ class LowBatteryTest(HarnessCase):
         ev = self.events("lowmv 3300", *["p 0 -1 3290"] * 8, "level")   # no battery
         self.assertEqual(ev, ["level 0"])
 
+    def test_a_ui_with_the_plain_low_battery_hook_still_gets_its_warnings(self) -> None:
+        # A UI that defines only muse_ui_notify_low_battery(), as it always could, builds and gets every warning;
+        # its power-off carries no caption token.
+        binary = build_harness(Path(self.tmp.name) / "void_hook", "MUSE_TEST_VOID_LOWBAT_HOOK")
+        ev = [l for l in self.run_harness_raw("lowpct 5", *["p 0 4 3600"] * 5, binary=binary)
+              if l.startswith(("@ui.", "@poweroff"))]
+        self.assertEqual(ev[-2:], ["@ui.lowbat 4 3", "@poweroff (no caption token)"])
+
+    def test_a_positional_power_reading_keeps_its_meaning(self) -> None:
+        # muse_power_t's fields keep their order: a board's positional {pct, mv, charging, usb} still means USB,
+        # not charging, so never a battery a voltage cutoff could act on.
+        lines = [l for l in self.run_harness_raw("posinit") if l.startswith("posinit")]
+        self.assertEqual(lines, ["posinit usb 1 charging 0 battery 0"])
+
     def test_gauge_shutdown_needs_good_readings_strictly_below(self) -> None:
         # A board that trusts its gauge (battery_shutdown_below_pct 5): five readings in a row under 5 %.
         ev = self.events("lowpct 5", *["p 0 4 3600"] * 5, "level")
@@ -309,6 +323,14 @@ class BatteryTest(HarnessCase):
                                  "p 0 96 4050", "r")
         self.assertEqual((read["running"], read["secs"], read["pct"], read["mv"], read["rate10"], read["full_h"]),
                          (1, 7200, [100, 96], [4190, 4050], 20, 50))
+
+    def test_a_run_unplugged_without_a_percentage_doesnt_start_from_usbs(self) -> None:
+        # 100 % on USB, unplugged with no percentage read, then 100 % an hour in and 96 % two hours after that: the
+        # run starts at its first percentage of its own (2.0 %/h over 2 h), not from the USB reading's 100 % at the
+        # unplug.
+        read, = self.run_harness("t 0", "p 1 100 4190", "t 1000000", "p 0 -1 4100 1", "t 3601000000",
+                                 "p 0 100 4190", "t 10801000000", "p 0 96 4050", "r")
+        self.assertEqual((read["running"], read["secs"], read["pct"], read["rate10"]), (1, 7200, [100, 96], 20))
 
     def test_reset(self) -> None:
         running, stopped = self.measure("t 120000000", "x", "t 130000000", "j", "p 1 99 4150", "x", "j")
