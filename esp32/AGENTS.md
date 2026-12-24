@@ -282,7 +282,7 @@ more, except the StickS3, StickC Plus2, Cardputer ADV and v1.1, AtomS3, AI Passp
 On the Watcher, rotation opens and pages through the latest reply. A short
 wheel click sleeps/wakes; a 300 ms hold starts push-to-talk. With live calls
 (`MUSE_AEC=1`), letting go within 250 ms of that starts a call
-(`docs/software-aec.md`). Pairing still
+(`docs/software-aec.md`), and a click in the call hangs up. Pairing still
 confirms on the initial press, never on a hold's push-to-talk.
 With the camera built in (`CONFIG_MUSE_PHOTO_NOTES`) and Photo with voice
 notes turned on in Settings, that hold also takes a photo, which
@@ -4069,9 +4069,11 @@ For app authoring and the guide to send Muse, see
   lit through thinking and responding until done, and the sleep timer starts
   again at done or error. A client's start_mic wakes a dark panel as its
   capture starts (the ring in sight), and nothing sleeps while the mic
-  captures; the phone's assistant_state alone never wakes a dark panel nor
-  holds a lit one past its usual timeout (the user may be chatting on the
-  phone). A reply on the gadget, a client's stream_audio reaching the
+  captures or a call is up: not the timeout, a button, the console nor the
+  Watcher camera build's click (`set_asleep()`); a call that comes up on a
+  dark screen lights it. The phone's assistant_state alone never wakes a
+  dark panel nor holds a lit one past its usual timeout (the user may be
+  chatting on the phone). A reply on the gadget, a client's stream_audio reaching the
   speaker or subtitles' band on screen (`muse_voice_reply_holds_panel()`),
   holds a lit panel the same way until it ends, then the usual timeout runs
   from its end; it never wakes a dark one. Subtitles' state 1 wakes it

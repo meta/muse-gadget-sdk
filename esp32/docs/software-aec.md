@@ -42,10 +42,11 @@ The SenseCAP Watcher has its settings in an overlay:
 (`devices/sdkconfig.muse-sensecap-watcher-aec`). A wheel click sleeps the
 screen, so a call starts with a slightly longer press: push-to-talk starts
 once the wheel is held 300 ms, and letting go within 250 ms of that is the tap
-that starts a call. Holding on records a voice note, and a 300 ms hold during
-the call hangs up. `board.sh` refuses `MUSE_AEC=1` with `MUSE_WAKEWORD=1`: with
-the wake word's runner too, a call leaves Link short of the DMA-capable RAM it
-needs to send (see Bench results, SenseCAP Watcher).
+that starts a call. Holding on records a voice note. During the call a click
+hangs up, as the call's caption says (so does a 300 ms hold), and the screen
+stays on while the call's mic is open. `board.sh` refuses `MUSE_AEC=1` with
+`MUSE_WAKEWORD=1`: with the wake word's runner too, a call leaves Link short
+of the DMA-capable RAM it needs to send (see Bench results, SenseCAP Watcher).
 
 `MUSE_VOICE_AEC_REF_DELAY_CHUNKS` is the delay in 20 ms chunks between a
 speaker write and the corresponding echo arriving in the mic. The Waveshare

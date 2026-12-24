@@ -428,10 +428,11 @@ pairing data; back up the device before switching.
 
 The SenseCAP Watcher's wheel opens the latest reply on its first turn; further
 turns move backward or forward through the reply's pages. The page counter
-shows the current position. A short click sleeps or wakes the screen, and
-holding the wheel for 300 ms starts push-to-talk. A pairing confirmation still
-uses a normal click. Reviewing uses the larger text layout and holds the
-selected page while automatic reply playback finishes. The latest reply stays
+shows the current position. A short click sleeps or wakes the screen (in a
+live call it hangs up), and holding the wheel for 300 ms starts push-to-talk.
+A pairing confirmation still uses a normal click. Reviewing uses the larger
+text layout and holds the selected page while automatic reply playback
+finishes. The latest reply stays
 in RAM until the next turn's reply replaces it or the board restarts; up to
 32 KB of reply text is retained. Automatic captions still show the first 1 KB
 of each message, as on other boards. Sleeping closes the review. With Muse's

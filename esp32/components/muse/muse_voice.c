@@ -2447,6 +2447,9 @@ static void run_call(bool ptt, size_t waking_chunks)
         if (!atomic_load(&s_shutdown)) go_idle("Input lost, press again");
         return;
     }
+    /* The call's mic is never open on a dark screen: one put out before the call came up (a click while the call
+     * waited its turn) lights now, and set_asleep() keeps it lit until the call ends. */
+    muse_input_wake("call");
     /* A sound asked for before this call is stale by its end, and its PSRAM goes now. Here, not when a call is
      * asked for or kept: one that's locked, stale or out of reach never starts, and leaves the sound alone. */
     clip_drop_for_call();

@@ -157,9 +157,11 @@ static void push(muse_ptt_t type) { muse_input_event_t e = {.type=type, .epoch=m
  * would, with its own time, even in the middle of a read). */
 static int64_t first_read_us, up_at_us;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
-/* 55, 56: the Watcher's wheel is let go at this time, through the input task's own wheel code. */
+/* 55-57: the Watcher's wheel is let go at this time, through the input task's own wheel code. */
 static int64_t wheel_up_at_us;
 #endif
+/* 57, 59: reads the call's mic took while the screen, and the capture ring on it, was dark. */
+static int dark_call_reads;
 static int fail_until_frame;   /* reads fail (the codecs not open yet) up to this frame */
 BaseType_t xQueueSend(QueueHandle_t q, const void *p, TickType_t t) {
     (void)t;
@@ -547,7 +549,7 @@ muse_voice_call_ev_t muse_voice_call_event_detail(char *p,size_t n,bool *local) 
         say_again_event=true; return MUSE_VOICE_CALL_EV_SAY_AGAIN;
     }
     if (!ended_event && ((need_end && scenario!=7) ||
-                         (frame>=(scenario==1?22:scenario==29?300:scenario==230||scenario==231?60:(scenario>=82 && scenario<=84) || scenario==96 || scenario==221?120:16) &&
+                         (frame>=(scenario==1?22:scenario==29?300:scenario==230||scenario==231?60:(scenario>=82 && scenario<=84) || scenario==96 || scenario==221 || scenario==57?120:16) &&
                           scenario!=7) ||
                          (scenario==3 && frame==2))) {
         *local=need_end;
@@ -1201,7 +1203,36 @@ bool muse_passcode_locked_at_press(void) { return false; }
 static esp_err_t wheel_audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic) {
     (void)spk; (void)mic; return ESP_OK;   /* the Watcher has a speaker and mic: its presses go to the voice task */
 }
+#if CONFIG_MUSE_WATCHER_CAMERA
+static int camera_toggles;   /* a double click's camera view (57 has none) */
+void watcher_camera_preview_toggle(void) { ++camera_toggles; }
 #endif
+/* 57: the input task's own wheel code, polled at every read as its loop polls it (the camera build's click sleeps
+ * from a poll, a moment after it). A ~100 ms click a few reads into the live call; another once the call is over. */
+static int call_frame = -1, click_frame = -1, hangup_frame = -1, after_frame = -1;
+static void wheel_in_call(void) {
+    if (wheel_up_at_us && wheel_up_at_us <= clock_us) {   /* let go at its own time, between two reads or in one */
+        int64_t now = clock_us; clock_us = wheel_up_at_us; watcher_buttons(MUSE_BTN_TALK_RELEASE); clock_us = now;
+        wheel_up_at_us = 0;
+    }
+    watcher_buttons(0);
+    if (muse_voice_in_call() && sleep_state) ++dark_call_reads;
+    if (starts == 1 && call_frame < 0) call_frame = frame;
+    if (need_end && hangup_frame < 0) hangup_frame = frame;
+    if (call_frame >= 0 && click_frame < 0 && frame == call_frame + 4) {
+        click_frame = frame;
+        watcher_buttons(MUSE_BTN_TALK_PRESS);
+        wheel_up_at_us = clock_us + 100000;
+    }
+    if (click_frame >= 0 && after_frame < 0 && !wheel_up_at_us && !muse_voice_in_call()) {
+        after_frame = frame;   /* the call is over */
+        watcher_buttons(MUSE_BTN_TALK_PRESS);
+        wheel_up_at_us = clock_us + 100000;
+    }
+    if (after_frame >= 0 && frame >= after_frame + 40) longjmp(finish, 5);
+}
+#endif
+static void count_dark_call(void) { if (muse_voice_in_call() && sleep_state) ++dark_call_reads; }
 
 #if CONFIG_CAPABILITIES_REGISTRY
 /* An app's sound: its lock (one thread here); the speaker setting is speaker_off's, above. */
@@ -3177,6 +3208,75 @@ int main(int argc,char **argv) {
                                  : outcome == 2 && notes == 1 && !starts;
         if (!ok) fprintf(stderr, "%d: outcome %d, calls %d (hands-free %d), notes %d\n", scenario, outcome, starts, free_starts, notes);
         assert(ok);
+        return 0;
+    }
+    if (scenario==57) {
+        /* The Watcher's hands-free call says "In a call, press to hang up". A ~100 ms wheel click a few reads into it
+         * (a click that sleeps the screen out of a call) hangs up at once, and the screen, with the capture ring on
+         * it, is never dark while the call's mic is open. Once the call is over, a click sleeps the screen again (the
+         * camera build's a moment later, a second click opening the camera instead). */
+        voice_board.audio_init = wheel_audio_init;
+        clock_us = 1000000;
+        watcher_buttons(MUSE_BTN_TALK_PRESS);
+        clock_us += MUSE_WHEEL_HOLD_MS * 1000;
+        watcher_buttons(0);
+        assert(queue.n == 1 && queue.items[0].type == MUSE_PTT_DOWN);
+        wheel_up_at_us = clock_us + 100000;   /* the tap that starts the call */
+        on_read = wheel_in_call;
+        terminate_task = true; terminate_after = 400;
+        int outcome = setjmp(finish);
+        if (!outcome) voice_task(NULL);
+        bool ok = outcome == 5 && starts == 1 && free_starts == 1 && !notes && click_frame >= 0 &&
+                  ends == 1 && hangup_frame >= 0 && hangup_frame <= click_frame + 7 &&   /* within 40 ms of letting go */
+                  !dark_call_reads && sleep_state;
+#if CONFIG_MUSE_WATCHER_CAMERA
+        ok = ok && !camera_toggles;
+#endif
+        if (!ok) fprintf(stderr, "57: outcome %d, calls %d, notes %d, ends %d, click at %d, hung up at %d, "
+                         "%d reads of the call's mic on a dark screen, asleep after %d\n", outcome, starts, notes, ends,
+                         click_frame, hangup_frame, dark_call_reads, sleep_state);
+        assert(ok);
+        return 0;
+    }
+#endif
+    if (scenario==58) {
+        /* Every way to darken the screen (a button, the console's sleep, the camera build's deferred click) goes
+         * through set_asleep(). It never hides a live mic, as for a toggled note: not while a call is up, nor while
+         * any capture runs (the ring on). Otherwise it sleeps as before, and waking still wakes. */
+#if CONFIG_MUSE_REALTIME_VOICE
+        static const muse_voice_view_t up[] = { MUSE_VOICE_VIEW_CONNECTING, MUSE_VOICE_VIEW_READY,
+                                                MUSE_VOICE_VIEW_LISTENING, MUSE_VOICE_VIEW_SPEAKING };
+        for (size_t i = 0; i < sizeof(up) / sizeof(up[0]); i++) {
+            atomic_store(&s_call_view, up[i]);
+            set_asleep(true, "harness");
+            assert(!sleep_state);
+        }
+        atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
+#endif
+        muse_mic_ring_set(true);   /* a note's hold, a client's start_mic */
+        set_asleep(true, "harness");
+        assert(!sleep_state);
+        muse_mic_ring_set(false);
+        set_asleep(true, "harness");
+        assert(sleep_state);
+        set_asleep(false, "harness");
+        assert(!sleep_state);
+        return 0;
+    }
+#if CONFIG_MUSE_REALTIME_VOICE
+    if (scenario==59) {
+        /* A call that comes up on a dark screen (put out by a click after the call was asked for, while it waited its
+         * turn) lights it: the call's mic is never open unseen. */
+        sleep_state = true;
+        muse_input_event_t e = {.type = MUSE_PTT_CALL, .epoch = muse_input_call_epoch(), .at_us = clock_us};
+        xQueueSend(&queue, &e, 0);
+        on_read = count_dark_call;
+        terminate_task = true; terminate_after = 40;
+        if (!setjmp(finish)) voice_task(NULL);
+        if (starts != 1 || dark_call_reads || sleep_state)
+            fprintf(stderr, "59: calls %d, %d reads of the call's mic on a dark screen, asleep %d\n", starts,
+                    dark_call_reads, sleep_state);
+        assert(starts == 1 && !dark_call_reads && !sleep_state);
         return 0;
     }
 #endif

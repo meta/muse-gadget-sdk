@@ -737,8 +737,11 @@ static void restart(void)
 
 static void set_asleep(bool asleep, const char *why)
 {
-    if (asleep && NOTE_TOGGLED()) {
-        return;   /* never hide a recording note */
+    /* Never hide a live mic, whichever way the screen is put to sleep (a button, the console, the Watcher camera
+     * build's deferred click): a recording note, a call or any capture keeps the screen, and the ring on it, in
+     * sight, as check_sleep() does for auto-sleep. */
+    if (asleep && (NOTE_TOGGLED() || muse_voice_in_call() || muse_mic_ring_on())) {
+        return;
     }
     if (asleep != muse_state_asleep()) {
         ESP_LOGI(TAG, "%s (%s)", asleep ? "sleeping" : "waking", why);
@@ -1327,12 +1330,22 @@ static void watcher_buttons(unsigned ev)
         talk_button(MUSE_BTN_TALK_RELEASE);
     } else if (action == MUSE_WHEEL_SLEEP) {
         muse_review_close();
-#if CONFIG_MUSE_WATCHER_CAMERA
-        sleep_pending = true;
-        sleep_deadline = now + 350;
-#else
-        set_asleep(true, "wheel click");
+#if CONFIG_MUSE_REALTIME_VOICE
+        if (muse_voice_in_call()) {
+            /* In a call a click hangs up, as the call's caption says, and the screen stays on: never a dark screen
+             * over the call's open mic. If the hang-up can't be queued, post() moves the input epoch, which ends
+             * the call. */
+            post(MUSE_PTT_END_CALL, false);
+        } else
 #endif
+        {
+#if CONFIG_MUSE_WATCHER_CAMERA
+            sleep_pending = true;
+            sleep_deadline = now + 350;
+#else
+            set_asleep(true, "wheel click");
+#endif
+        }
     }
     if ((ev & (MUSE_BTN_REVIEW_PREV | MUSE_BTN_REVIEW_NEXT)) && !wheel.down) {
 #if CONFIG_MUSE_WATCHER_CAMERA
