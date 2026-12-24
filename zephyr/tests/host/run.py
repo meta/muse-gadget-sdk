@@ -294,12 +294,12 @@ def main():
                  "test_button_update_unnamed": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
                                                 "-DHOST_UPDATE_UNNAMED=1",
                                                 "-Wno-unused-function"] + input_mode,
+                 # As the XIAO builds it: hwinfo (the reset cause is cleared
+                 # before System OFF) and the resume voltage's default.
                  "test_poweroff": ["-DCONFIG_HWINFO=1", "-DCONFIG_MG_BATTERY_RESUME_MV=3500"],
                  "test_smp_req_gen": ["-DCONFIG_MCUMGR_TRANSPORT_REASSEMBLY=1",
                                       "-DCONFIG_MCUMGR_TRANSPORT_NETBUF_USER_DATA_SIZE=24",
                                       "-DCONFIG_MCUMGR_TRANSPORT_NETBUF_MIN_USER_DATA_SIZE=8"],
-                 # As the XIAO builds it: hwinfo (the reset cause is cleared
-                 # before System OFF) and the resume voltage's default.
                  "test_vm_session": ["-DCONFIG_MG_VM_SESSION=1",
                                      '-DCONFIG_MG_DEVICE_PRODUCT_CODE="XN54"',
                                      '-DCONFIG_BOARD="xiao_nrf54l15"'],
