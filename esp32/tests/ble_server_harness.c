@@ -20,7 +20,12 @@
  * API, a radio that records what goes on the air and the wire, and a pairing
  * layer whose "encryption" is the identity, with each record's counter in clear.
  * A scenario (argv[1]) drives the real entry points: the GATT table's write
- * callback, the GAP events, host sync and the senders. Tasks run inline.
+ * callback, the GAP events, host sync and the senders. One host executor, as on the device: ble_server.c's own host
+ * task runs on a thread of its own (nimble_port_freertos_init), and only it runs the host's queue, in order: the NPL
+ * events posted to it, and the GAP events, GATT writes and host sync the scenario hands it (h_host_call), never two
+ * at once and never one inside another. The scenario's thread is the application's tasks: a worker started from one
+ * of them runs inline; one the host starts runs on the scenario's thread once the host is idle (h_host_sync), as a
+ * task of its own would, never on the host.
  */
 
 #define _POSIX_C_SOURCE 200809L
@@ -92,6 +97,7 @@ BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void
                        TaskHandle_t *out);
 void vTaskDelete(TaskHandle_t task);
 void vTaskDelay(TickType_t ticks);
+TickType_t xTaskGetTickCount(void);
 typedef struct h_sem *SemaphoreHandle_t;
 SemaphoreHandle_t xSemaphoreCreateMutex(void);
 BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, TickType_t ticks);
@@ -239,13 +245,12 @@ void nimble_port_freertos_init(TaskFunction_t host_task_fn);
 void nimble_port_freertos_deinit(void);
 struct ble_npl_event;
 typedef void ble_npl_event_fn(struct ble_npl_event *ev);
-struct ble_npl_event { ble_npl_event_fn *fn; void *arg; bool queued, live; };
+struct ble_npl_event { ble_npl_event_fn *fn; void *arg; bool block; };   /* block: it holds one from the pool */
 struct ble_npl_eventq { int unused; };
-struct ble_npl_callout { struct ble_npl_event ev; bool armed, live; int64_t due_us; };
+struct ble_npl_callout { ble_npl_event_fn *fn; void *arg; };
 typedef uint32_t ble_npl_time_t;
 struct ble_npl_eventq *nimble_port_get_dflt_eventq(void);
-int ble_npl_callout_init(struct ble_npl_callout *co, struct ble_npl_eventq *q, ble_npl_event_fn *fn, void *arg);
-void ble_npl_callout_deinit(struct ble_npl_callout *co);
+void ble_npl_callout_init(struct ble_npl_callout *co, struct ble_npl_eventq *q, ble_npl_event_fn *fn, void *arg);
 int ble_npl_callout_reset(struct ble_npl_callout *co, ble_npl_time_t ticks);
 void ble_npl_callout_stop(struct ble_npl_callout *co);
 uint32_t ble_npl_time_ms_to_ticks32(uint32_t ms);
@@ -303,11 +308,10 @@ esp_err_t nvs_erase_all(nvs_handle_t h) { (void)h; return ESP_FAIL; }
 esp_err_t nvs_commit(nvs_handle_t h) { (void)h; return ESP_FAIL; }
 void nvs_close(nvs_handle_t h) { (void)h; }
 
-static int64_t h_clock_skip_us;   /* time the scenario let pass at once (h_pass_ms) */
 int64_t esp_timer_get_time(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000 + h_clock_skip_us;
+    return (int64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
 }
 
 esp_err_t esp_timer_create(const esp_timer_create_args_t *args, esp_timer_handle_t *out) {
@@ -335,77 +339,86 @@ void mbedtls_platform_zeroize(void *buf, size_t len) {
     while (len--) *p++ = 0;
 }
 
-/* h_async_dc: a delayed disconnect's task ("ble_dc"), in code that has one, runs on a thread of its own, as on the
- * device, and its delay lasts until the scenario lets the time pass (h_pass_ms). Otherwise tasks run inline. */
-#define H_DC_MAX 32
-static bool h_async_dc;
-static pthread_mutex_t h_dc_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t h_dc_cond = PTHREAD_COND_INITIALIZER;
-static bool h_dc_release;
-static pthread_t h_dc_threads[H_DC_MAX];
-static int h_dc_count;   /* ble_dc threads not yet joined */
-static _Thread_local bool h_in_dc;
-static _Thread_local const char *h_task;   /* the task the code runs as (NULL: the host task, the scenario's) */
-typedef struct { TaskFunction_t fn; void *arg; } h_dc_job_t;
+static void h_host_sync(void);
+static bool h_on_host(void);
 
-static void *h_dc_main(void *p) {
-    h_dc_job_t job = *(h_dc_job_t *)p;
-    free(p);
-    h_in_dc = true;
-    h_task = "ble_dc";
-    job.fn(job.arg);
-    return NULL;
+/* h_hold_tasks: a worker started meanwhile waits in h_held until h_run_held() runs it, as one still in its wait
+ * would. h_deferred: workers the host started, run on the scenario's thread once the host is idle (h_host_sync).
+ * h_dc_tasks: delayed-disconnect workers started. */
+typedef struct { TaskFunction_t fn; void *arg; } h_task_t;
+static atomic_bool h_hold_tasks;
+static h_task_t h_held[64], h_deferred[64];
+static int h_nheld, h_ndeferred;
+static atomic_int h_dc_tasks;
+static pthread_mutex_t h_tasks_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool h_task_park(h_task_t *list, int *n, TaskFunction_t fn, void *arg) {
+    pthread_mutex_lock(&h_tasks_lock);
+    bool parked = *n < 64;
+    if (parked) list[(*n)++] = (h_task_t){ fn, arg };
+    pthread_mutex_unlock(&h_tasks_lock);
+    return parked;
+}
+
+static bool h_task_take(h_task_t *list, int *n, h_task_t *out) {
+    pthread_mutex_lock(&h_tasks_lock);
+    bool got = *n > 0;
+    if (got) {
+        *out = list[0];
+        memmove(list, list + 1, (size_t)--(*n) * sizeof(*list));
+    }
+    pthread_mutex_unlock(&h_tasks_lock);
+    return got;
 }
 
 BaseType_t xTaskCreate(TaskFunction_t fn, const char *name, uint32_t stack, void *arg, UBaseType_t prio,
                        TaskHandle_t *out) {
     if (out) *out = NULL;
-    if (h_async_dc && strcmp(name, "ble_dc") == 0 && h_dc_count < H_DC_MAX) {
-        h_dc_job_t *job = malloc(sizeof(*job));
-        if (!job) return pdFAIL;
-        job->fn = fn;
-        job->arg = arg;
-        if (pthread_create(&h_dc_threads[h_dc_count], NULL, h_dc_main, job) != 0) {
-            free(job);
-            return pdFAIL;
-        }
-        h_dc_count++;
-        return pdPASS;
-    }
-    const char *was = h_task;
-    h_task = name;
+    if (strcmp(name, "ble_dc") == 0) atomic_fetch_add(&h_dc_tasks, 1);
+    if (atomic_load(&h_hold_tasks)) return h_task_park(h_held, &h_nheld, fn, arg) ? pdPASS : pdFAIL;
+    if (h_on_host()) return h_task_park(h_deferred, &h_ndeferred, fn, arg) ? pdPASS : pdFAIL;
     fn(arg);   /* every worker ends in vTaskDelete(NULL), which returns here */
-    h_task = was;
+    h_host_sync();
     return pdPASS;
+}
+
+static void h_run_held(void) {
+    atomic_store(&h_hold_tasks, false);
+    h_task_t t;
+    while (h_task_take(h_held, &h_nheld, &t)) {
+        t.fn(t.arg);
+        h_host_sync();
+    }
 }
 
 void vTaskDelete(TaskHandle_t task) {}
 
+/* A scenario's one-shot hooks: set by the scenario, taken and run by whichever thread gets to its point first (the
+ * host, a worker, the stopping task), one atomic exchange, so exactly one runs it and none reads it unlocked. */
+typedef void (*h_hook_t)(void);
+static void h_hook_run(_Atomic(h_hook_t) *hook) {
+    h_hook_t fn = atomic_exchange(hook, NULL);
+    if (fn) fn();
+}
+
+/* Run once inside the next wait (a task's vTaskDelay), as the host's events would meanwhile. */
+static _Atomic(h_hook_t) h_during_delay;
+static _Atomic TickType_t h_ticks;   /* FreeRTOS's clock: only the waits move it, 1 tick = 1 ms */
+
 void vTaskDelay(TickType_t ticks) {
-    if (h_in_dc) {   /* the delayed disconnect's wait: until the scenario ends it */
-        pthread_mutex_lock(&h_dc_lock);
-        while (!h_dc_release) pthread_cond_wait(&h_dc_cond, &h_dc_lock);
-        pthread_mutex_unlock(&h_dc_lock);
-        return;
-    }
+    h_hook_run(&h_during_delay);
     struct timespec t = { 0, (long)ticks * 20000L };   /* 1 ms of FreeRTOS per 20 us: the chunk spacing still yields */
     nanosleep(&t, NULL);
+    atomic_fetch_add(&h_ticks, ticks);
 }
 
-/* The delayed disconnects' delays are over: their tasks run to their end. */
-static void h_dc_run_out(void) {
-    pthread_mutex_lock(&h_dc_lock);
-    h_dc_release = true;
-    pthread_cond_broadcast(&h_dc_cond);
-    pthread_mutex_unlock(&h_dc_lock);
-    for (int i = 0; i < h_dc_count; i++) pthread_join(h_dc_threads[i], NULL);
-    h_dc_count = 0;
-    h_dc_release = false;   /* the next ones wait again */
-}
+TickType_t xTaskGetTickCount(void) { return atomic_load(&h_ticks); }
 
 struct h_sem { pthread_mutex_t mutex; };
-static struct h_sem h_sems[8];
+static struct h_sem h_sems[16];   /* every start makes a TX mutex: room for a few restarts */
 static int h_nsems;
+/* Run once, right after the delayed disconnect's lock is given with its drop posted (the task preempted there). */
+static _Atomic(h_hook_t) h_after_posted_give;
 
 SemaphoreHandle_t xSemaphoreCreateMutex(void) {
     if (h_nsems == (int)(sizeof(h_sems) / sizeof(h_sems[0]))) return NULL;
@@ -420,7 +433,9 @@ BaseType_t xSemaphoreTake(SemaphoreHandle_t sem, TickType_t ticks) {
 }
 
 BaseType_t xSemaphoreGive(SemaphoreHandle_t sem) {
+    bool posted = sem == s_dc_lock && s_dc_state == DC_POSTED;   /* read while the lock is still held */
     pthread_mutex_unlock(&sem->mutex);
+    if (posted) h_hook_run(&h_after_posted_give);
     return pdTRUE;
 }
 
@@ -553,6 +568,7 @@ static int h_nadvs;
 static ble_gap_event_fn *h_gap_cb;
 static void *h_gap_arg;
 static int h_terminated;
+static TickType_t h_terminated_at;   /* the tick of the last drop */
 
 int ble_gap_adv_set_fields(const struct ble_hs_adv_fields *f) {
     h_fields_uuids = (f->uuids16 ? f->num_uuids16 : 0) + (f->uuids32 ? f->num_uuids32 : 0)
@@ -589,12 +605,10 @@ int ble_gap_adv_start(uint8_t own_addr_type, const ble_addr_t *direct, int32_t d
 
 int ble_gap_adv_stop(void) { return 0; }
 
-static int h_link;            /* the connections made so far: the current one's number */
-static int h_terminated_link; /* the connection the last terminate closed */
 int ble_gap_terminate(uint16_t conn, uint8_t reason) {
     if (conn == H_CONN) {
         h_terminated++;
-        h_terminated_link = h_link;
+        h_terminated_at = xTaskGetTickCount();
     }
     return 0;
 }
@@ -656,153 +670,223 @@ struct ble_hs_cfg ble_hs_cfg;
 void ble_svc_gap_init(void) {}
 void ble_svc_gatt_init(void) {}
 int ble_svc_gap_device_name_set(const char *name) { return 0; }
-/* The NimBLE host. Its queue holds events until the host task runs them (h_host_run), between its other work, as on
- * the device; h_host_held keeps them waiting (a host task busy elsewhere, e.g. sending a chunked reply at 50 ms a
- * chunk). A callout fires when the scenario lets its time pass (h_pass_ms). An event posted once the host has stopped
- * never runs (h_late_posts). */
-#define H_QUEUE_MAX 64
-#define H_CALLOUTS_MAX 16
-static pthread_mutex_t h_host_lock = PTHREAD_MUTEX_INITIALIZER;   /* the queue: delayed disconnect threads post too */
-static struct ble_npl_event *h_queue[H_QUEUE_MAX];
-static int h_queued;          /* events waiting for the host now */
-static bool h_host_held;      /* the host task is busy: nothing runs */
-static bool h_host_stopped;   /* nimble_port_stop() ran (until nimble_port_init()) */
-static int h_late_posts;      /* events posted after the host stopped */
-static struct ble_npl_callout *h_callouts[H_CALLOUTS_MAX];
-static int h_ncallouts;
-static void (*h_at_dc_post)(void);   /* once, as a ble_dc task is about to post its event (its check passed) */
+/* The NimBLE host: up from nimble_port_init(), its task started by nimble_port_freertos_init() (a thread running
+ * ble_server.c's host_task, whose nimble_port_run() is the only runner of the host's queue), stopped by
+ * nimble_port_stop() (its stop event goes in behind what's queued; the task runs those, then the stop, and ends),
+ * gone with nimble_port_deinit() (the queue and the event pool freed). An event init or enqueue that isn't on a
+ * running host is counted, never run: on the chip it takes a block from a freed pool or puts into a deleted queue. */
+typedef enum { H_HOST_DOWN, H_HOST_UP, H_HOST_STOPPED } h_host_t;
+static _Atomic h_host_t h_host;
+static atomic_int h_late_npl;   /* event inits and enqueues after nimble_port_stop() */
+static int h_lost_events;       /* still queued when the queue was freed: never run, their pool blocks gone */
 
-static void h_unqueue(struct ble_npl_event *ev) {
-    pthread_mutex_lock(&h_host_lock);
-    for (int i = 0; i < h_queued; i++) {
-        if (h_queue[i] == ev) {
-            memmove(h_queue + i, h_queue + i + 1, (size_t)(h_queued - i - 1) * sizeof(h_queue[0]));
-            h_queued--;
-            ev->queued = false;
-            break;
-        }
-    }
-    pthread_mutex_unlock(&h_host_lock);
+/* The host's queue, one FIFO for everything the host runs (NPL events, and the GAP events, writes and sync the
+ * scenario hands it), as NimBLE's default queue carries both. h_busy: the host is running one. */
+static struct ble_npl_event *h_queue[64];
+static int h_nqueue;
+static bool h_busy, h_stop_run;
+static pthread_mutex_t h_queue_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t h_queue_cond = PTHREAD_COND_INITIALIZER;
+static pthread_t h_host_thread;
+static atomic_bool h_host_running;   /* its task is up (from nimble_port_freertos_init until its stop ran) */
+static struct ble_npl_event h_stop_event;
+
+static bool h_on_host(void) {
+    return atomic_load(&h_host_running) && pthread_equal(pthread_self(), h_host_thread);
 }
 
-/* Every armed callout whose time has come fires: its event joins the queue. */
-static void h_fire_due(void) {
-    int64_t now = esp_timer_get_time();
-    for (int i = 0; i < h_ncallouts; i++) {
-        struct ble_npl_callout *co = h_callouts[i];
-        if (co->live && co->armed && co->due_us <= now) {
-            co->armed = false;
-            ble_npl_eventq_put(NULL, &co->ev);
-        }
-    }
+static void h_queue_push(struct ble_npl_event *ev) {   /* h_queue_lock held */
+    CHECK(h_nqueue < (int)(sizeof(h_queue) / sizeof(h_queue[0])), "the host's queue is full");
+    if (h_nqueue < (int)(sizeof(h_queue) / sizeof(h_queue[0]))) h_queue[h_nqueue++] = ev;
+    pthread_cond_broadcast(&h_queue_cond);
 }
 
 esp_err_t nimble_port_init(void) {
-    h_host_stopped = false;
+    pthread_mutex_lock(&h_queue_lock);
+    h_nqueue = 0;
+    h_stop_run = false;
+    pthread_mutex_unlock(&h_queue_lock);
+    atomic_store(&h_host, H_HOST_UP);
     return ESP_OK;
 }
-void nimble_port_run(void) {}
+
+/* The host task's loop: the queue in order, one at a time, until the stop event. */
+void nimble_port_run(void) {
+    for (;;) {
+        pthread_mutex_lock(&h_queue_lock);
+        while (h_nqueue == 0) pthread_cond_wait(&h_queue_cond, &h_queue_lock);
+        struct ble_npl_event *ev = h_queue[0];
+        memmove(h_queue, h_queue + 1, (size_t)--h_nqueue * sizeof(h_queue[0]));
+        if (ev == &h_stop_event) {
+            h_stop_run = true;
+            pthread_cond_broadcast(&h_queue_cond);
+            pthread_mutex_unlock(&h_queue_lock);
+            return;
+        }
+        h_busy = true;
+        pthread_mutex_unlock(&h_queue_lock);
+        ev->fn(ev);
+        pthread_mutex_lock(&h_queue_lock);
+        h_busy = false;
+        pthread_cond_broadcast(&h_queue_cond);
+        pthread_mutex_unlock(&h_queue_lock);
+    }
+}
+
 int nimble_port_stop(void) {
-    h_fire_due();   /* a delay that ends as the host stops: its callout fires now */
-    h_host_stopped = true;
+    CHECK(!h_on_host(), "nimble_port_stop() on the host task");
+    if (!atomic_load(&h_host_running) || h_on_host()) {
+        atomic_store(&h_host, H_HOST_STOPPED);
+        return 0;
+    }
+    pthread_mutex_lock(&h_queue_lock);
+    h_queue_push(&h_stop_event);
+    while (!h_stop_run) pthread_cond_wait(&h_queue_cond, &h_queue_lock);
+    pthread_mutex_unlock(&h_queue_lock);
+    pthread_join(h_host_thread, NULL);
+    atomic_store(&h_host_running, false);
+    atomic_store(&h_host, H_HOST_STOPPED);
     return 0;
 }
+
+static int h_queued(void) {
+    pthread_mutex_lock(&h_queue_lock);
+    int n = h_nqueue;
+    h_nqueue = 0;
+    pthread_mutex_unlock(&h_queue_lock);
+    return n;
+}
+
 esp_err_t nimble_port_deinit(void) {
-    CHECK(h_queued == 0, "%d event(s) still queued when the host went: they never run", h_queued);
-    while (h_queued) h_unqueue(h_queue[0]);
+    h_lost_events += h_queued();
+    atomic_store(&h_host, H_HOST_DOWN);
     return ESP_OK;
 }
-void nimble_port_freertos_init(TaskFunction_t host_task_fn) {}   /* the scenario is the host task */
-void nimble_port_freertos_deinit(void) {}
+
+static void *h_host_main(void *arg) {
+    TaskFunction_t fn = *(TaskFunction_t *)arg;
+    free(arg);
+    fn(NULL);   /* host_task: nimble_port_run(), then nimble_port_freertos_deinit() */
+    return NULL;
+}
+
+void nimble_port_freertos_init(TaskFunction_t host_task_fn) {
+    TaskFunction_t *fn = malloc(sizeof(*fn));
+    CHECK(fn != NULL, "no memory for the host task");
+    if (!fn) return;
+    *fn = host_task_fn;
+    pthread_mutex_lock(&h_queue_lock);   /* h_on_host() reads h_host_thread only once it's set */
+    int rc = pthread_create(&h_host_thread, NULL, h_host_main, fn);
+    atomic_store(&h_host_running, rc == 0);
+    pthread_mutex_unlock(&h_queue_lock);
+    CHECK(rc == 0, "no host task");
+    if (rc != 0) free(fn);
+}
+
+void nimble_port_freertos_deinit(void) {}   /* the host task returns from host_task */
+
+/* Hands fn to the host, behind what's queued, and waits until it has run there. */
+typedef struct {
+    struct ble_npl_event ev;
+    void (*fn)(void *arg);
+    void *arg;
+    bool done;
+} h_call_t;
+
+static void h_call_run(struct ble_npl_event *ev) {
+    h_call_t *c = ev->arg;
+    c->fn(c->arg);
+    pthread_mutex_lock(&h_queue_lock);
+    c->done = true;
+    pthread_cond_broadcast(&h_queue_cond);
+    pthread_mutex_unlock(&h_queue_lock);
+}
+
+static void h_host_call(void (*fn)(void *arg), void *arg) {
+    CHECK(!h_on_host(), "a call handed to the host from the host");
+    CHECK(atomic_load(&h_host_running), "no host task to hand it to");
+    if (h_on_host() || !atomic_load(&h_host_running)) return;
+    h_call_t c = { .ev = { .fn = h_call_run, .arg = &c }, .fn = fn, .arg = arg };
+    pthread_mutex_lock(&h_queue_lock);
+    h_queue_push(&c.ev);
+    while (!c.done) pthread_cond_wait(&h_queue_cond, &h_queue_lock);
+    pthread_mutex_unlock(&h_queue_lock);
+}
+
+/* Until the host is idle with nothing queued, and every worker it started has run (here, as their tasks would). */
+static void h_host_sync(void) {
+    CHECK(!h_on_host(), "the host waiting on itself");
+    if (h_on_host()) return;
+    for (;;) {
+        pthread_mutex_lock(&h_queue_lock);
+        while (atomic_load(&h_host_running) && !h_stop_run && (h_nqueue > 0 || h_busy)) {
+            pthread_cond_wait(&h_queue_cond, &h_queue_lock);
+        }
+        pthread_mutex_unlock(&h_queue_lock);
+        h_task_t t;
+        if (!h_task_take(h_deferred, &h_ndeferred, &t)) return;
+        t.fn(t.arg);
+    }
+}
 
 struct ble_npl_eventq *nimble_port_get_dflt_eventq(void) {
     static struct ble_npl_eventq q;
     return &q;
 }
 
-int ble_npl_callout_init(struct ble_npl_callout *co, struct ble_npl_eventq *q, ble_npl_event_fn *fn, void *arg) {
-    co->ev.fn = fn;
-    co->ev.arg = arg;
-    co->ev.queued = false;
-    co->armed = false;
-    co->live = true;
-    for (int i = 0; i < h_ncallouts; i++) {
-        if (h_callouts[i] == co) return 0;
-    }
-    CHECK(h_ncallouts < H_CALLOUTS_MAX, "too many callouts");
-    if (h_ncallouts < H_CALLOUTS_MAX) h_callouts[h_ncallouts++] = co;
-    return 0;
+void ble_npl_callout_init(struct ble_npl_callout *co, struct ble_npl_eventq *q, ble_npl_event_fn *fn, void *arg) {
+    co->fn = fn;
+    co->arg = arg;
 }
 
-int ble_npl_callout_reset(struct ble_npl_callout *co, ble_npl_time_t ticks) {
-    CHECK(co->live, "a callout armed after its release");
-    co->armed = true;
-    co->due_us = esp_timer_get_time() + (int64_t)ticks * 1000;   /* ticks are ms here */
-    return 0;
-}
-
-void ble_npl_callout_stop(struct ble_npl_callout *co) {
-    co->armed = false;
-    h_unqueue(&co->ev);   /* as NimBLE's port: a stopped callout's waiting event goes too */
-}
-
-void ble_npl_callout_deinit(struct ble_npl_callout *co) {
-    ble_npl_callout_stop(co);
-    co->live = false;
-}
+int ble_npl_callout_reset(struct ble_npl_callout *co, ble_npl_time_t ticks) { return 0; }   /* never fires */
+void ble_npl_callout_stop(struct ble_npl_callout *co) {}
 uint32_t ble_npl_time_ms_to_ticks32(uint32_t ms) { return ms; }
 
+/* NimBLE's NPL event pool, as ESP-IDF's port: ble_npl_event_init takes a block for an event that holds none (an
+ * empty pool asserts), and reuses the one it holds; ble_npl_event_deinit gives it back. The pool is shared with the
+ * host, sized for the host's own events and its HCI traffic: h_late_takes counts blocks taken once the host task
+ * runs, out of that headroom. h_event_inits: blocks taken; h_events_taken: blocks held. */
+static atomic_int h_event_inits, h_events_taken, h_late_takes;
+static atomic_int h_posts;   /* events put on the host's queue (ble_npl_eventq_put) */
+
 void ble_npl_event_init(struct ble_npl_event *ev, ble_npl_event_fn *fn, void *arg) {
-    if (h_at_dc_post && h_task && strcmp(h_task, "ble_dc") == 0) {
-        void (*at)(void) = h_at_dc_post;
-        h_at_dc_post = NULL;
-        at();
+    if (atomic_load(&h_host) != H_HOST_UP) {
+        atomic_fetch_add(&h_late_npl, 1);
+        return;
+    }
+    if (!ev->block) {
+        ev->block = true;
+        atomic_fetch_add(&h_event_inits, 1);
+        atomic_fetch_add(&h_events_taken, 1);
+        if (atomic_load(&h_host_running)) atomic_fetch_add(&h_late_takes, 1);
     }
     ev->fn = fn;
     ev->arg = arg;
-    ev->queued = false;
-    ev->live = true;
 }
 
 void *ble_npl_event_get_arg(struct ble_npl_event *ev) { return ev->arg; }
-void ble_npl_event_deinit(struct ble_npl_event *ev) { ev->live = false; }
+void ble_npl_event_deinit(struct ble_npl_event *ev) {
+    if (!ev->block) return;
+    ev->block = false;
+    atomic_fetch_sub(&h_events_taken, 1);
+}
 
+/* Run once at the next post, before its event goes on the queue (the posting task preempted there). */
+static _Atomic(h_hook_t) h_on_post;
+
+/* The host's queue: run in order by the host task (nimble_port_run), never by the task that posts. */
 void ble_npl_eventq_put(struct ble_npl_eventq *q, struct ble_npl_event *ev) {
-    pthread_mutex_lock(&h_host_lock);
-    if (h_host_stopped) {
-        h_late_posts++;
-    } else if (!ev->queued && h_queued < H_QUEUE_MAX) {   /* as NimBLE's port: one already waiting isn't queued twice */
-        ev->queued = true;
-        h_queue[h_queued++] = ev;
-    } else if (!ev->queued) {
-        CHECK(false, "the host queue is full");
+    h_hook_run(&h_on_post);
+    if (atomic_load(&h_host) != H_HOST_UP) {
+        atomic_fetch_add(&h_late_npl, 1);
+        return;
     }
-    pthread_mutex_unlock(&h_host_lock);
-}
-
-/* The host task's turn: every waiting event, in order (one may queue more). */
-static void h_host_run(void) {
-    for (;;) {
-        pthread_mutex_lock(&h_host_lock);
-        struct ble_npl_event *ev = !h_host_held && !h_host_stopped && h_queued ? h_queue[0] : NULL;
-        pthread_mutex_unlock(&h_host_lock);
-        if (!ev) return;
-        h_unqueue(ev);
-        ev->fn(ev);
-    }
-}
-
-/* ms pass: the delayed disconnect threads wake (h_async_dc), then every callout that comes due fires and the host
- * runs what's queued (unless held), until nothing more is due. */
-static void h_pass_ms(uint32_t ms) {
-    h_dc_run_out();
-    h_clock_skip_us += (int64_t)ms * 1000;
-    for (int round = 0; round < 100; round++) {
-        h_fire_due();
-        if (h_host_held || !h_queued) return;
-        h_host_run();
-    }
-    CHECK(false, "callouts kept coming due");
+    CHECK(ev->block, "an event put on the host's queue holds no pool block");
+    atomic_fetch_add(&h_posts, 1);
+    pthread_mutex_lock(&h_queue_lock);
+    h_queue_push(ev);
+    pthread_mutex_unlock(&h_queue_lock);
 }
 
 /* ---- The rest of the firmware ---- */
@@ -950,9 +1034,13 @@ void link_pairing_reset(void) {
     pthread_mutex_unlock(&h_pair_lock);
 }
 
+/* Run once right after the next session reset (the task that ended it preempted there). */
+static _Atomic(h_hook_t) h_after_session_reset;
+
 bool link_pairing_reset_session(uint32_t generation) {
     if (!link_pairing_session_is_current(generation)) return false;
     link_pairing_reset();
+    h_hook_run(&h_after_session_reset);
     return true;
 }
 
@@ -1061,27 +1149,42 @@ static const struct ble_gatt_chr_def *h_link_chr(uint16_t flag) {
     return NULL;
 }
 
+/* The host's sync, on the host task as NimBLE runs it. */
+static void h_sync_on_host(void *arg) {
+    (void)arg;
+    ble_hs_cfg.sync_cb();
+}
+
+static void h_host_synced(void) {
+    CHECK(ble_hs_cfg.sync_cb != NULL, "no host sync callback");
+    if (ble_hs_cfg.sync_cb) h_host_call(h_sync_on_host, NULL);
+    h_host_sync();
+}
+
+static int h_start_blocks;   /* NPL blocks held right after the last start */
+
 static void h_boot(bool safe) {
     ble_server_set_companion(&h_companion);
     ble_server_set_safe_identity(safe);
     ble_server_start(H_NAME, &h_callbacks);
+    h_start_blocks = h_events_taken;
     ble_server_begin_advertising();
-    CHECK(ble_hs_cfg.sync_cb != NULL, "no host sync callback");
-    if (ble_hs_cfg.sync_cb) ble_hs_cfg.sync_cb();
-    h_host_run();
+    h_host_synced();
     const struct ble_gatt_chr_def *tx = h_link_chr(BLE_GATT_CHR_F_NOTIFY);
     CHECK(tx && h_link_chr(BLE_GATT_CHR_F_WRITE), "no Link service registered");
     if (tx) h_tx_handle = *tx->val_handle;
 }
 
+static void h_gap_on_host(void *arg) { h_gap_cb(arg, h_gap_arg); }
+
+/* A GAP event, on the host task, behind what's queued there. */
 static void h_gap(struct ble_gap_event *ev) {
     CHECK(h_gap_cb != NULL, "nothing advertised to connect to");
-    if (h_gap_cb) h_gap_cb(ev, h_gap_arg);
-    h_host_run();
+    if (h_gap_cb) h_host_call(h_gap_on_host, ev);
+    h_host_sync();
 }
 
 static void h_connect(void) {
-    h_link++;
     struct ble_gap_event ev = { .type = BLE_GAP_EVENT_CONNECT };
     ev.connect.status = 0;
     ev.connect.conn_handle = H_CONN;
@@ -1104,17 +1207,28 @@ static void h_disconnect(void) {
     h_gap(&ev);
 }
 
-/* One write to the Link command characteristic, as the host hands it over; its ATT result. */
+typedef struct {
+    const struct ble_gatt_chr_def *chr;
+    struct ble_gatt_access_ctxt ctxt;
+    int rc;
+} h_write_t;
+
+static void h_write_on_host(void *arg) {
+    h_write_t *w = arg;
+    w->rc = w->chr->access_cb(H_CONN, *w->chr->val_handle, &w->ctxt, w->chr->arg);
+}
+
+/* One write to the Link command characteristic, as the host hands it over (on its task); its ATT result. */
 static int h_write(const void *data, size_t len) {
     const struct ble_gatt_chr_def *rx = h_link_chr(BLE_GATT_CHR_F_WRITE);
     if (!rx) return -1;
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, (uint16_t)len);
-    struct ble_gatt_access_ctxt ctxt = { .op = BLE_GATT_ACCESS_OP_WRITE_CHR, .om = om };
-    int rc = rx->access_cb(H_CONN, *rx->val_handle, &ctxt, rx->arg);
+    h_write_t w = { .chr = rx, .ctxt = { .op = BLE_GATT_ACCESS_OP_WRITE_CHR, .om = om }, .rc = -1 };
+    h_host_call(h_write_on_host, &w);
     free(om->data);
     free(om);
-    h_host_run();
-    return rc;
+    h_host_sync();
+    return w.rc;
 }
 
 static int h_send(const char *json) { return h_write(json, strlen(json)); }
@@ -1246,7 +1360,6 @@ static void scenario_client_finished(void) {
         CHECK(h_reply(&m) && m.record && strncmp(m.text, "error_", 6) == 0,
               "%s: no error under the session's keys (got \"%s\")", inexact[i], m.text);
         CHECK(link_pairing_session_generation() == 0, "%s left the session up", inexact[i]);
-        h_pass_ms(300);   /* the error's delayed disconnect */
         CHECK(h_terminated > terminated, "%s left the link up", inexact[i]);
     }
 
@@ -1260,8 +1373,334 @@ static void scenario_client_finished(void) {
     CHECK(h_confirm_gen != 0 && h_confirm_gen == link_pairing_session_generation(),
           "the confirmation isn't the finished session's (%u, current %u)", h_confirm_gen,
           link_pairing_session_generation());
-    h_pass_ms(300);
     CHECK(h_terminated == terminated, "the exact pairing_client_finished dropped the link");
+}
+
+/* A delayed disconnect (a dismissed prompt's, a failed hello's) drops the link that was up when it was asked for,
+ * after its delay; a phone that connected during it (the old link gone, NimBLE handing out the same handle again)
+ * keeps its link. */
+static void h_reconnect(void) {
+    h_disconnect();
+    h_connect();
+}
+
+static void scenario_delayed_disconnect(void) {
+    h_boot(false);
+    h_connect();
+    int terminated = h_terminated;
+    ble_server_delayed_disconnect(ble_server_link(), 100);
+    CHECK(h_terminated == terminated + 1, "the link it was asked for stayed up");
+    h_reconnect();
+    terminated = h_terminated;
+    h_during_delay = h_reconnect;   /* that link drops and a new phone connects within the 100 ms */
+    ble_server_delayed_disconnect(ble_server_link(), 100);
+    CHECK(h_during_delay == NULL, "no delay ran");
+    CHECK(h_terminated == terminated, "the phone that connected since was dropped");
+    h_disconnect();
+    terminated = h_terminated;
+    ble_server_delayed_disconnect(ble_server_link(), 100);   /* no link up: nothing to drop, now or for the next one */
+    h_connect();
+    CHECK(h_terminated == terminated, "a link that connected after the ask was dropped");
+}
+
+/* A dismiss during a takeover's hello ends that session from its own task and drops the link that carried it, 100 ms
+ * on (app.c, ble_server_end_pairing_session). The task is preempted right after the session ends, and meanwhile that
+ * link goes and a new phone connects (NimBLE handing out the same handle again): the new phone keeps its link. */
+static void scenario_end_session_vs_replacement(void) {
+    h_boot(false);
+    h_connect();
+    h_hello();
+    uint32_t session = link_pairing_session_generation();
+    int terminated = h_terminated;
+    TickType_t asked = xTaskGetTickCount();
+    CHECK(ble_server_end_pairing_session(session, 100), "the current session wasn't ended");
+    CHECK(link_pairing_session_generation() == 0, "the session is still up");
+    CHECK(h_terminated == terminated + 1 && h_terminated_at - asked == 100,
+          "its own link: %d drop(s), %u ms on", h_terminated - terminated, (unsigned)(h_terminated_at - asked));
+    h_reconnect();
+    h_hello();
+    session = link_pairing_session_generation();
+    terminated = h_terminated;
+    h_after_session_reset = h_reconnect;   /* that link drops and a new phone connects before the drop is asked */
+    CHECK(ble_server_end_pairing_session(session, 100), "the current session wasn't ended");
+    CHECK(h_after_session_reset == NULL, "the session was never reset");
+    CHECK(h_terminated == terminated, "the phone that connected after the session ended was dropped");
+    h_hello();
+    terminated = h_terminated;
+    CHECK(!ble_server_end_pairing_session(session, 100), "a session long gone was ended");
+    CHECK(h_terminated == terminated && link_pairing_session_generation() != 0,
+          "ending a session long gone dropped the link or ended the one up now");
+}
+
+/* The dismissing task preempted right after the session ends: that link drops, a new phone connects (the same
+ * handle again) and its first write is refused, so its own drop is on the way, 300 ms after that write. */
+static TickType_t h_refused_at;
+static void h_reconnect_and_refuse(void) {
+    h_reconnect();
+    h_refused_at = xTaskGetTickCount();
+    h_send("{\"action\":\"pairing_encrypted\"}");
+}
+
+/* A dismiss's drop asked for a link already gone (ble_server_end_pairing_session read it before it was preempted)
+ * never takes over the drop of the phone that connected since: that phone's refused write still drops it, at its
+ * own 300 ms. */
+static void scenario_stale_ask_vs_newer_drop(void) {
+    h_boot(false);
+    h_connect();
+    h_hello();
+    uint32_t session = link_pairing_session_generation();
+    int terminated = h_terminated;
+    h_hold_tasks = true;   /* the drops' wait still on its way when the dismiss asks */
+    h_after_session_reset = h_reconnect_and_refuse;
+    CHECK(ble_server_end_pairing_session(session, 100), "the current session wasn't ended");
+    CHECK(h_after_session_reset == NULL, "the session was never reset");
+    h_run_held();
+    CHECK(h_terminated - terminated == 1 && h_terminated_at - h_refused_at == 300,
+          "the new phone's own drop: %d, %u ms after its refused write", h_terminated - terminated,
+          (unsigned)(h_terminated_at - h_refused_at));
+}
+
+/* Malformed pairing_encrypted writes on one link, no session needed: each is answered, and all of them share one
+ * delayed disconnect: one worker, one NPL event, one drop, at the first write's time and never later; the next link's
+ * malformed write gets its own. */
+static void scenario_malformed_burst(void) {
+    h_boot(false);
+    h_connect();
+    h_drain();
+    int terminated = h_terminated, tasks = h_dc_tasks, posts = h_posts, held = h_events_taken;
+    h_hold_tasks = true;   /* the drop's worker still in its 300 ms while the writes come */
+    TickType_t first = xTaskGetTickCount();
+    for (int i = 0; i < 20; i++) {
+        if (i == 10) atomic_fetch_add(&h_ticks, 150);   /* the rest of the writes 150 ms on */
+        h_send("{\"action\":\"pairing_encrypted\"}");
+        h_msg_t m;
+        CHECK(h_reply(&m) && strcmp(m.text, "error_pairing_decrypt") == 0, "malformed write %d wasn't answered", i);
+    }
+    CHECK(h_dc_tasks - tasks == 1, "20 malformed writes started %d delayed disconnects", h_dc_tasks - tasks);
+    CHECK(h_terminated == terminated, "the link dropped before its delay");
+    h_run_held();
+    CHECK(h_posts - posts == 1, "20 malformed writes posted %d NPL events", h_posts - posts);
+    CHECK(h_late_takes == 0, "the drops took %d NPL block(s) from the host's pool", h_late_takes);
+    CHECK(h_terminated - terminated == 1, "20 malformed writes dropped the link %d times", h_terminated - terminated);
+    CHECK(h_terminated_at - first == 300, "the drop came %u ms after the first write, not at its 300 ms",
+          (unsigned)(h_terminated_at - first));
+    CHECK(h_events_taken == held, "%d NPL block(s) held since the start", h_events_taken);
+    h_disconnect();   /* the drop's own disconnect */
+    h_connect();
+    terminated = h_terminated;
+    h_send("{\"action\":\"pairing_encrypted\"}");
+    CHECK(h_terminated - terminated == 1, "the next link's malformed write didn't drop it");
+    /* A link gone before its drop, and the next one's malformed write within that wait: the wait goes on, to the
+     * new link's own 300 ms, and drops that link. */
+    h_disconnect();
+    h_connect();
+    terminated = h_terminated;
+    tasks = h_dc_tasks;
+    h_hold_tasks = true;
+    h_send("{\"action\":\"pairing_encrypted\"}");
+    h_disconnect();
+    atomic_fetch_add(&h_ticks, 100);
+    h_connect();
+    first = xTaskGetTickCount();
+    h_send("{\"action\":\"pairing_encrypted\"}");
+    h_run_held();
+    CHECK(h_dc_tasks - tasks == 1, "a wait already on its way, and %d started", h_dc_tasks - tasks);
+    CHECK(h_terminated - terminated == 1 && h_terminated_at - first == 300,
+          "the new link's drop: %d, %u ms after its write", h_terminated - terminated,
+          (unsigned)(h_terminated_at - first));
+    CHECK(h_events_taken == held && h_late_takes == 0, "%d NPL block(s) held since the start, %d taken since",
+          h_events_taken, h_late_takes);
+}
+
+/* The stack back up after a stop (ble.power on): the same GATT table again. */
+static void h_restart(void) {
+    h_ntables = 0;
+    h_next_handle = 0x10;
+    ble_server_start(H_NAME, &h_callbacks);
+    h_start_blocks = h_events_taken;
+    ble_server_begin_advertising();
+    h_host_synced();
+    const struct ble_gatt_chr_def *tx = h_link_chr(BLE_GATT_CHR_F_NOTIFY);
+    if (tx) h_tx_handle = *tx->val_handle;
+}
+
+static void h_power_off(void) { CHECK(ble_server_power_off(), "BLE didn't stop"); }
+
+/* Another task stops the stack (ble.power off, the post-setup shutdown) while this one is posting: it gets up to
+ * 300 ms to finish, and is let go as soon as it has (or, when it waits for the post, at the end of them). */
+static pthread_t h_stopper;
+static atomic_bool h_stopped;
+static void *h_stopper_main(void *arg) {
+    (void)arg;
+    h_power_off();
+    atomic_store(&h_stopped, true);
+    return NULL;
+}
+static void h_stop_from_another_task(void) {
+    atomic_store(&h_stopped, false);
+    CHECK(pthread_create(&h_stopper, NULL, h_stopper_main, NULL) == 0, "no stopping task");
+    for (int i = 0; i < 300 && !atomic_load(&h_stopped); i++) {
+        struct timespec t = { 0, 1000000L };
+        nanosleep(&t, NULL);
+    }
+}
+
+static void h_check_no_late_post(const char *when) {
+    CHECK(atomic_load(&h_late_npl) == 0, "%s: %d NimBLE event call(s) after nimble_port_stop()", when,
+          atomic_load(&h_late_npl));
+    CHECK(h_lost_events == 0, "%s: %d event(s) left in the queue the stop freed", when, h_lost_events);
+    int held = ble_server_is_started() ? h_start_blocks : 0;   /* a running ble_server holds what it took at its start */
+    CHECK(atomic_load(&h_events_taken) == held, "%s: %d event block(s) held, %d expected", when,
+          atomic_load(&h_events_taken), held);
+    CHECK(pthread_mutex_trylock(&s_dc_lock->mutex) == 0, "%s: the post lock is still held", when);
+    pthread_mutex_unlock(&s_dc_lock->mutex);
+    atomic_store(&h_late_npl, 0);
+    h_lost_events = 0;
+}
+
+/* A delayed disconnect or a pairing session's drop being posted while the stack stops: the post is in the host's
+ * queue ahead of the stop and runs there, or it's dropped with no NimBLE call; nothing reaches NimBLE after
+ * nimble_port_stop(), the lock is free, and a drop asked after the next start comes as before. */
+static void scenario_post_vs_shutdown(void) {
+    h_boot(false);
+    h_connect();
+
+    /* The drop's task has decided to post, and the stack stops before its event goes out. */
+    h_hold_tasks = true;
+    ble_server_delayed_disconnect(ble_server_link(), 300);
+    atomic_fetch_add(&h_ticks, 300);
+    h_after_posted_give = h_power_off;
+    h_run_held();
+    CHECK(h_after_posted_give == NULL, "the drop wasn't posted");
+    CHECK(!ble_server_is_started(), "BLE still up");
+    h_check_no_late_post("stopped as the drop was posted");
+
+    /* The stack stops from another task while the drop's event is being posted. */
+    h_restart();
+    h_connect();
+    h_hold_tasks = true;
+    ble_server_delayed_disconnect(ble_server_link(), 300);
+    atomic_fetch_add(&h_ticks, 300);
+    h_on_post = h_stop_from_another_task;
+    h_run_held();
+    pthread_join(h_stopper, NULL);
+    CHECK(!ble_server_is_started(), "BLE still up");
+    h_check_no_late_post("stopped while the drop was being posted");
+
+    /* The same for a pairing session's drop (app.c's setup failures and timeouts, from their own tasks). */
+    h_restart();
+    h_connect();
+    h_on_post = h_stop_from_another_task;
+    ble_server_disconnect_pairing_session(7);
+    pthread_join(h_stopper, NULL);
+    CHECK(!ble_server_is_started(), "BLE still up");
+    h_check_no_late_post("stopped while a pairing session's drop was being posted");
+
+    /* Asked while the stack is stopping, or once it's stopped: dropped, no NimBLE call. */
+    h_restart();
+    h_connect();
+    h_hold_tasks = true;
+    ble_server_delayed_disconnect(ble_server_link(), 300);
+    atomic_fetch_add(&h_ticks, 300);
+    int posts = atomic_load(&h_posts), terminated = h_terminated;
+    h_during_delay = h_run_held;   /* the stop's wait for its terminate: the drop's task wakes */
+    h_power_off();
+    CHECK(h_during_delay == NULL, "the stop didn't wait for its terminate");
+    ble_server_disconnect_pairing_session(7);
+    CHECK(atomic_load(&h_posts) == posts, "%d event(s) posted while stopping or stopped",
+          atomic_load(&h_posts) - posts);
+    CHECK(h_terminated == terminated + 1, "the link: %d terminate(s), only the stop's own one expected",
+          h_terminated - terminated);
+    h_check_no_late_post("asked while stopping or stopped");
+
+    /* The next start: one drop, at its time. */
+    h_restart();
+    h_connect();
+    terminated = h_terminated;
+    int tasks = h_dc_tasks;
+    TickType_t first = xTaskGetTickCount();
+    ble_server_delayed_disconnect(ble_server_link(), 300);
+    CHECK(h_dc_tasks - tasks == 1 && h_terminated - terminated == 1 && h_terminated_at - first == 300,
+          "after a restart: %d wait(s), %d drop(s), %u ms on", h_dc_tasks - tasks, h_terminated - terminated,
+          (unsigned)(h_terminated_at - first));
+    h_check_no_late_post("after a restart");
+}
+
+/* The host held up in a long event (its queue backed up), as the application's tasks end pairing sessions. */
+static bool h_holding;
+static void h_hold_run(struct ble_npl_event *ev) {
+    (void)ev;
+    pthread_mutex_lock(&h_queue_lock);
+    while (h_holding) pthread_cond_wait(&h_queue_cond, &h_queue_lock);
+    pthread_mutex_unlock(&h_queue_lock);
+}
+static struct ble_npl_event h_hold_event = { .fn = h_hold_run };
+
+static void h_host_hold(void) {
+    pthread_mutex_lock(&h_queue_lock);
+    h_holding = true;
+    h_queue_push(&h_hold_event);
+    pthread_mutex_unlock(&h_queue_lock);
+}
+
+static void h_host_release(void) {
+    pthread_mutex_lock(&h_queue_lock);
+    h_holding = false;
+    pthread_cond_broadcast(&h_queue_cond);
+    pthread_mutex_unlock(&h_queue_lock);
+    h_host_sync();
+}
+
+/* Events on the host's queue that run fn. */
+static int h_queued_running(ble_npl_event_fn *fn) {
+    pthread_mutex_lock(&h_queue_lock);
+    int n = 0;
+    for (int i = 0; i < h_nqueue; i++) n += h_queue[i]->fn == fn;
+    pthread_mutex_unlock(&h_queue_lock);
+    return n;
+}
+
+/* NimBLE's NPL events come from one finite pool shared with the host (an empty pool asserts). ble_server takes its
+ * blocks once, at the start, and none while the host runs, however many ask: with the host held up, 20 asks to end
+ * the session up, a newer session's, and a late one for the older session queue one event, and when the host gets to
+ * it the newer session ends and its link drops once. Stopped, the blocks go back; started again, an ask still works. */
+static void scenario_npl_budget(void) {
+    h_boot(false);
+    int at_start = h_events_taken, late = h_late_takes;
+    h_connect();
+    h_hello();
+    uint32_t older = link_pairing_session_generation();
+    int terminated = h_terminated;
+    h_host_hold();
+    for (int i = 0; i < 20; i++) ble_server_disconnect_pairing_session(older);
+    char *ready = NULL;
+    link_pairing_handle_client_hello(NULL, &ready);   /* a newer session, as a takeover's hello makes one */
+    free(ready);
+    uint32_t newer = link_pairing_session_generation();
+    ble_server_disconnect_pairing_session(newer);
+    ble_server_disconnect_pairing_session(older);   /* late */
+    int queued = h_queued_running(disconnect_pairing_session_event);
+    h_host_release();
+    CHECK(queued == 1, "22 asks to end a session queued %d NPL events", queued);
+    CHECK(h_late_takes == late, "the asks took %d NPL block(s) from the host's pool while it ran",
+          h_late_takes - late);
+    CHECK(newer != older && link_pairing_session_generation() == 0, "the newer session is still up");
+    CHECK(h_terminated - terminated == 1, "the link dropped %d time(s)", h_terminated - terminated);
+    CHECK(at_start == 2 && h_events_taken == at_start,
+          "ble_server took %d NPL block(s) at the start (its two events) and holds %d", at_start, h_events_taken);
+    h_power_off();
+    CHECK(h_events_taken == 0, "stopped, %d NPL block(s) never went back", h_events_taken);
+    h_restart();
+    h_connect();
+    h_hello();
+    terminated = h_terminated;
+    ble_server_disconnect_pairing_session(link_pairing_session_generation());
+    h_host_sync();
+    CHECK(h_terminated - terminated == 1 && link_pairing_session_generation() == 0,
+          "after a restart: %d drop(s), session %s", h_terminated - terminated,
+          link_pairing_session_generation() ? "still up" : "ended");
+    CHECK(h_events_taken == at_start && h_late_takes == late, "after a restart: %d block(s) held, %d taken late",
+          h_events_taken, h_late_takes - late);
 }
 
 /* ota, device.ota and unpair: plaintext gets error_encryption_required; decrypted, they wait for the press
@@ -1573,98 +2012,17 @@ static void scenario_unknown_marker(void) {
     CHECK(s_adv_link, "Link setup not advertised once the marker reads unset");
 }
 
-/* A delayed disconnect (here the one after error_pairing_decrypt: a record the session couldn't open, then the
- * link drops in 300 ms) closes the link it was asked for. When that link ends first and the phone is back before the
- * delay is over, on the same handle (as NimBLE gives the next link), the new link has done nothing wrong and stays
- * up. */
-static void scenario_stale_delayed_disconnect(void) {
-    static const char bad_record[] = "{\"action\":\"pairing_encrypted\"}";   /* no ciphertext */
-    h_async_dc = true;
-    h_boot(false);
-
-    h_connect();   /* link 1 */
-    h_hello();
-    h_send(bad_record);
-    int terminated = h_terminated;
-    h_pass_ms(300);   /* link 1 still up when the delay ends */
-    CHECK(h_terminated == terminated + 1 && h_terminated_link == 1,
-          "link 1's delayed disconnect didn't close link 1 (%d terminate(s), the last of link %d)",
-          h_terminated - terminated, h_terminated_link);
-    h_disconnect();
-
-    h_connect();   /* link 2 */
-    h_hello();
-    h_send(bad_record);
-    terminated = h_terminated;
-    h_disconnect();   /* link 2 ends before its delay is over */
-    h_connect();      /* link 3, on the same handle */
-    h_hello();        /* its own handshake: nothing wrong with it */
-    h_pass_ms(300);
-    CHECK(h_terminated == terminated, "link 2's delayed disconnect closed link %d", h_terminated_link);
-    h_disconnect();
-}
-
-/* A phone in range repeats rejected records (pairing_encrypted it can't open) while the host task is busy, so their
- * delays end before the host gets to them: one event waits for it, not one per record (NimBLE's event pool is fixed
- * and asserts when empty), and the link is closed once. */
-static void scenario_delayed_disconnect_burst(void) {
-    static const char bad_record[] = "{\"action\":\"pairing_encrypted\"}";   /* no ciphertext */
-    h_async_dc = true;
-    h_boot(false);
-    h_connect();
-    h_hello();
-    h_pass_ms(1);   /* what boot and the connect armed */
-    int terminated = h_terminated;
-    for (int i = 0; i < 20; i++) h_send(bad_record);
-    h_host_held = true;   /* e.g. sending a chunked hello reply, 50 ms a chunk */
-    h_pass_ms(300);
-    CHECK(h_queued == 1, "%d events waiting for the host after 20 rejected records", h_queued);
-    h_host_held = false;
-    h_host_run();
-    CHECK(h_terminated == terminated + 1, "20 rejected records closed the link %d times", h_terminated - terminated);
-    h_disconnect();
-}
-
-static void h_power_off(void) { CHECK(ble_server_power_off(), "BLE didn't power off"); }
-
-/* BLE powers off as a delayed disconnect's delay ends, between that wait and its post to the host queue: nothing is
- * posted after the host has stopped or left queued when it goes (its work would be lost). Back on, a delayed
- * disconnect closes its link again. */
-static void scenario_delayed_disconnect_at_shutdown(void) {
-    static const char bad_record[] = "{\"action\":\"pairing_encrypted\"}";   /* no ciphertext */
-    h_boot(false);
-    h_connect();
-    h_hello();
-    h_pass_ms(1);
-    h_at_dc_post = h_power_off;   /* code with a delayed disconnect task: off just as it's about to post */
-    h_send(bad_record);
-    if (h_at_dc_post) {           /* none: the delay ends as the host stops */
-        h_at_dc_post = NULL;
-        h_clock_skip_us += 300 * 1000;
-        h_power_off();
-    }
-    h_pass_ms(300);
-    CHECK(h_late_posts == 0, "%d event(s) posted after the host stopped: they never run", h_late_posts);
-
-    ble_server_start(H_NAME, &h_callbacks);
-    if (ble_hs_cfg.sync_cb) ble_hs_cfg.sync_cb();
-    h_host_run();
-    h_connect();
-    h_hello();
-    int terminated = h_terminated;
-    h_send(bad_record);
-    h_pass_ms(300);
-    CHECK(h_terminated == terminated + 1, "back on, a delayed disconnect closed the link %d times",
-          h_terminated - terminated);
-    h_disconnect();
-}
-
 int main(int argc, char **argv) {
     static const struct {
         const char *name;
         void (*run)(void);
     } scenarios[] = {
         { "client_finished", scenario_client_finished },
+        { "delayed_disconnect", scenario_delayed_disconnect },
+        { "malformed_burst", scenario_malformed_burst },
+        { "post_vs_shutdown", scenario_post_vs_shutdown },
+        { "end_session_vs_replacement", scenario_end_session_vs_replacement },
+        { "stale_ask_vs_newer_drop", scenario_stale_ask_vs_newer_drop },
         { "sensitive_gate", scenario_sensitive_gate },
         { "preferred_vm", scenario_preferred_vm },
         { "tx_order", scenario_tx_order },
@@ -1677,9 +2035,7 @@ int main(int argc, char **argv) {
         { "safe_link_write", scenario_safe_link_write },
         { "provision_auth", scenario_provision_auth },
         { "unknown_marker", scenario_unknown_marker },
-        { "stale_delayed_disconnect", scenario_stale_delayed_disconnect },
-        { "delayed_disconnect_burst", scenario_delayed_disconnect_burst },
-        { "delayed_disconnect_at_shutdown", scenario_delayed_disconnect_at_shutdown },
+        { "npl_budget", scenario_npl_budget },
     };
     h_verbose = getenv("BLE_SERVER_HARNESS_LOG") != NULL;
     for (size_t i = 0; argc == 2 && i < sizeof(scenarios) / sizeof(scenarios[0]); i++) {

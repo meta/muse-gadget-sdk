@@ -200,12 +200,18 @@ bool ble_server_send_encrypted_json(const char *json, uint32_t generation);
 // (resets or answers it) and hands it to ble_server_delayed_disconnect().
 uint32_t ble_server_link(void);
 
-// Disconnect link after a delay (ms), giving time for any pending status
-// notification to be sent before the link drops. Only that link: if it has
-// ended (the phone may be back, on the same handle), nothing is closed.
-// Repeat asks for one link are one disconnect, at the earliest time asked;
-// the terminate runs on the BLE host queue. Any task.
+// Disconnect link (ble_server_link()) after a delay (ms), giving time for any
+// pending status notification to be sent before the link drops. Only that
+// link: if it has ended, a phone that connected since keeps its link (NimBLE
+// may give it the same handle). One drop per link: asks while it's on the
+// way add nothing, and its first delay stands. Any task.
 void ble_server_delayed_disconnect(uint32_t link, uint32_t ms);
+// From another task: ends the pairing session generation, if it is still the current one, and drops the link that
+// carried it ms later (never a phone that connected since). False: it wasn't current, nothing done.
+bool ble_server_end_pairing_session(uint32_t generation, uint32_t ms);
+// The same drop with the session left as it is until that disconnect resets it (one that ran out stays run out, so
+// nothing takes it for a live one meanwhile). False: it wasn't current, nothing done.
+bool ble_server_drop_pairing_link(uint32_t generation, uint32_t ms);
 
 // Diagnostic: fully shut down the BLE controller so it stops contending
 // for the shared radio. After this call, BLE cannot be brought back up
