@@ -761,7 +761,14 @@ run_command=...)` is one encrypted session with a Muse VM.
   half-duplex mic gate stays shut and the end-of-call drain waits, and that
   audio counts as activity for the idle timeout until it has played, unless
   the output takes none of it for as long as its room takes to play plus a
-  frame (it has stalled).
+  frame (it has stalled). An output whose device still plays audio after
+  neither count includes it (a sound card's own buffer) says for how long, as a
+  real `output_latency` in seconds; `LiveAudio` reports PortAudio's output
+  latency, which `MUSEGADGET_PA_LATENCY` sets. The half-duplex mic gate, the
+  end-of-call drain and a video call's mic gate wait that much longer, at most
+  `MAX_OUTPUT_LATENCY` (2 s); anything but a positive real counts as none.
+  `MUSEGADGET_PLAYBACK_QUEUE_FRAMES` sets `LiveAudio`'s `queue_bytes`, 8 to 125
+  frames (the 5 s playback bound).
 
 ## Say Muse, never Hatch
 

@@ -827,12 +827,14 @@ class DeviceOutput:
     (default: a period). With `freeze` s, the whole board stops for that long
     during playback's first wait for room, the device's callback included, and
     playback wakes first. From write number `dies_at` on, the device never pulls
-    again, while its stream still reads as playing.
+    again, while its stream still reads as playing. With `latency` s, it declares
+    that much `output_latency`, as LiveAudio does: what it pulls is heard that
+    much later.
     """
 
     def __init__(self, clock, period, frames, stall_at=None, preload=0, late_at=None, count=int,
                  prebuffer=0, stall=0.1, capacity=None, room=None, first_pull=None, freeze=None,
-                 dies_at=None, probe_gate=True, loop_stall=None):
+                 dies_at=None, probe_gate=True, loop_stall=None, latency=None):
         self.clock, self.period, self.size = clock, period, frames * voice.FRAME_BYTES
         self.count, self.prebuffer, self.started = count, prebuffer * voice.FRAME_BYTES, None
         self.stall_seconds, self.first_pull = stall, first_pull
@@ -843,6 +845,8 @@ class DeviceOutput:
         self.refused = 0
         if room:
             self.queue_bytes = int(room * voice.FRAME_BYTES)
+        if latency is not None:
+            self.output_latency = latency
         self.stall_at, self.late_at, self.stalling = stall_at, late_at, False
         self.queued = self.most = preload * voice.FRAME_BYTES
         self.short_pulls = self.open_mic_pulls = 0
@@ -1288,6 +1292,65 @@ def test_a_short_reply_at_call_end_plays_on_a_device_that_starts_late(monkeypatc
             await asyncio.gather(task, return_exceptions=True)
 
     assert asyncio.run(scenario()) == 0  # both frames played before the hangup
+
+
+def play_into_a_late_speaker(monkeypatch, output, frames, then):
+    """Writes a reply of ``frames`` frames, then awaits ``then(call)``; returns its result and when the
+    speaker plays the reply's last sample: ``output.output_latency`` after the device took it."""
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        call._queue_pcm(TONE * frames, "r1")
+        task = asyncio.create_task(call._play())
+        try:
+            while call._playback:   # every frame written
+                await asyncio.sleep(0)
+            result = await asyncio.wait_for(then(call), 20)
+            return result, finished_at(output, len(TONE) * frames) + output.output_latency
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    return asyncio.run(scenario())
+
+
+# A sound device that buffers 0.5 s past what it says it holds (LiveAudio with a 0.5 s PortAudio
+# latency): the reply's last 0.5 s still plays after queued_bytes reaches zero.
+def test_the_mic_stays_shut_until_a_late_speaker_has_played_the_reply(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, latency=0.5)
+
+    async def mic_opens(call):
+        while call._gated():
+            await voice.asyncio.sleep(0.01)
+        return output.clock[0]
+
+    opened, heard = play_into_a_late_speaker(monkeypatch, output, 10, mic_opens)
+    assert opened >= heard   # no echo of the reply's tail goes up as the caller's speech
+    assert opened <= heard + voice.SETTLE_SECONDS + 2 * voice.FRAME_SECONDS   # and it opens after the settle
+
+
+def test_the_hangup_drain_waits_until_a_late_speaker_has_played_the_reply(monkeypatch):
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, latency=0.5)
+
+    async def hang_up(call):
+        await call._drain_playback()   # the remote stops; closing the device then cuts what it holds
+        return output.clock[0]
+
+    hung_up, heard = play_into_a_late_speaker(monkeypatch, output, 10, hang_up)
+    assert hung_up >= heard
+
+
+@pytest.mark.parametrize("latency, counted", [
+    (0.5, 0.5), (voice.MAX_OUTPUT_LATENCY + 3, voice.MAX_OUTPUT_LATENCY), (float("inf"), voice.MAX_OUTPUT_LATENCY),
+    (float("nan"), 0.0), (-1.0, 0.0), (True, 0.0), ("0.5", 0.0), (10 ** 400, 0.0),
+])
+def test_an_outputs_own_buffering_counts_up_to_its_bound(latency, counted):
+    async def scenario():  # VoiceCall needs a running loop on Python 3.9
+        call = VoiceCall(None, device_id="gadget-synthetic")
+        assert call._output_latency() == 0.0   # no output yet
+        call._output = SimpleNamespace(output_latency=latency)
+        return call._output_latency()
+
+    assert asyncio.run(scenario()) == counted
 
 
 def finished_at(output, reply_bytes):

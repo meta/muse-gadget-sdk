@@ -197,6 +197,16 @@ python -m pip install 'musegadget[voice]'
 musegadget voice-call --vm-id YOUR_VM_ID --live
 ```
 
+On a slow board whose sound server takes audio in uneven bursts (PipeWire
+resampling on a small ARM board, for example), two environment variables tune
+live audio. `MUSEGADGET_PA_LATENCY` sets PortAudio's stream latency in seconds,
+0.001 to 1 (try 0.2); unset keeps PortAudio's default.
+`MUSEGADGET_PLAYBACK_QUEUE_FRAMES` sets how many 40 ms frames of reply audio
+wait for the speaker, 8 (the default) to 125 (5 seconds). A value outside its
+range, or not a number, keeps the default. The half-duplex mic gate and the
+end-of-call drain wait out the output latency PortAudio reports, so a larger
+latency doesn't cut off the end of a reply or reopen the mic while it plays.
+
 Half duplex is the default: microphone input is gated during audible playback
 and a short settling tail. Silent media does not mute the mic or extend idle
 life. `--full-duplex` disables this echo protection; use headphones or your own
@@ -271,7 +281,7 @@ on the admitted call's realtime response stream. The item's `call_id` is a
 **control ID**, not the voice call ID; the dedicated stream provides the call
 boundary. Stops are terminal and processed once, and cleanup ignores subsequent
 records. On a stop or remote EOF the client drains queued speech for at most 5.2
-seconds, then explicitly ends the call. Without that server support, use
+seconds, plus the sound device's own output latency, then explicitly ends the call. Without that server support, use
 explicit hang-up or the client idle timer. The SDK adds no server events or
 permissions itself.
 

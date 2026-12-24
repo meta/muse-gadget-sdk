@@ -44,7 +44,8 @@ from musegadget.rtc.media import MediaSession
 from musegadget.rtc.opus import ensure_available as ensure_opus
 from musegadget.voice_audio import Pcm48To24, _upsample24_to_48
 from musegadget.voice_call import (CATCH_UP_RATE, FRAME_BYTES, MAX_PLAYBACK_BYTES, READY_TIMEOUT_S,
-                                   SAMPLE_RATE, SETTLE_SECONDS, pcm_rms, positive_seconds)
+                                   SAMPLE_RATE, SETTLE_SECONDS, output_latency, pcm_rms,
+                                   positive_seconds)
 
 log = logging.getLogger(__name__)
 FRAME_48K_BYTES = 1920  # 20 ms of mono 48 kHz PCM16
@@ -229,7 +230,9 @@ class VideoCall:
                     log.warning("could not play call audio (%s)", type(exc).__name__)
                 self._write_failed = True
             if audible:
-                self._playing_until = time.monotonic() + duration + SETTLE_SECONDS
+                # The speaker plays it after what its device still buffers (its output_latency).
+                self._playing_until = (time.monotonic() + duration + output_latency(self._output)
+                                       + SETTLE_SECONDS)
                 self._activity = time.monotonic()
             deadline = max(deadline + duration, time.monotonic() - 0.2)
             await asyncio.sleep(max(0.0, deadline - time.monotonic()))

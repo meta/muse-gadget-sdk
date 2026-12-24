@@ -20,7 +20,10 @@ can return queued bytes from write(), which paces playback and holds the
 half-duplex mic gate until they have played, and discarded bytes from flush()
 for exact flush events; None assumes immediate playback. One that also says
 how much it can hold (queue_bytes, at least two frames) and how much it holds
-now (a queued_bytes property on its class) gets each chunk as soon as it fits. The WAV and optional
+now (a queued_bytes property on its class) gets each chunk as soon as it fits.
+One whose device plays audio for a while after it stops counting it says how
+long (output_latency, seconds), and the mic gate and the end-of-call drain wait
+that much longer (at most MAX_OUTPUT_LATENCY). The WAV and optional
 sounddevice adapters are in voice_audio. No device commands are advertised.
 An optional on_event callback receives the reply's lifecycle, transcript and
 accepted audio as VoiceEvent values.
@@ -40,7 +43,7 @@ import uuid
 from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from numbers import Integral
+from numbers import Integral, Real
 from typing import Callable, Optional, Tuple, Union
 from urllib.parse import urlencode
 
@@ -69,6 +72,8 @@ MAX_PLAYBACK_BYTES = SAMPLE_RATE * 2 * 5
 MAX_HELD_TEXT_BYTES = 64 * 1024
 MAX_HELD_ITEMS = 4096
 SETTLE_SECONDS = 0.2
+# The most of an output's own buffering (its output_latency) the call waits for.
+MAX_OUTPUT_LATENCY = 2.0
 MAX_TRACKED_TURNS = 64
 MAX_SETTLED_TURNS = 1024
 END_CALL_STOP_OFFER = {"type": "hatch.voice.capability.offer", "end_call_stop": 1}
@@ -248,6 +253,20 @@ VoiceEvent = Union[ResponseStarted, TranscriptDelta, TranscriptDone, ResponseDon
 class _HeldWords:
     event: TranscriptDelta | TranscriptDone
     providers: list[str]
+
+
+def output_latency(output) -> float:
+    """How long ``output``'s device still plays audio after write()'s count (and queued_bytes) stop
+    counting it, as its ``output_latency`` says (LiveAudio: PortAudio's own buffer), in seconds: at
+    most MAX_OUTPUT_LATENCY, and 0.0 without a usable one."""
+    try:
+        latency = getattr(output, "output_latency", None)
+        if not isinstance(latency, Real) or isinstance(latency, bool):
+            return 0.0
+        latency = float(latency)
+    except Exception:   # a property that raises, or an int too large for a float
+        return 0.0
+    return min(latency, MAX_OUTPUT_LATENCY) if latency > 0 else 0.0
 
 
 def _stall_seconds(room: int) -> float:
@@ -824,17 +843,20 @@ class VoiceCall:
         self._remote_ended = True
         # Keep final speech, but a stalled sink cannot postpone hangup forever: a full queue,
         # after what the output still holds from a catch-up.
-        deadline = (max(time.monotonic(), self._output_until)
+        latency = self._output_latency()
+        deadline = (max(time.monotonic(), self._output_until) + latency
                     + MAX_PLAYBACK_BYTES / (SAMPLE_RATE * 2) + SETTLE_SECONDS)
         # Until the output has played it all, quiet frames too (the microphone gate waits only for
         # audible ones), and while one that declares its room still holds any: a device that
-        # starts late hasn't begun what playback wrote at once.
+        # starts late hasn't begun what playback wrote at once. What the device itself still
+        # buffers (its output_latency) plays before closing it can cut it off.
         while True:
             self._observe_audible()
             holds = self._output_holds()   # every pass: a stopped device fails the drain at once
             now = time.monotonic()
             if (now >= deadline or not (
-                    self._playback or now < max(self._playing_until, self._output_until) or holds)):
+                    self._playback or now < max(self._playing_until, self._output_until + latency)
+                    or holds)):
                 break
             await asyncio.sleep(FRAME_SECONDS)
 
@@ -940,8 +962,10 @@ class VoiceCall:
             self._audible_queued = audible
             self._audible_seen = now
             return
-        # Audible bytes left since _audible_seen; they could play at most that long past it.
-        finished = max(now, self._audible_seen + self._audible_queued / (SAMPLE_RATE * 2))
+        # Audible bytes left since _audible_seen; they could play at most that long past it, and
+        # the device's own buffer (its output_latency) after that.
+        finished = (max(now, self._audible_seen + self._audible_queued / (SAMPLE_RATE * 2))
+                    + self._output_latency())
         self._playing_until = max(self._playing_until, finished + SETTLE_SECONDS)
         self._audible_queued = 0
         self._audible_seen = 0.0
@@ -1057,6 +1081,9 @@ class VoiceCall:
             return None
         return int(room)
 
+    def _output_latency(self) -> float:
+        return output_latency(getattr(self, "_output", None))   # no output before run()
+
     async def _play(self) -> None:
         while True:
             self._observe_audible()
@@ -1100,7 +1127,7 @@ class VoiceCall:
             # holds from a catch-up.
             self._output_until = now + held if reported else max(self._output_until, now) + duration
             if audible:
-                self._playing_until = self._output_until + SETTLE_SECONDS
+                self._playing_until = self._output_until + self._output_latency() + SETTLE_SECONDS
                 self._activity = now
                 self._quiet_since_audible = 0
                 self._audible_seen = self._audible_moved = now

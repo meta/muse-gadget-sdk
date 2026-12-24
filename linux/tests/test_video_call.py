@@ -811,3 +811,49 @@ def test_queued_wake_word_capture_is_paced_not_burst():
         assert 0.25 < spread < 0.5, spread   # about 1 s / 3, not a burst
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("latency", [0.0, 0.5])
+def test_the_video_calls_mic_stays_shut_while_a_late_speaker_still_plays(monkeypatch, latency):
+    # A sound device that plays audio `latency` s after it takes it (LiveAudio with that PortAudio latency).
+    from types import SimpleNamespace
+
+    from musegadget import video_call
+
+    clock = [1000.0]
+
+    async def sleep(delay, *args):
+        clock[0] += delay
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(video_call, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(video_call, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep}))
+
+    class Speaker:
+        output_latency = latency
+
+        def write(self, pcm):
+            pass
+
+    async def scenario():
+        call = VideoCall(None, device_id="gadget-synthetic", video_output=None)
+        call._output = Speaker()
+        loud = struct.pack("<h", 8000) * 960   # one audible 40 ms frame
+        call._playback.append((loud, True))
+        task = asyncio.create_task(call._play())
+        try:
+            while call._playback:
+                await asyncio.sleep(0)
+            written = clock[0]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        heard = written + 0.04 + latency   # the speaker's last sample of it
+        clock[0] = heard + video_call.ECHO_TAIL_SECONDS - 0.001
+        shut_through_tail = call._gated()
+        clock[0] = heard + video_call.SETTLE_SECONDS + video_call.ECHO_TAIL_SECONDS + 0.001
+        return shut_through_tail, call._gated()
+
+    shut_through_tail, shut_after = asyncio.run(scenario())
+    assert shut_through_tail   # the echo tail counts from when the speaker plays it, not when it was written
+    assert not shut_after

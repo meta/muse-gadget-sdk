@@ -26,12 +26,14 @@ import threading
 import wave
 from collections import deque
 from contextlib import ExitStack
+from numbers import Real
 from operator import mul
 from pathlib import Path
 
-from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE
+from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, MAX_PLAYBACK_BYTES, SAMPLE_RATE
 
-# What LiveAudio queues for its sound device before write() refuses more.
+# What LiveAudio queues for its sound device before write() refuses more, unless
+# MUSEGADGET_PLAYBACK_QUEUE_FRAMES says otherwise (below).
 PLAYBACK_QUEUE_BYTES = 8 * FRAME_BYTES
 
 
@@ -117,13 +119,21 @@ def _choose_playback_rate(sounddevice):
 # through PipeWire (for example postmarketOS on an Echo Dot) drain audio in
 # uneven bursts: raise these to avoid output underflows and
 # "audio device playback queue full".
-#   MUSE_PA_LATENCY             PortAudio stream latency in seconds (e.g. 0.2);
-#                               unset keeps PortAudio's default.
-#   MUSE_PLAYBACK_QUEUE_FRAMES  playback queue cap in 40 ms frames (default 8).
-_DEFAULT_PLAYBACK_QUEUE_FRAMES = 8
+#   MUSEGADGET_PA_LATENCY             PortAudio stream latency in seconds,
+#                                     0.001 to 1 (e.g. 0.2); unset keeps
+#                                     PortAudio's default.
+#   MUSEGADGET_PLAYBACK_QUEUE_FRAMES  playback queue cap in 40 ms frames, 8
+#                                     (the default) to 125 (the call's 5 s
+#                                     playback bound).
+# A value outside its range, or not a number, keeps the default. Whatever
+# latency PortAudio gives the stream, voice and video calls wait for it
+# (output_latency).
+LATENCY_ENV = "MUSEGADGET_PA_LATENCY"
+QUEUE_FRAMES_ENV = "MUSEGADGET_PLAYBACK_QUEUE_FRAMES"
+MAX_STREAM_LATENCY = 1.0
 
 
-def _env_number(name, kind, default, minimum):
+def _env_number(name, kind, default, minimum, maximum):
     raw = os.environ.get(name, "").strip()
     if not raw:
         return default
@@ -131,16 +141,35 @@ def _env_number(name, kind, default, minimum):
         value = kind(raw)
     except ValueError:
         return default
-    return value if value >= minimum and math.isfinite(value) else default
+    # The range check alone also refuses nan and inf, and never turns a huge
+    # int into a float (math.isfinite() raises OverflowError on one).
+    return value if minimum <= value <= maximum else default
 
 
 def _stream_latency():
-    return _env_number("MUSE_PA_LATENCY", float, None, 0.001)
+    return _env_number(LATENCY_ENV, float, None, 0.001, MAX_STREAM_LATENCY)
 
 
-def _playback_queue_frames():
-    return _env_number("MUSE_PLAYBACK_QUEUE_FRAMES", int,
-                       _DEFAULT_PLAYBACK_QUEUE_FRAMES, 1)
+def _playback_queue_bytes():
+    frames = _env_number(QUEUE_FRAMES_ENV, int, PLAYBACK_QUEUE_BYTES // FRAME_BYTES,
+                         PLAYBACK_QUEUE_BYTES // FRAME_BYTES, MAX_PLAYBACK_BYTES // FRAME_BYTES)
+    return frames * FRAME_BYTES
+
+
+def _output_latency(stream):
+    """How long the stream's output plays audio after its callback took it, in
+    seconds, as PortAudio reports it (sounddevice's latency: a duplex stream's
+    is (input, output)); 0.0 when it reports nothing usable."""
+    latency = getattr(stream, "latency", None)
+    if isinstance(latency, tuple) and len(latency) == 2:
+        latency = latency[1]
+    if not isinstance(latency, Real) or isinstance(latency, bool):
+        return 0.0
+    try:
+        latency = float(latency)
+    except OverflowError:
+        return 0.0
+    return latency if 0 < latency < math.inf else 0.0
 
 
 def _lowpass_taps(count, cutoff):
@@ -210,9 +239,12 @@ class LiveAudio:
     capture and playback use separate streams at their probed rates, with
     FIR decimation on 48 kHz capture and linear interpolation on 48 kHz
     playback. frames() and write() always speak 24 kHz.
-    """
 
-    queue_bytes = PLAYBACK_QUEUE_BYTES  # what write() queues before it refuses more
+    queue_bytes is what write() queues before it refuses more, and
+    output_latency how long the speaker still plays audio once it has left
+    queued_bytes (PortAudio's own buffer): VoiceCall fills the one and waits
+    out the other.
+    """
 
     def __init__(self) -> None:
         try:
@@ -224,8 +256,8 @@ class LiveAudio:
         self._capture = queue.Queue(maxsize=8)
         self._playback = deque()
         self._playback_bytes = 0
-        self._playback_limit = _playback_queue_frames() * FRAME_BYTES
-        self.queue_bytes = self._playback_limit
+        self.queue_bytes = _playback_queue_bytes()
+        self.output_latency = 0.0
         self._playback_lock = threading.Lock()
         capture_rate = _choose_capture_rate(sounddevice)
         if capture_rate is None:
@@ -269,6 +301,7 @@ class LiveAudio:
             self._input_stream.start()
             if self._output_stream is not self._input_stream:
                 self._output_stream.start()
+            self.output_latency = _output_latency(self._output_stream)
         except BaseException:
             self._streams.close()
             raise
@@ -361,7 +394,7 @@ class LiveAudio:
         if not self._output_stream.active:
             raise OSError("audio device stopped")
         with self._playback_lock:
-            if self._playback_bytes + len(pcm) > self._playback_limit:
+            if self._playback_bytes + len(pcm) > self.queue_bytes:
                 raise OSError("audio device playback queue full")
             self._playback.append(pcm)
             self._playback_bytes += len(pcm)
