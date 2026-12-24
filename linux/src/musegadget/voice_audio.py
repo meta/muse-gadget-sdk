@@ -57,9 +57,13 @@ class WavAudio:
 
     async def frames(self):
         while True:
-            data = self._input.readframes(FRAME_SAMPLES)
-            if not data:
+            remaining = self._input.getnframes() - self._input.tell()
+            if not remaining:
                 return
+            count = min(FRAME_SAMPLES, remaining)
+            data = self._input.readframes(count)
+            if len(data) != count * 2:  # PCM16 mono
+                raise ValueError("truncated input WAV")
             yield data
 
     def write(self, pcm: bytes) -> None:

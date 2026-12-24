@@ -483,6 +483,29 @@ def test_repeated_cancellation_during_source_finalizer_still_ends_call(stalled):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("missing", [0, 1, 2, 6, FRAME_BYTES + 6])
+def test_wav_read_checks_declared_length(tmp_path, missing):
+    source = tmp_path / "source.wav"
+    with wave.open(str(source), "wb") as wav:
+        wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        wav.writeframes(bytes(FRAME_BYTES + 6))
+    if missing:
+        source.write_bytes(source.read_bytes()[:-missing])
+
+    async def read():
+        audio = WavAudio(source, tmp_path / "out.wav")
+        try:
+            return [len(frame) async for frame in audio.frames()]
+        finally:
+            audio.close()
+
+    if missing:
+        with pytest.raises(ValueError, match="truncated input WAV"):
+            asyncio.run(read())
+    else:
+        assert asyncio.run(read()) == [FRAME_BYTES, 6]
+
+
 def test_wav_output_cannot_truncate_hardlinked_input(tmp_path):
     import os
 
