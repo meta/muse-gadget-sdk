@@ -58,8 +58,9 @@ class StopWatchPTT(unittest.TestCase):
         # phone instead.
         # Board 5: a touch board with the phone video view (CONFIG_MUSE_VIDEO), its input only.
         # (0, 0, 1): BLE audio with neither apps (the capability registry) nor sound.play, as the BLE-only C6's.
+        # Board 6: the SenseCAP Watcher with live calls (its wheel), its voice task.
         for board, realtime, ble in ((1, 1, 0), (0, 1, 0), (1, 0, 0), (0, 0, 0), (2, 0, 0), (3, 0, 0),
-                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1), (1, 0, 2), (0, 0, 1)):
+                                     (4, 0, 0), (5, 0, 0), (1, 1, 1), (1, 0, 1), (1, 0, 2), (0, 0, 1), (6, 1, 0)):
             stage = Path(cls.tmp.name) / f'{board}-{realtime}-{ble}'
             stage.mkdir()
             # Byte-identical production units/headers. No function extraction or
@@ -83,6 +84,7 @@ class StopWatchPTT(unittest.TestCase):
                 f'#define CONFIG_MUSE_BOARD_M5STACK_STOPWATCH {int(board == 1)}\n'
                 f'#define CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY {int(board == 1)}\n'
                 f'#define CONFIG_MUSE_BOARD_AI_PASSPORT {int(board == 2)}\n'
+                f'#define CONFIG_MUSE_BOARD_SENSECAP_WATCHER {int(board == 6)}\n'
                 f'#define CONFIG_MUSE_REALTIME_VOICE {realtime}\n'
                 # The firmware's per-call hooks: the StopWatch's call build only (muse_ptt_handsfree_hook.c).
                 f'#define CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS {int(board == 1 and realtime == 1 and not ble)}\n'
@@ -113,7 +115,8 @@ class StopWatchPTT(unittest.TestCase):
             # The tick's body may sit in its own function (timed under CONFIG_MUSE_PERF).
             body = function('frame_tick_body') if 'static void frame_tick_body(' in ui else ''
             (stage / 'muse_ptt_frame.inc').write_text(body + function('frame_tick'))
-            kinds = ('voice',) if ble else ('input',) if board == 5 else ('voice', 'input', 'settings', 'frame')
+            kinds = (('voice',) if ble or board == 6 else ('input',) if board == 5
+                     else ('voice', 'input', 'settings', 'frame'))
             for kind in kinds:
                 source = ROOT / f'tests/muse_ptt_{kind}_harness.c'
                 out = stage / kind
@@ -1089,6 +1092,14 @@ int main(void)
                 self.run_case('voice', scenario, realtime=0)
                 self.run_case('voice', scenario, ble=1)
                 self.run_case('voice', scenario, realtime=0, ble=1)
+
+    def test_the_watchers_wheel_tap_starts_a_call(self):
+        # The Watcher's wheel posts its press only once held 300 ms (a click sleeps). With live calls, letting go
+        # within the voice task's hold threshold of that is the tap that starts a call, hands-free (55); holding on
+        # records a voice note (56). Through the input task's own wheel code into the voice task.
+        for scenario in (55, 56):
+            with self.subTest(scenario=scenario):
+                self.run_case('voice', scenario, board=6)
 
     def test_a_press_starts_a_handsfree_call_when_the_firmware_asks(self):
         # muse_voice_call_handsfree() says yes: the press's call is hands-free (no holding, its release doesn't end

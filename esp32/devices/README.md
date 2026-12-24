@@ -437,8 +437,9 @@ in RAM until the next turn's reply replaces it or the board restarts; up to
 of each message, as on other boards. Sleeping closes the review. With Muse's
 own voice session turned off (`CONFIG_MUSE_VOICE_SESSION`), replies come over Home
 Link's session and review keeps the first 1 KB of each. With live calls
-(`CONFIG_MUSE_REALTIME_VOICE`), letting go within 300 ms of push-to-talk
-starting starts a call, as a tap does on other boards.
+(`CONFIG_MUSE_REALTIME_VOICE`, `MUSE_AEC=1`), letting go within 250 ms of
+push-to-talk starting starts a call, as a tap does on other boards; holding
+on records a voice note, and a 300 ms hold during the call hangs up.
 
 The SenseCAP Watcher keeps its factory data (the identity SenseCraft uses) in
 an `nvsfactory` partition at `0x9000`, where Muse puts its partition table and

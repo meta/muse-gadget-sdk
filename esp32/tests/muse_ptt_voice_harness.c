@@ -156,6 +156,10 @@ static void push(muse_ptt_t type) { muse_input_event_t e = {.type=type, .epoch=m
  * opening), and the talk key is let go at this time (posted as the input task
  * would, with its own time, even in the middle of a read). */
 static int64_t first_read_us, up_at_us;
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+/* 55, 56: the Watcher's wheel is let go at this time, through the input task's own wheel code. */
+static int64_t wheel_up_at_us;
+#endif
 static int fail_until_frame;   /* reads fail (the codecs not open yet) up to this frame */
 BaseType_t xQueueSend(QueueHandle_t q, const void *p, TickType_t t) {
     (void)t;
@@ -693,6 +697,11 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     if (up_at_us && before<up_at_us && up_at_us<=clock_us) {
         int64_t now=clock_us; clock_us=up_at_us; post(MUSE_PTT_UP,false); clock_us=now; up_at_us=0;
     }
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+    if (wheel_up_at_us && before<wheel_up_at_us && wheel_up_at_us<=clock_us) {
+        int64_t now=clock_us; clock_us=wheel_up_at_us; watcher_buttons(MUSE_BTN_TALK_RELEASE); clock_us=now; wheel_up_at_us=0;
+    }
+#endif
     if (up_at_frame && frame==up_at_frame) { up_at_frame=0; post(MUSE_PTT_UP,false); }
     if (down_at_frame && frame==down_at_frame) { down_at_frame=0; post(MUSE_PTT_DOWN,false); up_at_frame=frame+down_up_after; }
     if(scenario>=22 && scenario<=28) {
@@ -1169,6 +1178,28 @@ static void toggle_off_level(float v) {
         toggle_off_at_cap=false;   /* (shut_down() sets the level too) */
         power_off_called_off();
     }
+}
+#endif
+
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+/* The Watcher's wheel (55, 56), through the input task's own code: its ticks are the harness clock's, there's no
+ * reply to review, and the talk press path it takes finds no pairing prompt, lock or menu. */
+TickType_t xTaskGetTickCount(void) { return clock_us/1000; }
+void muse_review_close(void) {}
+bool muse_review_step(int direction) { (void)direction; return false; }
+bool muse_review_page(char *out, size_t cap, int *page, int *pages) {
+    if (cap) out[0]=0;
+    *page=*pages=0;
+    return false;
+}
+muse_link_state_t muse_link_state(void) { return MUSE_LINK_ONLINE; }
+bool muse_link_confirm_press(uint32_t up_seq) { (void)up_seq; return false; }
+bool muse_link_touch_press(bool talk_key, uint32_t up_seq) { (void)talk_key; (void)up_seq; return false; }
+bool muse_menu_is_open(void) { return false; }
+void muse_menu_key(muse_menu_key_t key) { (void)key; }
+bool muse_passcode_locked_at_press(void) { return false; }
+static esp_err_t wheel_audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic) {
+    (void)spk; (void)mic; return ESP_OK;   /* the Watcher has a speaker and mic: its presses go to the voice task */
 }
 #endif
 
@@ -3122,6 +3153,30 @@ int main(int argc,char **argv) {
         if (!setjmp(finish)) mg_turn(MG_ROUTE_BLE, true, false, false);
         if (scenario == 44) assert(mg_frames > 0);
         else assert(mg_frames == 0 && frame == MIC_OPEN_GRACE_READS);
+        return 0;
+    }
+#endif
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+    if (scenario==55 || scenario==56) {
+        /* The SenseCAP Watcher with live calls, through the input task's own wheel code (watcher_buttons) into the
+         * voice task. A wheel click sleeps, so the wheel posts its press only once held MUSE_WHEEL_HOLD_MS. 55 lets
+         * go 100 ms after that: the tap that starts a call, as on other boards (devices/README.md), hands-free,
+         * no note. 56 holds on 400 ms: a voice note, never a call. */
+        voice_board.audio_init = wheel_audio_init;
+        clock_us = 1000000;
+        watcher_buttons(MUSE_BTN_TALK_PRESS);   /* the press edge: nothing posted, it may be a click */
+        assert(!queue.n);
+        clock_us += MUSE_WHEEL_HOLD_MS * 1000;
+        watcher_buttons(0);   /* still held: push-to-talk starts */
+        assert(queue.n == 1 && queue.items[0].type == MUSE_PTT_DOWN);
+        wheel_up_at_us = clock_us + (scenario == 55 ? 100000 : 400000);
+        terminate_task = true; terminate_after = 80;
+        int outcome = setjmp(finish);
+        if (!outcome) voice_task(NULL);
+        bool ok = scenario == 55 ? outcome == 1 && starts == 1 && free_starts == 1 && !notes
+                                 : outcome == 2 && notes == 1 && !starts;
+        if (!ok) fprintf(stderr, "%d: outcome %d, calls %d (hands-free %d), notes %d\n", scenario, outcome, starts, free_starts, notes);
+        assert(ok);
         return 0;
     }
 #endif

@@ -12,13 +12,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The SenseCAP Watcher's software echo cancellation overlays and how board.sh loads them."""
+"""The SenseCAP Watcher's software echo cancellation overlay and how tools/muse/board.sh builds it.
 
+board.sh runs as it is: `dir` for what it refuses (it needs no ESP-IDF and builds nothing), and a copy of it with a
+stand-in idf.py that records the overlays it was given, for what it builds.
+"""
+
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+IDF = """#!/bin/sh
+for a in "$@"; do
+  case $a in -DSDKCONFIG_DEFAULTS=*) printf '%s\\n' "${a#-DSDKCONFIG_DEFAULTS=}" > "$IDF_DEFAULTS" ;; esac
+done
+"""
 
 
 def read(*parts):
@@ -28,6 +41,13 @@ def read(*parts):
 def value(text, key):
     match = re.search(rf"(?m)^CONFIG_{key}=(.*)$", text)
     return match.group(1) if match else None
+
+
+def options_env(**options):
+    """The environment without any of board.sh's build options, then `options`."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("MUSE_")}
+    env.update(options, MUSE_SDK_TOKEN_FRAGMENT="")
+    return env
 
 
 class WatcherSoftwareAecTest(unittest.TestCase):
@@ -50,33 +70,54 @@ class WatcherSoftwareAecTest(unittest.TestCase):
         for defaults in ROOT.glob("sdkconfig.defaults*"):
             self.assertNotIn("CONFIG_MUSE_VOICE_SOFTWARE_AEC", defaults.read_text())
 
-    def test_with_the_wake_word_the_wifi_buffers_give_link_its_dma_floor_back(self):
-        # The runner and the canceller together leave Link under the 16 KB of DMA RAM it waits for before
-        # link.register (noise_tunnel_internal.h); fewer static TX buffers return 1.6 KB each.
+    def test_board_sh_builds_it_after_the_boards_own_overlay_in_its_own_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            proj = tmp / "esp32"
+            (proj / "tools" / "muse").mkdir(parents=True)
+            shutil.copy2(ROOT / "tools" / "muse" / "board.sh", proj / "tools" / "muse" / "board.sh")
+            (proj / "devices").mkdir()
+            for overlay in (ROOT / "devices").glob("sdkconfig.*"):
+                shutil.copy2(overlay, proj / "devices" / overlay.name)
+            (tmp / "bin").mkdir()
+            (tmp / "bin" / "idf.py").write_text(IDF)
+            (tmp / "bin" / "idf.py").chmod(0o755)
+            env = options_env(MUSE_AEC="1")
+            env.update(PATH=f"{tmp / 'bin'}:{os.environ['PATH']}", IDF_EXPORT="", IDF_DEFAULTS=str(tmp / "defaults"))
+            r = subprocess.run(["bash", str(proj / "tools" / "muse" / "board.sh"), "build", "watcher"], cwd=tmp,
+                               env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual((tmp / "defaults").read_text().split(), [
+                "sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-sensecap-watcher;"
+                "devices/sdkconfig.muse-sensecap-watcher-aec"])
+            self.assertTrue((proj / "build-muse-sensecap-watcher-aec").is_dir())
+
+    def test_board_sh_refuses_what_the_canceller_is_not_for(self):
+        def board_dir(board, **options):
+            return subprocess.run(["bash", str(ROOT / "tools" / "muse" / "board.sh"), "dir", board],
+                                  env=options_env(**options), capture_output=True, text=True, timeout=60)
+
+        r = board_dir("watcher", MUSE_AEC="1")
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, str(ROOT / "build-muse-sensecap-watcher-aec")))
+        r = board_dir("s3", MUSE_AEC="1")   # no measured overlay
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("no software AEC overlay for s3", r.stderr)
+        for board in ("watcher-gadget", "watcher-video"):   # the BLE profiles have their own calls
+            with self.subTest(board=board):
+                r = board_dir(board, MUSE_AEC="1")
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("Wi-Fi profile", r.stderr)
+        # With the wake word's runner too, a call leaves Link under the 16 KB of DMA-capable RAM it waits for before
+        # it sends (noise_tunnel_internal.h); queued tunnel traffic held 30 s ends Link's session. No build.
         floor_kb = int(re.search(r"NOISE_TX_DMA_RESERVE_BYTES \((\d+) \* 1024\)",
                                  read("main", "noise_tunnel_internal.h")).group(1))
         self.assertEqual(floor_kb, 16)
-        board = int(value(read("devices", "sdkconfig.muse-sensecap-watcher"), "ESP_WIFI_STATIC_TX_BUFFER_NUM"))
-        combined = read("devices", "sdkconfig.muse-sensecap-watcher-wakeword-aec")
-        buffers = int(value(combined, "ESP_WIFI_STATIC_TX_BUFFER_NUM"))
-        self.assertLess(buffers, board)
-        self.assertGreaterEqual(buffers, 3)   # what was run: voice over the tunnel and the call's audio with 3
-        self.assertNotIn("CONFIG_IDF_TARGET", combined)
-        # The canceller's own overlay leaves the Wi-Fi buffers alone: without the runner it needs no more room.
-        self.assertIsNone(value(read("devices", "sdkconfig.muse-sensecap-watcher-aec"), "ESP_WIFI_STATIC_TX_BUFFER_NUM"))
-
-    def test_board_sh_loads_them_for_wifi_profiles_after_the_wake_word(self):
-        script = read("tools", "muse", "board.sh")
-        aec = script[script.index('if [ -n "${MUSE_AEC:-}" ]; then') :]
-        aec = aec[: aec.index("\nfi\n")]
-        self.assertIn('[ -f "devices/sdkconfig.muse-$profile-aec" ]', aec)   # a board without one is refused
-        self.assertIn('[ -z "${gadget:-}" ] && [ -z "${extra:-}" ]', aec)   # the BLE profiles have their own calls
-        self.assertIn("B=$B-aec", aec)
-        self.assertLess(aec.index("devices/sdkconfig.muse-$profile-aec"),
-                        aec.index("devices/sdkconfig.muse-$profile-wakeword-aec"))
-        self.assertIn('[ -n "${MUSE_WAKEWORD:-}" ] && [ -f "devices/sdkconfig.muse-$profile-wakeword-aec" ]', aec)
-        self.assertLess(script.index('if [ -n "${MUSE_WAKEWORD:-}" ]; then'),
-                        script.index('if [ -n "${MUSE_AEC:-}" ]; then'))
+        r = board_dir("watcher", MUSE_AEC="1", MUSE_WAKEWORD="1")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertEqual(r.stdout, "")
+        self.assertIn("MUSE_WAKEWORD", r.stderr)
+        self.assertIn("docs/software-aec.md", r.stderr)
+        self.assertEqual(sorted((ROOT / "devices").glob("sdkconfig.*-wakeword-aec")), [])
 
 
 if __name__ == "__main__":

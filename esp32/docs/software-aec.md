@@ -37,12 +37,15 @@ and `MUSE_VOICE_SOFTWARE_AEC` in `idf.py menuconfig`. The latter also moves the
 avatar and audio static buffers to PSRAM. Keep it disabled until the board's
 speaker reference delay and self-interruption behavior are measured.
 
-The SenseCAP Watcher has its settings in overlays:
+The SenseCAP Watcher has its settings in an overlay:
 `MUSE_AEC=1 tools/muse/board.sh build|flash watcher`
-(`devices/sdkconfig.muse-sensecap-watcher-aec`), and with the wake word too,
-`MUSE_WAKEWORD=1 MUSE_AEC=1 tools/muse/board.sh build|flash watcher`, which
-also loads `devices/sdkconfig.muse-sensecap-watcher-wakeword-aec` (see
-Bench results, SenseCAP Watcher).
+(`devices/sdkconfig.muse-sensecap-watcher-aec`). A wheel click sleeps the
+screen, so a call starts with a slightly longer press: push-to-talk starts
+once the wheel is held 300 ms, and letting go within 250 ms of that is the tap
+that starts a call. Holding on records a voice note, and a 300 ms hold during
+the call hangs up. `board.sh` refuses `MUSE_AEC=1` with `MUSE_WAKEWORD=1`: with
+the wake word's runner too, a call leaves Link short of the DMA-capable RAM it
+needs to send (see Bench results, SenseCAP Watcher).
 
 `MUSE_VOICE_AEC_REF_DELAY_CHUNKS` is the delay in 20 ms chunks between a
 speaker write and the corresponding echo arriving in the mic. The Waveshare
@@ -114,15 +117,22 @@ line, not in this tree).
   completed`). Only synthetic speech was tried: a person speaking over Muse
   hasn't been measured.
 - **Internal RAM.** The canceller takes about 3 KB of DMA-capable RAM at boot
-  and about 8 KB more during a call. Link waits for 16 KB of it before it sends
-  a control message, so with the wake word's runner too
-  `devices/sdkconfig.muse-sensecap-watcher-wakeword-aec` lowers Wi-Fi's static
-  TX buffers to 3: 17 KB are free at rest and `link.register` is sent. During
-  a call 9 KB are free, so Link's control messages (heartbeats, commands from
-  Muse) wait until it ends; the control session stayed up across calls of 77
-  to 87 s. A Windows host also needs short source and ESP-IDF paths: the
-  compile of the ELF's source with ESP-SR's include paths is over
-  CreateProcess's 32767-character limit in a deep tree.
+  and about 8 KB more during a call. Link sends nothing while less than 16 KB
+  of it is free (`NOISE_TX_DMA_RESERVE_BYTES`, `main/noise_tunnel_internal.h`).
+  These runs had the wake word's runner built in too, with Wi-Fi's static TX
+  buffers lowered from the board's 8 to 3: 17 KB were free at rest and 9 KB
+  during a call. That is 7 KB under the floor for the whole call: Link's
+  heartbeats and command results wait, and a tunnel packet that stays queued
+  for 30 s ends Link's session (`noise_tunnel.cpp`), which then drops what it
+  had pending. The control session stayed up across calls of 77 to 87 s, but
+  calls may last 15 minutes (`CONFIG_MUSE_REALTIME_VOICE_MAX_S`), so
+  `board.sh` refuses the canceller with the wake word. The canceller's own
+  overlay keeps the board's 8 TX buffers and has no runner beside it; its
+  free DMA-capable RAM during a call hasn't been logged yet. Record it (step
+  1 above) before relying on it.
+- **Windows hosts.** Use short source and ESP-IDF paths: the compile of the
+  ELF's source with ESP-SR's include paths is over CreateProcess's
+  32767-character limit in a deep tree.
 
 Not measured: a longer call, battery use, the CPU share, a person
 interrupting, speaker volumes below 100, and the validation list above

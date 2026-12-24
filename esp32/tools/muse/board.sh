@@ -33,8 +33,7 @@
 # word) in build-muse-<profile>-wakeword/.
 # MUSE_AEC=1 adds the board's devices/sdkconfig.muse-<profile>-aec (live calls
 # with software echo cancellation: the mic stays open while Muse talks) in
-# build-muse-<profile>[-wakeword]-aec/, and with MUSE_WAKEWORD=1 the board's
-# -wakeword-aec overlay if it has one. Wi-Fi profiles only.
+# build-muse-<profile>-aec/. Wi-Fi profiles only, and not with MUSE_WAKEWORD.
 # MUSE_POWER_TEST=1 adds the board's diagnostic overlay and a -power-test suffix.
 # MUSE_APPS=1 adds devices/sdkconfig.muse-apps (WebAssembly apps: app.run) in
 # build-muse-<profile>-apps/.
@@ -185,11 +184,10 @@ if [ -n "${MUSE_AEC:-}" ]; then
     # Software echo cancellation for live calls over Wi-Fi (docs/software-aec.md): the board's measured settings.
     [ -f "devices/sdkconfig.muse-$profile-aec" ] || { echo "no software AEC overlay for $board (docs/software-aec.md)" >&2; exit 1; }
     [ -z "${gadget:-}" ] && [ -z "${extra:-}" ] || { echo "MUSE_AEC is for live calls over Wi-Fi: build $board's Wi-Fi profile" >&2; exit 2; }
+    # With the wake word's runner too, a call leaves Link under the 16 KB of DMA-capable RAM it waits for before it
+    # sends (9 KB on the Watcher), and queued tunnel traffic held 30 s ends Link's session.
+    [ -z "${MUSE_WAKEWORD:-}" ] || { echo "MUSE_AEC with MUSE_WAKEWORD: during a call Link would be left under the DMA-capable RAM it needs to send (docs/software-aec.md); build one of them" >&2; exit 2; }
     B=$B-aec; defaults="$defaults;devices/sdkconfig.muse-$profile-aec"
-    # Beside the wake word's runner a board may need more internal RAM back.
-    if [ -n "${MUSE_WAKEWORD:-}" ] && [ -f "devices/sdkconfig.muse-$profile-wakeword-aec" ]; then
-        defaults="$defaults;devices/sdkconfig.muse-$profile-wakeword-aec"
-    fi
 fi
 if [ -n "${MUSE_HID:-}" ]; then
     B=$B-hid; defaults="$defaults;devices/sdkconfig.muse-hid"

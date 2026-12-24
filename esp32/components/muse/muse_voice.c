@@ -1017,7 +1017,9 @@ static bool press_held(void)
 {
     /* The SenseCAP Watcher's wheel posts its press once held MUSE_WHEEL_HOLD_MS
      * (a click sleeps), with the press's own time: the threshold has passed
-     * when it arrives, so no second wait (#156). */
+     * when it arrives, so no second wait (#156). With live calls it posts the
+     * wheel's decision's time instead, so letting go within HOLD_MS of that is
+     * the tap that starts a call. */
     int64_t until = s_press_at_us + HOLD_MS * 1000LL;
     for (;;) {
         int r = release_vs(until);

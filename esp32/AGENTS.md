@@ -280,7 +280,9 @@ more, except the StickS3, StickC Plus2, Cardputer ADV and v1.1, AtomS3, AI Passp
 `partitions_muse_8mb.csv`.
 
 On the Watcher, rotation opens and pages through the latest reply. A short
-wheel click sleeps/wakes; a 300 ms hold starts push-to-talk. Pairing still
+wheel click sleeps/wakes; a 300 ms hold starts push-to-talk. With live calls
+(`MUSE_AEC=1`), letting go within 250 ms of that starts a call
+(`docs/software-aec.md`). Pairing still
 confirms on the initial press, never on a hold's push-to-talk.
 With the camera built in (`CONFIG_MUSE_PHOTO_NOTES`) and Photo with voice
 notes turned on in Settings, that hold also takes a photo, which

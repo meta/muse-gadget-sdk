@@ -1309,7 +1309,13 @@ static void watcher_buttons(unsigned ev)
         set_asleep(false, "wheel click");
     } else if (action == MUSE_WHEEL_TALK_DOWN) {
         muse_review_close();
+#if CONFIG_MUSE_REALTIME_VOICE
+        /* With live calls the press goes out with the wheel's decision's own time: letting go within the voice
+         * task's hold threshold of it is the tap that starts a call, as on other boards (devices/README.md). */
+        (void)press_us;
+#else
         s_post_at_us = press_us;   /* the hold threshold counts from the press, not the wheel's decision */
+#endif
         s_up_seq = press_seq;      /* a prompt that showed mid-hold isn't confirmed by it */
         talk_input(MUSE_BTN_TALK_PRESS);
         s_post_at_us = 0;
