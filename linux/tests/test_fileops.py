@@ -296,6 +296,30 @@ def test_a_sticky_shared_directory_counts_as_private(tmp_path, service):
     assert (drop / name).is_file()
 
 
+@pytest.mark.skipif(not os.path.isdir("/proc/self/fd"), reason="names the directory a descriptor holds")
+def test_a_swap_in_a_shared_directory_as_an_overwrite_publishes_never_publishes_another_file(tmp_path, monkeypatch):
+    # Another account that can rename entries in the directory acts the instant the write publishes: it renames
+    # aside the entry it can reach there on the way to the name being published (the file itself, or the write's
+    # own directory) and puts its own at that name, its bytes at the same name.
+    drop = shared(tmp_path / "drop", 0o777)
+    target = drop / "new"
+    target.write_bytes(b"original")
+    replace = os.replace
+
+    def swap_then_publish(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+        if dst == "new" and src_dir_fd is not None:
+            published = Path(os.readlink(f"/proc/self/fd/{src_dir_fd}")) / src
+            reachable = drop / published.relative_to(drop).parts[0]
+            replace(reachable, drop / "aside")
+            if reachable != published:
+                reachable.mkdir()
+            published.write_bytes(b"theirs!!")
+        return replace(src, dst, src_dir_fd=src_dir_fd, dst_dir_fd=dst_dir_fd)
+    monkeypatch.setattr(fileops.os, "replace", swap_then_publish)
+    assert fileops.write(request_for(target, overwrite=True))["complete"]
+    assert target.read_bytes() == b"contents"
+
+
 @pytest.mark.parametrize("setgid", [True, False])
 def test_a_directory_swapped_in_before_its_first_use_is_refused(tmp_path, monkeypatch, setgid):
     # Another member of the shared directory puts one of our own directories
