@@ -14,8 +14,8 @@
  * limitations under the License.
  */
 
-/* Host shim: System OFF. On the target it never returns; the test that
- * builds src/mg_poweroff.c defines it, and it returns (test_poweroff). */
+/* Host shim: the power-off API (src/mg_poweroff.c); the test that links it
+ * defines sys_poweroff(), which returns here. */
 
 #ifndef HOST_SHIM_POWEROFF_H_
 #define HOST_SHIM_POWEROFF_H_

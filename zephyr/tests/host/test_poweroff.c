@@ -14,24 +14,20 @@
  * limitations under the License.
  */
 
-/* A planned power off (src/mg_poweroff.c: device_action power_off and the
- * battery's shutdown) against the advertiser as src/mg_ble.c runs it: once
- * the stack frees a dropped link's connection object, recycled() asks
- * mg_ble_start_advertising() for connectable advertising again (fast, in the
- * window the link's loss opened), and only a hold refuses it (the holds of
- * mg_adv_policy.h, which this model and mg_ble.c share). A power off stops
- * advertising before it drops the link, so a central that reconnects when
- * its link drops (an app's retry, Android's autoConnect) finds nothing to
- * connect to between the drop and System OFF, a held key's wait included; a
- * gadget that stays on (its wake couldn't be armed) advertises again, unless
- * an SMP reset (or the bench reach test) holds advertising until its reboot.
+/* r2 TRIAL RESOLUTION of #638 x #742 (review evidence, not a proposed patch):
+ * #638's System OFF with the LED tick (every way into it waits for the LED's
+ * dark frame) and #742's planned power off against the advertiser as
+ * src/mg_ble.c runs it (only a hold of mg_adv_policy.h refuses a restart),
+ * in one file on #638's pin shim (host_sw0_level for the key,
+ * host_sw0_wake_rc for a wake that can't be armed) with the real LED tick.
  * Each scenario is one boot in a process of its own: System OFF never
- * returns. */
+ * returns on the target, and mg_poweroff.c's off_pending stays set. */
 
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -39,6 +35,7 @@
 #include <zephyr/drivers/gpio.h>
 #include <zephyr/drivers/hwinfo.h>
 #include <zephyr/kernel.h>
+#include <zephyr/settings/settings.h>
 #include <zephyr/sys/poweroff.h>
 
 #include "check.h"
@@ -46,6 +43,7 @@
 #include "mg_adv_policy.h"
 #include "mg_app.h"
 #include "mg_audio.h"
+#include "mg_button.h"
 #include "mg_clock.h"
 #include "mg_health.h"
 #include "mg_led.h"
@@ -54,16 +52,20 @@
 #include "mg_transport.h"
 #include "mg_usb.h"
 
-/* ---- the advertiser, as mg_ble.c runs it ---- */
+/* The pins (shim/zephyr/drivers/gpio.h): sw0 up, led0 written. */
+int host_sw0_level, host_sw0_rc, host_sib_level, host_update_level;
+int host_sw0_configures, host_sw0_reads;
+struct gpio_callback *host_sw0_callback, *host_sib_callback, *host_update_callback;
+int host_led_level, host_led_rc, host_led_writes;
+void (*host_led_writing)(int value);
 
-static bool link_up;         /* a central is connected */
-static bool adv_on;          /* connectable advertising is running */
-static uint8_t adv_holds;    /* what holds it off (mg_adv_policy.h), as mg_ble.c keeps it */
-static int seen_disconnects; /* the host_disconnects the stack has taken */
+/* ---- the advertiser, as mg_ble.c runs it (#742) ---- */
 
-/* Every start of connectable advertising (mg_ble_start_advertising(), from
- * recycled(), the interval's switch or a refresh): none with a link up, none
- * while any hold is in place. */
+static bool link_up;
+static bool adv_on;
+static uint8_t adv_holds;
+static int seen_disconnects;
+
 static void adv_start(void)
 {
 	if (!link_up && mg_adv_may_start(adv_holds)) {
@@ -71,8 +73,6 @@ static void adv_start(void)
 	}
 }
 
-/* The stack takes a disconnect asked for (mg_transport_disconnect(), counted
- * in host_disconnects): the link goes, and recycled() asks for advertising. */
 static void stack_runs(void)
 {
 	if (host_disconnects != seen_disconnects) {
@@ -82,7 +82,6 @@ static void stack_runs(void)
 	}
 }
 
-/* A central connects: legacy advertising ends with the connection. */
 static void central_connects(void)
 {
 	link_up = true;
@@ -92,7 +91,7 @@ static void central_connects(void)
 static void adv_hold(enum mg_adv_hold h)
 {
 	adv_holds = mg_adv_holds_add(adv_holds, h);
-	adv_on = false; /* bt_le_adv_stop() */
+	adv_on = false;
 	mg_transport_disconnect();
 }
 
@@ -109,56 +108,36 @@ void mg_ble_hold_for_power_off(void)
 void mg_ble_release_power_off_hold(void)
 {
 	adv_holds = mg_adv_holds_remove(adv_holds, MG_ADV_HOLD_POWER_OFF);
-	adv_start(); /* mg_ble_refresh_advertising() */
+	adv_start();
 }
 
 /* ---- the rest of the gadget ---- */
 
-static int key;         /* the talk key's level: 1 held */
-static int wake_err;    /* arming the key's level wake fails with this */
-static int offs;        /* sys_poweroff() */
-static bool adv_at_off; /* advertising when System OFF came */
-static bool led_dark;
+static int poweroffs;
+static int led_at_poweroff = -1;
+static bool dark_at_poweroff;
+static bool adv_at_off;
 static bool reach_exempt;
-
-int gpio_pin_get_dt(const struct gpio_dt_spec *spec)
-{
-	return key;
-}
-
-int gpio_pin_configure_dt(const struct gpio_dt_spec *spec, gpio_flags_t flags)
-{
-	return 0;
-}
-
-int gpio_pin_interrupt_configure_dt(const struct gpio_dt_spec *spec, gpio_flags_t flags)
-{
-	return flags == GPIO_INT_LEVEL_ACTIVE ? wake_err : 0;
-}
-
-void sys_poweroff(void)
-{
-	offs++;
-	adv_at_off = adv_on;
-}
 
 int hwinfo_clear_reset_cause(void)
 {
 	return 0;
 }
 
-int mg_usb_present(void)
+void sys_poweroff(void)
 {
-	return 0; /* on the cell */
+	poweroffs++;
+	led_at_poweroff = host_led_level;
+	dark_at_poweroff = mg_led_dark_shown();
+	adv_at_off = adv_on;
 }
 
-void mg_usb_arm_wake(bool on_plug)
-{
-}
+static uint32_t reset_cause;
+static int usb_present;
 
 uint32_t mg_health_reset_cause(void)
 {
-	return 0;
+	return reset_cause;
 }
 
 void mg_health_stop_watchdog(void)
@@ -170,17 +149,17 @@ void mg_health_reach_exempt(bool on)
 	reach_exempt = on;
 }
 
-void mg_led_shutdown(void)
+int mg_usb_present(void)
 {
-	led_dark = true;
+	return usb_present;
 }
 
-void mg_led_resume(void)
+void mg_usb_arm_wake(bool on_plug)
 {
-	led_dark = false;
+	(void)on_plug;
 }
 
-void mg_audio_stop(void)
+void mg_settings_flush(void)
 {
 }
 
@@ -188,22 +167,96 @@ void mg_clock_flush(void)
 {
 }
 
-void mg_settings_flush(void)
+void mg_audio_stop(void)
 {
 }
 
-/* The boot's power gate isn't what runs here. */
-enum mg_boot_power mg_power_boot_decision(bool woke_from_off, enum mg_off_kind off, int usb,
-					  int mv, int resume_mv)
+int mg_button_prompt_ready(enum mg_button_prompt p)
 {
-	return MG_BOOT_RUN;
+	(void)p;
+	return 0;
 }
 
-/* ---- scenarios ---- */
+int mg_button_prompt_shown(enum mg_button_prompt p, bool ok)
+{
+	(void)p;
+	(void)ok;
+	return 0;
+}
+
+void mg_button_prompts_hidden(void)
+{
+}
+
+void mg_button_prompts_resumed(void)
+{
+}
+
+/* ---- #638: the boot's power gate waits for the dark frame ---- */
+
+static int64_t fail_until;
+
+static void writing(int value)
+{
+	(void)value;
+	host_led_rc = host_now_ms < fail_until ? -EIO : 0;
+}
+
+static void test_power_gate_dark(void)
+{
+	static const int fail_ms[] = {0, 150, 1000000};
+	const uint8_t on_usb = MG_OFF_ON_USB;
+
+	printf("  power gate: System OFF once the LED's dark frame went out, at most 300 ms on\n");
+	for (size_t i = 0; i < ARRAY_SIZE(fail_ms); i++) {
+		host_settings_clear();
+		CHECK(settings_save_one("mg/off", &on_usb, 1) == 0);
+		reset_cause = RESET_LOW_POWER_WAKE;
+		usb_present = 0;
+		poweroffs = 0;
+		mg_led_init();
+		mg_led_resume();
+		mg_led_command(MG_LED_COMMAND_ON, 60000);
+		host_advance(0);
+		CHECK(host_led_level == 1);
+		int64_t t0 = host_now_ms;
+
+		fail_until = t0 + fail_ms[i];
+		host_led_writing = writing;
+		host_log_clear();
+		mg_power_boot_gate();
+		host_led_writing = NULL;
+		CHECK(poweroffs == 1);
+		if (i == 0) {
+			CHECK(led_at_poweroff == 0 && dark_at_poweroff && host_now_ms - t0 <= 10);
+		} else if (i == 1) {
+			CHECK(led_at_poweroff == 0 && dark_at_poweroff);
+			CHECK(host_now_ms >= fail_until && host_now_ms - t0 < 300);
+		} else {
+			CHECK(led_at_poweroff == 1 && !dark_at_poweroff && host_now_ms - t0 == 300);
+			CHECK(strstr(host_log_buf, "power off: led0 didn't go dark within 300 ms: "
+						   "off anyway") != NULL);
+		}
+		CHECK(i == 2 || strstr(host_log_buf, "didn't go dark") == NULL);
+		host_led_rc = 0;
+		mg_led_resume();
+		mg_led_command(MG_LED_COMMAND_NONE, 0);
+		host_advance(0);
+	}
+}
+
+/* ---- #742: nothing advertises between the drop and System OFF ---- */
+
+static void booted(void)
+{
+	mg_led_init();
+	host_advance(0);
+}
 
 static void test_connected(void)
 {
 	printf("  power off: nothing advertises between the link's drop and System OFF\n");
+	booted();
 	central_connects();
 	mg_app_power_off("the app asked");
 	CHECK(host_disconnects == 1);
@@ -211,85 +264,110 @@ static void test_connected(void)
 	CHECK(!link_up);
 	CHECK(!adv_on);
 	host_advance(300);
-	CHECK(offs == 1);
+	CHECK(poweroffs == 1);
 	CHECK(!adv_at_off);
+	CHECK(dark_at_poweroff);
 }
 
 static void test_no_link(void)
 {
 	printf("  power off: advertising stops at once with no link up\n");
-	adv_start(); /* the battery's shutdown, nobody connected */
+	booted();
+	adv_start();
 	CHECK(adv_on);
 	mg_app_power_off("battery empty");
 	stack_runs();
 	CHECK(!adv_on);
 	host_advance(300);
-	CHECK(offs == 1);
+	CHECK(poweroffs == 1);
 	CHECK(!adv_at_off);
 }
 
 static void test_key_held(void)
 {
 	printf("  power off: nothing advertises while System OFF waits for the key\n");
+	booted();
 	central_connects();
-	key = 1;
+	host_sw0_level = 1;
 	mg_app_power_off("battery empty");
 	stack_runs();
 	host_advance(300);
 	for (int i = 0; i < 10; i++) {
-		CHECK(offs == 0);
+		CHECK(poweroffs == 0);
 		CHECK(!adv_on);
 		host_advance(100);
 	}
-	key = 0;
+	host_sw0_level = 0;
 	host_advance(100);
-	CHECK(offs == 1);
+	CHECK(poweroffs == 1);
+	CHECK(!adv_at_off);
+}
+
+/* A dark frame that takes a while (#638's wait): still nothing advertises. */
+static void test_dark_wait(void)
+{
+	printf("  power off: nothing advertises while System OFF waits for the dark frame\n");
+	booted();
+	mg_led_command(MG_LED_COMMAND_ON, 60000);
+	host_advance(0);
+	central_connects();
+	fail_until = host_now_ms + 1000000; /* never takes: off at the bound */
+	host_led_writing = writing;
+	mg_app_power_off("the app asked");
+	stack_runs();
+	for (int i = 0; i < 6; i++) {
+		host_advance(100);
+		CHECK(!adv_on);
+	}
+	host_led_writing = NULL;
+	CHECK(poweroffs == 1);
 	CHECK(!adv_at_off);
 }
 
 static void test_stays_on(void)
 {
 	printf("  power off: a gadget whose wake can't be armed stays on and advertises\n");
+	booted();
 	central_connects();
-	wake_err = -EIO;
+	host_sw0_wake_rc = -EIO;
 	mg_app_power_off("the app asked");
 	stack_runs();
 	host_advance(300);
-	CHECK(offs == 0);
+	CHECK(poweroffs == 0);
 	CHECK(adv_on);
-	CHECK(!led_dark);
+	CHECK(!mg_led_dark_shown());
 	CHECK(!reach_exempt);
-	/* The phone reconnects and asks again; the wake arms this time. */
-	wake_err = 0;
+	host_sw0_wake_rc = 0;
 	central_connects();
 	mg_app_power_off("the app asked");
 	stack_runs();
 	CHECK(!adv_on);
 	host_advance(300);
-	CHECK(offs == 1);
+	CHECK(poweroffs == 1);
 	CHECK(!adv_at_off);
 }
 
 static void test_stays_on_during_reset(void)
 {
 	printf("  power off: one that stays on during an SMP reset leaves the reset's hold\n");
+	booted();
 	central_connects();
-	mg_ble_hold_for_reset(); /* an SMP reset or the bench reach test: dark until its reboot */
+	mg_ble_hold_for_reset();
 	stack_runs();
 	CHECK(!adv_on);
-	wake_err = -EIO;
+	host_sw0_wake_rc = -EIO;
 	mg_app_power_off("battery empty");
 	stack_runs();
 	host_advance(300);
-	CHECK(offs == 0);
-	CHECK(!led_dark);
-	CHECK(!adv_on); /* the reset's hold stays: nothing to connect to before its reboot */
+	CHECK(poweroffs == 0);
+	CHECK(!mg_led_dark_shown());
+	CHECK(!adv_on);
 }
 
 /* ---- one boot per scenario ---- */
 
 int host_checks, host_failures;
-static int *boots; /* the scenarios' checks and failures, shared with their processes */
+static int *boots;
 
 static void boot(void (*scenario)(void))
 {
@@ -311,8 +389,10 @@ static void boot(void (*scenario)(void))
 
 int main(void)
 {
-	static void (*const scenarios[])(void) = {test_connected, test_no_link, test_key_held,
-						    test_stays_on, test_stays_on_during_reset};
+	static void (*const scenarios[])(void) = {test_power_gate_dark, test_connected,
+						    test_no_link,         test_key_held,
+						    test_dark_wait,       test_stays_on,
+						    test_stays_on_during_reset};
 
 	boots = mmap(NULL, 2 * sizeof(*boots), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS,
 		     -1, 0);

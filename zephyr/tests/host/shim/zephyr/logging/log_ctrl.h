@@ -14,13 +14,11 @@
  * limitations under the License.
  */
 
-/* Host shim: the log has nothing buffered to flush here. */
+/* Host shim: the log's flush before System OFF (src/mg_poweroff.c). */
 
 #ifndef HOST_SHIM_LOG_CTRL_H_
 #define HOST_SHIM_LOG_CTRL_H_
 
-#define LOG_PANIC()                                                                                \
-	do {                                                                                       \
-	} while (0)
+#define LOG_PANIC() ((void)0)
 
 #endif
