@@ -1559,6 +1559,9 @@ static bool s_owner_unpair_deferred, s_setup_unpaired_owner;
 // setup refused before it joined anything has its own.
 static void setup_fail_for_session(const char *stage, const char *status, const char *reason,
                                    uint32_t session_generation) {
+    // The link this setup ran on, read before anything lets it go: the disconnect below (a failure with no session)
+    // never drops a reconnect.
+    uint32_t link = ble_server_link();
     bool wifi_only = strcmp(stage, "wifi") == 0;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     // Setting a set-up gadget up again (its re-provisioning journal is open):
@@ -1704,7 +1707,7 @@ static void setup_fail_for_session(const char *stage, const char *status, const 
         ble_server_disconnect_pairing_session(session_generation);
     } else {
         link_pairing_reset();
-        ble_server_delayed_disconnect(500);
+        ble_server_delayed_disconnect(link, 500);
     }
 }
 
