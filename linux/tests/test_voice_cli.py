@@ -132,9 +132,12 @@ def test_cli_refuses_an_access_only_pairing_whose_removal_mark_can_t_be_read(tmp
     assert not fetched
 
 
-def test_a_call_sends_nothing_more_once_its_pairing_is_gone(tmp_path, monkeypatch):
+@pytest.mark.parametrize("gone", ["unpaired", "removed", "removal_unclear"])
+def test_a_call_sends_nothing_more_once_its_pairing_is_gone(tmp_path, monkeypatch, gone):
     # Unpaired from another process mid-call: no more audio, and no end-call, reaches the old owner's Muse; the
-    # command ends. The VM is named by its URL's first label (no vm_id), as a session names it.
+    # command ends. The VM is named by its URL's first label (no vm_id), as a session names it. The same once the
+    # Muse removed it (its mark, the pairing's file still there: its cleanup under way or cut short), or once that
+    # mark can't be read.
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     monkeypatch.setenv(config.CUSTOM_SERVER_HOSTS_ENV, "1")
     ident = identity.load_or_create()
@@ -157,7 +160,12 @@ def test_a_call_sends_nothing_more_once_its_pairing_is_gone(tmp_path, monkeypatc
             await response(vm, media.stream_id, line({"type": "hatch.voice.session",
                            "call_id": start["call_id"], "session_id": "synthetic-session"}))
             assert json.loads((await vm.next_frame()).value.data)["type"] == "input_audio_buffer.append"
-            config.forget_owner()   # `musegadget unpair`
+            if gone == "unpaired":
+                config.forget_owner()   # `musegadget unpair`
+            elif gone == "removed":
+                assert config.mark_rejected(config.load_json(config.PAIRING_FILE))
+            else:
+                (tmp_path / "state" / config.REJECTED_FILE).write_text("{")
             while True:
                 try:
                     frame = await asyncio.wait_for(vm.next_frame(), 1)

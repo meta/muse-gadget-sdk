@@ -592,3 +592,125 @@ def test_writers_saving_one_file_at_once_each_land_whole(tmp_path):
     config.save_json("profiles/ui.json", {"y": 2}, tmp_path)   # and goes beside it
     assert config.load_json("profiles/ui.json", tmp_path) == {"y": 2}
     assert sorted(p.name for p in (tmp_path / "profiles").iterdir()) == ["ui.json"]
+
+
+def test_a_pairing_the_muse_removed_or_that_can_t_be_told_is_nobody_s(tmp_path, monkeypatch):
+    # What acts for an owner (a session's sends and commands, a voice call's audio) asks config.pairing_is(): a
+    # pairing marked removed is nobody's while its file is still there, and so is one whose mark can't be read.
+    state = tmp_path / "state"
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(state))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    owner = config.pairing_owner(pairing)
+    assert config.pairing_is(owner)
+    assert config.mark_rejected(pairing)
+    assert not config.pairing_is(owner) and config.load_json(config.PAIRING_FILE) == pairing
+    (state / config.REJECTED_FILE).write_text("{")   # a mark that can't be read
+    assert not config.pairing_is(owner)
+    (state / config.REJECTED_FILE).unlink()
+    assert config.pairing_is(owner)
+
+
+@pytest.mark.parametrize("hold", [False, True])
+def test_a_removal_that_can_t_read_the_pairing_or_its_directory_is_still_to_do(tmp_path, monkeypatch, hold):
+    # A transient EIO is no other pairing: the removal is still to do (None), never "paired again" (False), and
+    # nothing is marked, set aside or removed meanwhile. Set aside (hold) or not, the same checks.
+    state = tmp_path / "state"
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(state))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    real_load, real_stat = config.load_json, os.stat
+
+    def unreadable(name, *args, **kwargs):   # an EIO reads as nothing (load_json)
+        return None if name == config.PAIRING_FILE else real_load(name, *args, **kwargs)
+    monkeypatch.setattr(config, "load_json", unreadable)
+    assert config.reject(pairing, hold=hold) is None
+    monkeypatch.setattr(config, "load_json", real_load)
+
+    def directory_eio(path, *args, **kwargs):
+        if Path(path) == state:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_stat(path, *args, **kwargs)
+    monkeypatch.setattr(config.os, "stat", directory_eio)
+    assert config.reject(pairing, hold=hold) is None
+    monkeypatch.setattr(config.os, "stat", real_stat)
+    assert config.pairing_state() == (config.VALID, pairing) and config.held_pairing() is None
+    assert config.reject(pairing, hold=hold) is True   # read again: done
+    assert config.pairing_state() == (config.GONE, None)
+    assert (config.held_pairing() is not None) is hold
+
+
+def test_a_held_removal_without_blocking_raises_while_the_lock_is_held_elsewhere(tmp_path, monkeypatch):
+    import threading
+
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with config.owner_lock():
+            held.set()
+            release.wait(10)
+    keeper = threading.Thread(target=holder)
+    keeper.start()
+    try:
+        assert held.wait(10)
+        with pytest.raises(BlockingIOError):
+            config.reject(pairing, blocking=False, hold=True)
+        assert config.load_json(config.PAIRING_FILE) == pairing and config.held_pairing() is None
+    finally:
+        release.set()
+        keeper.join(10)
+
+
+def test_a_held_removal_in_a_directory_the_package_didn_t_make_lasts_through_a_power_loss(tmp_path, monkeypatch):
+    # Only the pairing's own files go there, and its removal is synced; the note set aside stays.
+    import stat as stat_module
+
+    state = tmp_path / "state"
+    state.mkdir()   # a MUSEGADGET_STATE_DIR this package didn't make
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(state))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    with config.owner_lock():
+        assert not config.begin_rotation(pairing)
+    events = []
+    real_fsync, real_unlink = os.fsync, Path.unlink
+
+    def fsync(fd):
+        if stat_module.S_ISDIR(os.fstat(fd).st_mode):
+            events.append("directory synced")
+        return real_fsync(fd)
+
+    def unlink(self, *args, **kwargs):
+        if self.name == config.PAIRING_FILE:
+            events.append("pairing removed")
+        return real_unlink(self, *args, **kwargs)
+    monkeypatch.setattr(config.os, "fsync", fsync)
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert config.reject(pairing, hold=True)
+    assert events[-2:] == ["pairing removed", "directory synced"]
+    assert config.held_pairing() is not None and not (state / config.ROTATION_FILE).exists()
+    assert config.pairing_state() == (config.GONE, None)
+
+
+def test_a_note_set_aside_stays_when_its_removal_is_tried_again_without_hold(tmp_path, monkeypatch):
+    # The note is written, then the removal is cut short (the pairing won't go). Tried again as a plain removal
+    # (from the mark, after a restart), it keeps the note: one there is this pairing's.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    pairing = _a_pairing()
+    config.save_json(config.PAIRING_FILE, pairing)
+    real_unlink = Path.unlink
+
+    def stuck(self, *args, **kwargs):
+        if self.name == config.PAIRING_FILE:
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_unlink(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "unlink", stuck)
+    with pytest.raises(OSError):
+        config.reject(pairing, hold=True)
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    assert config.pairing_state() == (config.REJECTED, pairing) and config.held_pairing() is not None
+    assert config.reject(pairing) is True
+    assert config.pairing_state() == (config.GONE, None) and config.held_pairing() is not None

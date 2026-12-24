@@ -338,11 +338,12 @@ class Service:
     # A pairing the Muse removed or revoked whose cleanup on disk didn't go
     # through: never connected with again while it is the one saved.
     _rejected: dict | None = field(default=None, init=False, repr=False)
+    _rejected_hold: bool = field(default=False, init=False, repr=False)   # its removal sets it aside (config.reject)
     _owner_reader: threading.Thread | None = field(default=None, init=False, repr=False)   # one at a time
     # Removals for the cleanup worker (_clean_up), and the worker.
     _cleanups: queue.Queue = field(default_factory=queue.Queue, init=False, repr=False)
     _cleaner: threading.Thread | None = field(default=None, init=False, repr=False)
-    _unqueued: dict | None = field(default=None, init=False, repr=False)   # its worker couldn't start
+    _unqueued: tuple | None = field(default=None, init=False, repr=False)   # (pairing, hold): no worker started
 
     def __post_init__(self) -> None:
         check_model(self.model_id, self.model_name, self.guide)
@@ -360,7 +361,7 @@ class Service:
                     self._cleanups.put(None)
                     await asyncio.to_thread(cleaner.join, REMOVAL_WAIT_S)
                 elif self._unqueued is not None:   # no worker: here, without waiting on the owner lock
-                    await self._remove_before_stopping(self._unqueued)
+                    await self._remove_before_stopping(*self._unqueued)
             finally:   # writes in progress can't go on in another process: their files go, whatever happened
                 close = getattr(self.executor, "close", None)
                 if callable(close):
@@ -398,14 +399,14 @@ class Service:
                     # started meanwhile goes to nobody.
                     await self._owner_changed()
                 self._pairing_seen = pairing
-            if state == REJECTED:   # marked removed (before a restart, too), its cleanup not done
-                self._rejected = pairing
+            if state == REJECTED and pairing != self._rejected:   # marked removed (before a restart, too)
+                self._rejected, self._rejected_hold = pairing, False   # a note set aside before stays (config.reject)
             if self._rejected is not None:
                 if state == GONE or (state == VALID and pairing != self._rejected):
-                    self._rejected = None
+                    self._rejected, self._rejected_hold = None, False
                 else:   # still the removed one, or can't tell: cleaned up again, never connected with
                     if pairing == self._rejected and not self._cleanups.unfinished_tasks:
-                        self._clean_up(pairing)
+                        self._clean_up(pairing, self._rejected_hold)   # set aside, if it was to be
                     await self._sleep(UNPAIRED_POLL_S)
                     continue
             if state == UNCLEAR:
@@ -571,9 +572,9 @@ class Service:
         """A pairing the Muse removed or revoked: never connected with again,
         here at once, and (once the worker marks it, config.reject) after a
         restart, until its cleanup goes through or another one is saved.
-        ``hold``: refused after a cut token rotation, set aside as
-        config.hold_pairing() does."""
-        self._rejected = pairing
+        ``hold``: refused after a cut token rotation, set aside
+        (config.reject(hold=True)), through every retry."""
+        self._rejected, self._rejected_hold = pairing, hold
         self._clean_up(pairing, hold)
 
     def _clean_up(self, pairing: dict, hold: bool = False) -> None:
@@ -585,7 +586,7 @@ class Service:
                 cleaner.start()
             except RuntimeError as exc:   # no thread for now: still rejected here, tried again from the loop
                 log.warning("couldn't start the cleanup (%s)", type(exc).__name__)
-                self._unqueued = pairing   # and at the end
+                self._unqueued = (pairing, hold)   # and at the end
                 return
             self._cleaner = cleaner
         self._unqueued = None
@@ -606,11 +607,11 @@ class Service:
                 self._cleanups.task_done()
 
     @staticmethod
-    async def _remove_before_stopping(pairing: dict) -> None:
+    async def _remove_before_stopping(pairing: dict, hold: bool = False) -> None:
         deadline, failed = time.monotonic() + REMOVAL_WAIT_S, None
         while True:
             try:   # the lock held elsewhere, or any other error: tried again until the deadline
-                if config.reject(pairing, blocking=False) is not None:
+                if config.reject(pairing, blocking=False, hold=hold) is not None:
                     return
             except OSError as exc:
                 failed = exc
@@ -623,7 +624,7 @@ class Service:
     @staticmethod
     def _remove(pairing: dict, hold: bool = False) -> bool | None:
         try:
-            done = config.hold_pairing(pairing) if hold else config.reject(pairing)
+            done = config.reject(pairing, hold=hold)
         except OSError as exc:   # tried again the next time the owner is found gone
             log.warning("couldn't remove the last owner's state (%s)", type(exc).__name__)
             return None
@@ -846,7 +847,7 @@ class Service:
 
         Returns None only when a due refresh failed and the old token should
         not be used yet; the pairing is removed when its refresh token was
-        refused, and held (config.hold_pairing()) when a rotation of that
+        refused, and held (config.reject(hold=True)) when a rotation of that
         token was cut short or went unanswered before.
         """
         if not force and pairing.get("access_token_saved_at", 0) > time.time() - TOKEN_REFRESH_AGE_S:
@@ -859,9 +860,20 @@ class Service:
             # Sent again now, a rotation the API took but whose answer was lost would take the last one it allows.
             return None if force else pairing
         self._last_refresh_attempt = time.monotonic()
-        result = await self._await_rotation(_rotation_thread(
+        rotation = _rotation_thread(
             pairing, self.identity.node_id, muse_api.api_root(pairing.get("api_url_v2", "")), self.sdk_token,
-        ))
+        )
+        try:
+            result = await self._await_rotation(rotation)
+        except asyncio.CancelledError:
+            # Cancelled, the rotation had its bounded wait: a refusal that came back is still acted on, queued for
+            # the cleanup worker (run() gives it its own bounded wait as it ends), never left for a fresh start to
+            # take the refused pairing for a good one.
+            if rotation.done() and rotation.exception() is None:
+                outcome, _ = rotation.result()
+                if outcome in (Rotation.REFUSED, Rotation.REFUSED_AFTER_CUT):
+                    self._reject(pairing, hold=outcome is Rotation.REFUSED_AFTER_CUT)
+            raise
         if result is None:
             return None   # stopping, past the wait: the saved pair is whole
         outcome, rotated = result
@@ -872,7 +884,7 @@ class Service:
         if outcome is Rotation.UNANSWERED:
             self._unanswered = (config.token_hash(pairing.get("refresh_token")), time.monotonic())
             return None if force else pairing
-        if outcome is Rotation.REFUSED_AFTER_CUT:   # set aside (config.hold_pairing()), by the cleanup worker
+        if outcome is Rotation.REFUSED_AFTER_CUT:   # set aside (config.reject(hold=True)), by the cleanup worker
             self._reject(pairing, hold=True)   # queued first: a cancel during the executor's hook can't skip it
             await self._owner_changed()   # revoked: at once, whatever the cleanup on disk manages
             return None

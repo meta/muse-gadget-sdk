@@ -1260,7 +1260,7 @@ def test_a_refusal_after_a_cut_rotation_ends_the_session_s_writes_even_if_it_can
 
     def unwritable(*args, **kwargs):
         raise PermissionError(13, "Permission denied")
-    monkeypatch.setattr(config, "hold_pairing", unwritable)
+    monkeypatch.setattr(config, "reject", unwritable)
 
     async def scenario():   # the service made in the loop its rotation is awaited in
         service = _service_for(executor, pairing)
@@ -2017,7 +2017,7 @@ def test_a_refusal_after_a_cut_rotation_whose_cleanup_is_cut_short_is_never_conn
     monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))
     real_forget = config._forget_owner_locked
 
-    def cut_short(*args, **kwargs):   # the cleanup (config.hold_pairing()) ends before anything goes
+    def cut_short(*args, **kwargs):   # the cleanup (config.reject(hold=True)) ends before anything goes
         raise OSError(errno.EIO, os.strerror(errno.EIO))
     monkeypatch.setattr(config, "_forget_owner_locked", cut_short)
 
@@ -2085,7 +2085,7 @@ def test_a_removal_is_marked_before_the_session_winds_down(tmp_path, monkeypatch
     pairing = fresh_pairing()
     config.save_json(config.PAIRING_FILE, pairing)
     seen = []
-    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # only the mark is looked at
 
     class Session:
         registered_at = None
@@ -2137,7 +2137,7 @@ def test_a_removal_whose_pairing_couldn_t_be_read_is_written_at_shutdown(tmp_pat
             raise OSError(errno.EIO, os.strerror(errno.EIO))
         return real_load(name, *args, **kwargs)
     monkeypatch.setattr(config, "load_json", until_the_stop)
-    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # only the mark is looked at
 
     class Session:
         registered_at = None
@@ -2186,7 +2186,7 @@ def test_a_state_directory_that_can_t_be_looked_at_keeps_the_removal_pending(tmp
             raise OSError(errno.EIO, os.strerror(errno.EIO))
         return real_stat(path, *args, **kwargs)
     monkeypatch.setattr(config.os, "stat", stat_fails)
-    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # only the mark is looked at
 
     class Session:
         registered_at = None
@@ -2223,7 +2223,7 @@ def test_a_removal_whose_worker_couldn_t_start_is_written_at_shutdown(tmp_path, 
     config.save_json(config.IDENTITY_FILE, {})
     pairing = fresh_pairing()
     config.save_json(config.PAIRING_FILE, pairing)
-    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # only the mark is looked at
     real_start = threading.Thread.start
 
     def start(thread):
@@ -2383,7 +2383,7 @@ def test_a_removal_left_to_shutdown_rides_out_a_transient_error_on_the_owner_loc
     config.save_json(config.IDENTITY_FILE, {})
     pairing = fresh_pairing()
     config.save_json(config.PAIRING_FILE, pairing)
-    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # only the mark is looked at
     real_start, real_lock, failed = threading.Thread.start, config.owner_lock, []
 
     def start(thread):
@@ -2435,7 +2435,7 @@ def test_a_running_cleanup_keeps_trying_an_unreadable_removal_until_the_shutdown
     config.save_json(config.IDENTITY_FILE, {})
     pairing = fresh_pairing()
     config.save_json(config.PAIRING_FILE, pairing)
-    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # only the mark is looked at
     real_load, failures = config.load_json, []
 
     def eio_twice(name, *args, **kwargs):
@@ -2480,7 +2480,7 @@ def test_a_cancel_during_the_executor_s_hook_after_a_401_still_marks_the_pairing
     config.save_json(config.IDENTITY_FILE, {})
     pairing = fresh_pairing()
     config.save_json(config.PAIRING_FILE, pairing)
-    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # only the mark is looked at
     closing, release = threading.Event(), threading.Event()
 
     class Gadget:   # an executor of the gadget's own: close() only
@@ -2516,7 +2516,7 @@ def test_a_cancel_during_the_executor_s_hook_after_an_outcome_only_removal_still
     config.save_json(config.IDENTITY_FILE, {})
     pairing = fresh_pairing()
     config.save_json(config.PAIRING_FILE, pairing)
-    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # only the mark is looked at
     closing, release = threading.Event(), threading.Event()
 
     class Gadget:   # close() only
@@ -2562,7 +2562,7 @@ def test_a_cancel_during_the_crash_report_s_teardown_after_an_outcome_only_remov
     config.save_json(config.IDENTITY_FILE, {})
     pairing = fresh_pairing()
     config.save_json(config.PAIRING_FILE, pairing)
-    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # only the mark is looked at
     monkeypatch.setattr(service_module.error_report, "pending_message", lambda: {"type": "link.error_report"})
 
     class Session:
@@ -2616,7 +2616,7 @@ def test_a_removal_heard_while_the_executor_s_release_raises_is_still_marked(tmp
     config.save_json(config.IDENTITY_FILE, {})
     pairing = fresh_pairing()
     config.save_json(config.PAIRING_FILE, pairing)
-    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing: True)   # only the mark is looked at
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # only the mark is looked at
     executor = Executor(Account.current())
 
     def broken(*args, **kwargs):
@@ -3146,6 +3146,224 @@ def test_an_unpair_heard_late_keeps_a_new_pairing(tmp_path, monkeypatch):
 
 
 
+
+
+@pytest.mark.parametrize("mark", ["removed", "unclear"])
+def test_a_pairing_the_muse_removed_is_nobody_s_while_its_file_is_still_there(tmp_path, monkeypatch, mark):
+    # Marked removed, its file still there (its cleanup under way or cut short): local messages stop going to its
+    # session and nothing more goes on it, at once, as for an unpair, and it is never connected with again. The
+    # same while the mark can't be read.
+    monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
+    monkeypatch.setattr(service_module, "OWNER_POLL_S", 0.01)
+    monkeypatch.setattr(service_module, "UNPAIRED_POLL_S", 0.01)
+    monkeypatch.setattr(config, "_forget_locked", lambda directory, pairing, **kw: True)   # the file stays
+    sessions = []
+
+    class LocalSession:
+        def __init__(self, **kwargs):
+            self.owner_guard = kwargs.get("owner_guard")
+            self.registered_at = time.monotonic()
+            self.registered = asyncio.Event()
+            self.muse_name = None
+            self.ended = False
+            sessions.append(self)
+
+        async def run(self, stop):
+            self.registered.set()
+            await stop.wait()
+            self.ended = True
+            return Outcome.STOPPED
+
+    monkeypatch.setattr(service_module.muse_api, "fetch_vms_with_status", lambda access, api: (
+        [{"vm_id": "v", "is_default": True, "vm_auth_token": "fixture", "vm_name": "fixture"}], 200))
+    monkeypatch.setattr(service_module, "LinkSession", LocalSession)
+
+    async def until(check):
+        for _ in range(500):
+            if check():
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("timed out")
+
+    async def scenario():
+        config.save_pairing(_owner_record(1))
+        pairing = config.load_json(config.PAIRING_FILE)
+        daemon = Service(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
+        task = asyncio.create_task(daemon.run())
+        await until(lambda: daemon._routable() is not None)
+        first = daemon._current
+        assert first.owner_guard()
+        if mark == "removed":
+            assert config.mark_rejected(pairing)
+        else:
+            (tmp_path / "state" / config.REJECTED_FILE).write_text("{")
+        assert daemon._routable() is None   # at once, before the session has noticed
+        assert not first.owner_guard()   # and nothing more is sent on it
+        await until(lambda: first.ended)
+        await asyncio.sleep(0.1)
+        assert sessions == [first] and config.load_json(config.PAIRING_FILE) == pairing
+        daemon.stop()
+        await asyncio.wait_for(task, 3)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cut_before", [False, True])
+def test_a_refusal_that_comes_back_as_the_service_is_cancelled_is_still_acted_on(tmp_path, monkeypatch, cut_before):
+    # The API refuses the access token, and the forced rotation's refresh is out when the service is cancelled; its
+    # 401 comes back within the rotation's stop wait. The refusal is acted on all the same: the pairing is removed (set
+    # aside, after a rotation cut short) before run() ends, so a fresh start never takes it for a good one.
+    import threading
+
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
+    if cut_before:
+        with config.owner_lock():
+            assert not config.begin_rotation(pairing)
+    sent, answer, before = threading.Event(), threading.Event(), set(threading.enumerate())
+
+    def refresh(*args):
+        sent.set()
+        answer.wait(20)
+        return None, 401
+    monkeypatch.setattr(muse_api, "refresh_device_token", refresh)
+    monkeypatch.setattr(muse_api, "fetch_vms_with_status", lambda token, api: ([], 401))
+
+    async def scenario():
+        service = _service_for(executor, pairing)
+        task = asyncio.ensure_future(service.run())
+        assert await asyncio.to_thread(sent.wait, 10)
+        task.cancel()
+        await asyncio.sleep(0.05)   # the cancel is in: the rotation has its stop wait
+        answer.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 30))
+    finally:
+        answer.set()
+        for thread in set(threading.enumerate()) - before:   # this test's rotation and cleanup
+            if thread.name in ("musegadget-token-rotation", "musegadget-cleanup"):
+                thread.join(20)
+    assert config.pairing_state() == (config.GONE, None)
+    assert (config.held_pairing() is not None) is cut_before
+
+
+@pytest.mark.parametrize("hold", [False, True])
+def test_a_removal_whose_first_read_of_the_pairing_fails_goes_through_before_the_service_stops(
+        tmp_path, monkeypatch, hold):
+    # The cleanup's first read of the pairing fails (a transient EIO, which reads as nothing): no new pairing. The
+    # removal stays to do and goes through before the service stops, set aside after a cut rotation (hold) or not.
+    import threading
+
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
+    real_load, failed = config.load_json, []
+
+    def flaky(name, *args, **kwargs):
+        if name == config.PAIRING_FILE and threading.current_thread().name == "musegadget-cleanup" and not failed:
+            failed.append(True)
+            return None
+        return real_load(name, *args, **kwargs)
+    monkeypatch.setattr(config, "load_json", flaky)
+
+    async def scenario():
+        service = _service_for(executor, pairing)
+        service._reject(pairing, hold=hold)
+        service.stop()
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert failed
+    assert config.pairing_state() == (config.GONE, None)
+    assert (config.held_pairing() is not None) is hold
+
+
+@pytest.mark.parametrize("route", ["loop", "stop", "no_worker"])
+def test_a_refusal_after_a_cut_rotation_stays_set_aside_through_every_retry(tmp_path, monkeypatch, route):
+    # The first try fails before anything is written (EIO opening the owner lock), or no cleanup worker can start.
+    # Tried again from the loop, by the worker at the stop, or by the service itself as it stops, the pairing is
+    # still set aside (the note `musegadget info` reads), never only removed.
+    import threading
+
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
+    real_lock, real_start, failed = config.owner_lock, threading.Thread.start, []
+
+    def lock_eio_once(*args, **kwargs):
+        if threading.current_thread().name == "musegadget-cleanup" and not failed:
+            failed.append(True)
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        return real_lock(*args, **kwargs)
+
+    def start(thread):
+        if thread.name == "musegadget-cleanup":
+            failed.append(True)
+            raise RuntimeError("can't start new thread")
+        return real_start(thread)
+    if route == "no_worker":
+        monkeypatch.setattr(threading.Thread, "start", start)
+    else:
+        monkeypatch.setattr(config, "owner_lock", lock_eio_once)
+
+    async def scenario():
+        service = _service_for(executor, pairing)
+
+        async def sleep(delay):   # the loop's next wait: the service stops
+            service.stop()
+        monkeypatch.setattr(service, "_sleep", sleep)
+        service._reject(pairing, hold=True)
+        if route != "no_worker":
+            await asyncio.to_thread(service._cleanups.join)   # its first try failed
+        if route != "loop":
+            service.stop()
+        await service.run()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert failed
+    assert config.pairing_state() == (config.GONE, None)
+    assert config.held_pairing() is not None
+
+
+def test_a_stalled_cleanup_never_holds_up_the_service_s_last_record(tmp_path, monkeypatch):
+    # The cleanup worker stalls inside a removal, holding the owner lock (a hung mount). The service's stop waits for
+    # it only REMOVAL_WAIT_S, and the end of its run record (error_report.watch_run(), around the run as in
+    # run_service()) waits for the lock only RECORD_LOCK_WAIT_S: the process can end.
+    import threading
+
+    from musegadget import __version__, error_report
+
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
+    stalled, unstall, before = threading.Event(), threading.Event(), set(threading.enumerate())
+    real_forget = config._forget_owner_locked
+
+    def stalls(*args, **kwargs):
+        stalled.set()
+        unstall.wait(20)
+        return real_forget(*args, **kwargs)
+    monkeypatch.setattr(config, "_forget_owner_locked", stalls)
+    monkeypatch.setattr(service_module, "REMOVAL_WAIT_S", 0.3)
+    monkeypatch.setattr(error_report, "RECORD_LOCK_WAIT_S", 0.3, raising=False)
+
+    def run_service():
+        async def main():
+            service = _service_for(executor, pairing)
+            service._reject(pairing)   # the Muse removed it; its cleanup stalls
+            assert await asyncio.to_thread(stalled.wait, 10)
+            service.stop()
+            await service.run()
+        with error_report.watch_run(__version__):
+            asyncio.run(main())
+
+    runner = threading.Thread(target=run_service, daemon=True)
+    runner.start()
+    try:
+        runner.join(8)
+        assert not runner.is_alive()
+    finally:
+        unstall.set()
+        runner.join(20)
+        for thread in set(threading.enumerate()) - before:   # this test's cleanup
+            if thread.name == "musegadget-cleanup":
+                thread.join(20)
 
 
 def _owner_record(n: int) -> dict:

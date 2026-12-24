@@ -46,6 +46,9 @@ SCHEMA_VERSION = 1
 MAX_VERSION_CHARS = 31
 MAX_CAUSE_CHARS = 47
 MAX_DETAIL_CHARS = 95
+# At most, for the pairing's lock around a read and save of the record: one held longer (a cleanup stalled on a hung
+# mount, in this process or another) never holds up the service's start, its stop or its event loop.
+RECORD_LOCK_WAIT_S = 2.0
 
 _BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _started = time.monotonic()
@@ -110,11 +113,15 @@ def run_alive(run: object) -> bool:
 def _record_lock(directory: Path | None):
     """The pairing's lock, held across every read of the record and its save: an owner change (config.forget_owner(),
     save_pairing()) never lands between the two, which would bring the last owner's report or run back. No lock to be
-    had (a state directory that can't be made): the record is read and saved without it, as the run goes on without
-    its record."""
+    had (a state directory that can't be made, or a lock held past RECORD_LOCK_WAIT_S): the record is read and
+    saved without it, as the run goes on without its record."""
     try:
-        lock = config.owner_lock(directory)
+        lock = config.owner_lock(directory, timeout=RECORD_LOCK_WAIT_S)
         lock.__enter__()
+    except BlockingIOError:
+        log.warning("the pairing's lock is held elsewhere; the run record is kept without it")
+        yield
+        return
     except OSError:
         yield
         return

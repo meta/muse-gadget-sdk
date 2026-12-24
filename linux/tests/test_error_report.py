@@ -247,8 +247,8 @@ def test_every_read_and_save_of_the_record_holds_the_pairings_lock(state, monkey
     real = config.owner_lock
 
     @contextlib.contextmanager
-    def lock(directory=None):
-        with real(directory):
+    def lock(directory=None, **kwargs):
+        with real(directory, **kwargs):
             held.append(True)
             try:
                 yield

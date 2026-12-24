@@ -209,7 +209,7 @@ two in a row end the pairing. So:
   the old access token is refused.
 - A 401 for a refresh token the journal names (a rotation of it was cut
   short) unpairs as any refusal does, but leaves a note of it, the device's
-  id alone (`.pairing.held`, `config.hold_pairing()`; a note that can't be
+  id alone (`.pairing.held`, `config.reject(hold=True)`; a note that can't be
   written doesn't stop the unpair), and `musegadget info` says to set up
   again. Any other 401 is a revocation, as
   before. A new pairing or an unpair removes the record.
@@ -317,7 +317,9 @@ never has a command's parameters, output or error message.
   machine stayed up, the next run sends one `link.error_report` once it has
   registered (`../protocols/ERROR_REPORT.md`). It names the exception's type
   and where it was raised, never its message. `MUSEGADGET_ERROR_REPORT=0` in
-  the service's environment turns it off.
+  the service's environment turns it off. The run record waits at most
+  `error_report.RECORD_LOCK_WAIT_S` (2 s) for the pairing's lock, so a
+  cleanup stalled on a hung mount never holds up the service's start or stop.
 - Register as `platform: "linux"` and `device_family: "gadget"`, with
   `model_id` and `metadata.model_name` from the `DeviceDescription`
   (`../protocols/DEVICE.md`). Every device built with this SDK registers
@@ -590,7 +592,8 @@ run_command=...)` is one encrypted session with a Muse VM.
   Muse sent starts; when it returns false the send raises `ConnectionError`
   and nothing goes, and the command doesn't run. `Service` and `voice-call`
   pass `config.pairing_is()` for the pairing they started with, so nothing
-  reaches the Muse of a pairing that was removed or replaced, and none of its
+  reaches the Muse of a pairing that was removed or replaced, or that the Muse
+  removed (its mark, read through `config.pairing_state()`), and none of its
   commands runs, not even one that was waiting for the lock, a slot or a
   worker. `owned()` asks it; what sends outside the session (a video call's
   media) asks that before each send.

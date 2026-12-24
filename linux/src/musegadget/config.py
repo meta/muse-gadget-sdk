@@ -59,7 +59,7 @@ _NEXT_PAIRING_FILE = ".pairing.next"
 # unpairing removes it.
 ROTATION_FILE = ".rotation.json"
 # A pairing set aside, without its tokens, after the Muse API refused the refresh token of a rotation cut short
-# (hold_pairing()): the device is unpaired, and a new pairing or an unpair removes it.
+# (reject(hold=True)): the device is unpaired, and a new pairing or an unpair removes it.
 HELD_PAIRING_FILE = ".pairing.held"
 # What a held pairing keeps of the pairing: the device's own id, nothing of the owner's (an unpair keeps none of it).
 _HELD_FIELDS = ("node_id",)
@@ -259,12 +259,14 @@ def _owned(directory: Path) -> bool:
 
 
 @contextlib.contextmanager
-def owner_lock(directory: Path | None = None, blocking: bool = True, shared: bool = False):
+def owner_lock(directory: Path | None = None, blocking: bool = True, shared: bool = False,
+               timeout: float | None = None):
     """Held while a pairing is saved or its owner forgotten, by every process: one never runs inside the other.
-    Without ``blocking``, a lock held elsewhere raises BlockingIOError. ``shared`` is a reader's: the existing
-    lock file, opened read-only (a read-only state directory allows it), locked against those changes only;
-    with no lock file, nothing has changed the pairing under one, and nothing is locked. Yields the descriptor
-    that holds the lock (None: nothing locked), open until the block ends."""
+    Without ``blocking``, a lock held elsewhere raises BlockingIOError; with ``timeout``, one still held elsewhere
+    after that many seconds does. ``shared`` is a reader's: the existing lock file, opened read-only (a read-only
+    state directory allows it), locked against those changes only; with no lock file, nothing has changed the
+    pairing under one, and nothing is locked. Yields the descriptor that holds the lock (None: nothing locked),
+    open until the block ends."""
     directory = directory or state_dir()
     if shared:
         try:
@@ -278,7 +280,18 @@ def owner_lock(directory: Path | None = None, blocking: bool = True, shared: boo
         fd = os.open(directory / OWNER_LOCK_FILE, os.O_RDWR | os.O_CREAT, 0o600)
         mode = fcntl.LOCK_EX
     try:
-        fcntl.flock(fd, mode if blocking else mode | fcntl.LOCK_NB)
+        if timeout is None:
+            fcntl.flock(fd, mode if blocking else mode | fcntl.LOCK_NB)
+        else:
+            deadline = time.monotonic() + timeout
+            while True:
+                try:
+                    fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
         yield fd
     finally:
         os.close(fd)   # and with it the lock
@@ -298,14 +311,20 @@ def forget_owner(directory: Path | None = None, *, pairing: dict | None = None, 
         return _forget_locked(directory, pairing)
 
 
-def reject(pairing: dict, directory: Path | None = None, *, blocking: bool = True) -> bool | None:
+def reject(pairing: dict, directory: Path | None = None, *, blocking: bool = True,
+           hold: bool = False) -> bool | None:
     """A pairing the Muse removed or revoked, in one owner transaction: if it is still the one saved, marked
     (mark_rejected()), so it is never used again across restarts, then its owner forgotten as forget_owner()
     does; the mark goes last, with the rest. True if none is saved (nothing of it left: a removal heard twice);
-    False, touching nothing, if another pairing is saved now; None, touching nothing, if the saved one can't be
-    read (still to do). A mark that can't be written (no
-    room for it) still lets the removal, which needs none, go on. Without ``blocking``, an owner lock held
-    elsewhere raises BlockingIOError."""
+    False, touching nothing, if another pairing is saved now; None, touching nothing, if the saved one, or the
+    state directory, can't be read (still to do). A mark that can't be written (no room for it) still lets the
+    removal, which needs none, go on. Without ``blocking``, an owner lock held elsewhere raises BlockingIOError.
+
+    ``hold``: the Muse API refused the refresh token of a token rotation cut short (``rotation_journaled()``). The
+    pairing's record is also set aside as the device's id alone (HELD_PAIRING_FILE), so it can be told from a
+    revocation, when that note can be written. Nothing uses it: the refused tokens are gone, and a new pairing or an
+    unpair removes it. A note there already is this pairing's (any other owner's went with that owner), so a
+    removal tried again without ``hold`` keeps it."""
     directory = directory or state_dir()
     try:
         os.stat(directory)
@@ -330,60 +349,34 @@ def reject(pairing: dict, directory: Path | None = None, *, blocking: bool = Tru
             return False
         with contextlib.suppress(OSError):
             mark_rejected(pairing, directory)
-        return _forget_locked(directory, None)
+        if hold:
+            held = {key: pairing[key] for key in _HELD_FIELDS if key in pairing}
+            held["held_at"] = int(time.time())
+            # Only a note: a write that fails (a full disk) never keeps the refused pairing, which the removal below
+            # removes all the same.
+            with contextlib.suppress(OSError):
+                save_json(HELD_PAIRING_FILE, held, directory)
+        return _forget_locked(directory, None, keep=(HELD_PAIRING_FILE,))
 
 
-def _forget_locked(directory: Path, pairing: dict | None) -> bool:
+def _forget_locked(directory: Path, pairing: dict | None, keep: tuple[str, ...] = ()) -> bool:
     if pairing is not None and load_json(PAIRING_FILE, directory) != pairing:
         return False
     if _owned(directory):
-        _forget_owner_locked(directory)
+        _forget_owner_locked(directory, keep=keep)
     else:
         _drop_pending_report(directory)
         delete_json(_NEXT_PAIRING_FILE, directory)   # a new pairing a cut stopped writing
         _drop_pairing_copies(directory)
-        _drop_rotation_records(directory)
+        _drop_rotation_records(directory, keep=keep)
         delete_json(PAIRING_FILE, directory)
         with contextlib.suppress(OSError):   # its removal lasts through a power loss, where a directory syncs
             _sync_dir(directory)
     return True
 
 
-def hold_pairing(pairing: dict, directory: Path | None = None) -> bool:
-    """Unpair after the Muse API refused the refresh token of a token rotation cut short (``rotation_journaled()``):
-    as forget_owner(pairing=...) does, the device ends up unpaired, except that the pairing's record is set aside
-    as the device's id alone (HELD_PAIRING_FILE), so it can be told from a revocation, when that note can be written,
-    and the pairing is marked removed first (mark_rejected()), as reject() does. Nothing uses it: the refused tokens
-    are gone, and a new pairing or an unpair removes it. False, with nothing changed, when the device was paired
-    again meanwhile."""
-    directory = directory or state_dir()
-    if not directory.is_dir():
-        return True
-    with owner_lock(directory):
-        if load_json(PAIRING_FILE, directory) != pairing:
-            return False
-        # Marked first, as reject() does: never used again across restarts while this cleanup hasn't gone through.
-        with contextlib.suppress(OSError):
-            mark_rejected(pairing, directory)
-        held = {key: pairing[key] for key in _HELD_FIELDS if key in pairing}
-        held["held_at"] = int(time.time())
-        # Only a note: a write that fails (a full disk) never keeps the refused pairing, which the unpair below
-        # removes all the same.
-        with contextlib.suppress(OSError):
-            save_json(HELD_PAIRING_FILE, held, directory)
-        if _owned(directory):
-            _forget_owner_locked(directory, keep=(HELD_PAIRING_FILE,))
-        else:
-            _drop_pending_report(directory)
-            delete_json(_NEXT_PAIRING_FILE, directory)
-            _drop_pairing_copies(directory)
-            delete_json(ROTATION_FILE, directory)
-            delete_json(PAIRING_FILE, directory)
-    return True
-
-
 def held_pairing(directory: Path | None = None) -> dict | None:
-    """The record hold_pairing() set aside, while the device hasn't been paired again or unpaired since."""
+    """The record reject(hold=True) set aside, while the device hasn't been paired again or unpaired since."""
     return load_json(HELD_PAIRING_FILE, directory)
 
 
@@ -419,20 +412,21 @@ def end_rotation(directory: Path | None = None) -> None:
         delete_json(ROTATION_FILE, directory)
 
 
-def _drop_rotation_records(directory: Path) -> None:
-    """The rotation's journal and a held pairing, the last owner's: in a directory this package didn't make, which
-    no sweep empties."""
+def _drop_rotation_records(directory: Path, keep: tuple[str, ...] = ()) -> None:
+    """The rotation's journal and a held pairing (unless kept), the last owner's: in a directory this package
+    didn't make, which no sweep empties."""
     delete_json(ROTATION_FILE, directory)
-    delete_json(HELD_PAIRING_FILE, directory)
+    if HELD_PAIRING_FILE not in keep:
+        delete_json(HELD_PAIRING_FILE, directory)
 
 
 def pairing_is(owner: object) -> bool:
-    """Whether the pairing saved now is still that owner's (pairing_owner()): what anything acting for an owner (a
-    session's sends and commands, a voice call's audio) asks at the moment it acts. Can't tell: as if gone."""
-    try:
-        return pairing_owner(load_json(PAIRING_FILE)) == owner
-    except OSError:
-        return False
+    """Whether the pairing saved now is still that owner's (pairing_owner()), read as every reader reads it
+    (pairing_state()): what anything acting for an owner (a session's sends and commands, a voice call's audio)
+    asks at the moment it acts. One the Muse removed (its mark matches, its cleanup not done yet) is nobody's, and
+    one that can't be told (a failed read, a mark that can't be read) is as if gone."""
+    state, pairing = pairing_state()
+    return state not in (REJECTED, UNCLEAR) and pairing_owner(pairing) == owner
 
 
 def pairing_owner(pairing: object) -> object:
