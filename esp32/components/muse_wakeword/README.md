@@ -85,6 +85,20 @@ model's weights in flash. Then run `>wake.on` and say "Hey Muse". `@wake`
 and the `muse_wake`/`ww` logs show the flow; after 15 s of listening the
 runner logs its timing and heap.
 
+Muse answers a voice note in text, shown as captions in silence. For spoken
+answers, add `MUSE_CALLS=1`
+(`MUSE_WAKEWORD=1 MUSE_CALLS=1 tools/muse/board.sh build|flash <board>`,
+`devices/sdkconfig.muse-realtime-voice`): with `CONFIG_MUSE_WAKEWORD_STARTS_CALL`
+a wake asks for a hands-free call (`muse_input_call()`) in place of the note,
+and Muse speaks in the call. The mic is shut while Muse is audible, the
+runner is paused for the call like for a held talk button, and the call ends
+on a press, after `CONFIG_MUSE_REALTIME_VOICE_IDLE_S` quiet seconds or at the
+length limit. The guard differs from the note's: a call starts at the wake,
+not once speech follows it, so a false trigger streams the mic until the call
+ends. A call that can't start (the passcode keypad is up) falls back to the
+note. Measured on a SenseCAP Watcher: wake to a live call in 1.1 s, with
+`link.register` still sent.
+
 Over serial:
 
 ```text

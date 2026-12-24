@@ -522,6 +522,14 @@ sleeps, so battery life is much shorter.
 [`components/muse_wakeword/README.md`](components/muse_wakeword/README.md)
 has the details and costs.
 
+Muse answers a voice note in text, so a wake-word note gets captions in
+silence. To have Muse answer aloud, add `MUSE_CALLS=1`
+(`MUSE_WAKEWORD=1 MUSE_CALLS=1 tools/muse/board.sh build|flash <board>`): the
+build adds live voice calls and "Hey Muse" starts a hands-free call, in which
+Muse speaks, in place of a note. The call starts at the wake rather than once
+speech follows it, so a false wake streams the microphone to Muse until the
+call ends, after the idle limit. It's off in every board overlay.
+
 On the screenless reSpeaker XVF3800 the profile compiles the wake word in,
 and listening is turned on over USB: the web flasher's Device settings, or
 `wake.on` on the console (its [setup guide](devices/seeed-respeaker-xvf3800.md) has the details).

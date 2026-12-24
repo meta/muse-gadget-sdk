@@ -31,6 +31,9 @@
 # for a board that has one) in build-muse-<profile>-camera/.
 # MUSE_WAKEWORD=1 adds devices/sdkconfig.muse-wakeword (the "Hey Muse" wake
 # word) in build-muse-<profile>-wakeword/.
+# MUSE_CALLS=1 adds devices/sdkconfig.muse-realtime-voice (live voice calls,
+# where Muse speaks its replies; with MUSE_WAKEWORD=1 a wake starts one) in
+# build-muse-<profile>[-wakeword]-calls/. Wi-Fi profiles only.
 # MUSE_POWER_TEST=1 adds the board's diagnostic overlay and a -power-test suffix.
 # MUSE_APPS=1 adds devices/sdkconfig.muse-apps (WebAssembly apps: app.run) in
 # build-muse-<profile>-apps/.
@@ -176,6 +179,11 @@ if [ -n "${MUSE_CAMERA:-}" ]; then
 fi
 if [ -n "${MUSE_WAKEWORD:-}" ]; then
     B=$B-wakeword; defaults="$defaults;devices/sdkconfig.muse-wakeword"
+fi
+if [ -n "${MUSE_CALLS:-}" ]; then
+    # Live calls over the Wi-Fi voice session; the BLE profiles have their own (CONFIG_MUSE_GADGET_BLE_LIVE_CALL).
+    [ -z "${gadget:-}" ] && [ -z "${extra:-}" ] || { echo "MUSE_CALLS is live calls over Wi-Fi: build $board's Wi-Fi profile" >&2; exit 2; }
+    B=$B-calls; defaults="$defaults;devices/sdkconfig.muse-realtime-voice"
 fi
 if [ -n "${MUSE_HID:-}" ]; then
     B=$B-hid; defaults="$defaults;devices/sdkconfig.muse-hid"

@@ -1065,6 +1065,14 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   board's press gestures, the StopWatch's push-to-talk ones included: for a
   device's own wake word, say. Ask for one with `muse_input_call()` (any
   task), which also wakes the screen and a voice task resting on battery.
+  On the full UI `CONFIG_MUSE_WAKEWORD_STARTS_CALL` (off by default;
+  `MUSE_WAKEWORD=1 MUSE_CALLS=1 tools/muse/board.sh build|flash <board>`,
+  `devices/sdkconfig.muse-realtime-voice`) makes the wake word ask for one in
+  place of a voice note (`muse_wakeword_glue.c`), so Muse answers aloud: a
+  voice note's reply is a caption in silence. The call starts at the wake, not
+  once speech follows it, so a false wake streams the mic until the call ends
+  (the idle limit); one that can't start (the passcode keypad) falls back to
+  the note. Tested on the SenseCAP Watcher.
   A locked gadget starts no call: the keypad opens with "Unlock to call", as
   for a call press. The call takes the speaker from a client's playback. One that comes while
   the voice task is busy (a voice-note reply, which stops for it as for a

@@ -257,6 +257,16 @@ static void tick(const muse_wakeword_input_t *in)
         s_capture_chunks++;
     }
     if (before == MUSE_WW_IDLE && now == MUSE_WW_ARMED) {
+#if CONFIG_MUSE_WAKEWORD_STARTS_CALL
+        /* Muse speaks its replies in a call only: a voice note's reply is a caption in silence. So a wake asks for a
+         * hands-free call, and nothing is captured here. A call that can't start (the passcode keypad is up) falls
+         * back to the note below. */
+        if (muse_input_call()) {
+            ESP_LOGI(TAG, "wake heard (runner=%s), starting a hands-free call", muse_wakeword_runner_kind());
+            muse_wakeword_core_abort(&s_core);
+            return;
+        }
+#endif
         ESP_LOGI(TAG, "wake heard (runner=%s), listening for speech", muse_wakeword_runner_kind());
         s_armed_us = esp_timer_get_time();
         s_arm_gen = atomic_load(&s_disables);

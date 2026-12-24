@@ -215,6 +215,39 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertIn("if (wake_triggered && !wake_word_turn_wanted()) break;", record)
         self.assertIn("CONFIG_MUSE_WAKEWORD_END_SILENCE_MS", record)
 
+    def test_a_wake_asks_for_a_call_only_when_built_to(self):
+        # Muse speaks its replies in a call, not to a voice note. The wake word starts a call only when the build
+        # asks for it (a false wake then streams the mic until the call ends, where a note needs speech first).
+        kconfig = read("components", "muse_wakeword", "Kconfig")
+        block = kconfig[kconfig.index("config MUSE_WAKEWORD_STARTS_CALL") :]
+        block = block[: block.index("help")]
+        self.assertIn("depends on MUSE_ENABLED && MUSE_REALTIME_VOICE", block)
+        self.assertIn("default n", block)
+        glue = code(read("components", "muse", "muse_wakeword_glue.c"))
+        tick = c_function(glue, "static void tick(const muse_wakeword_input_t *in)")
+        guarded = tick[tick.index("#if CONFIG_MUSE_WAKEWORD_STARTS_CALL") : tick.index("#endif")]
+        self.assertIn("if (muse_input_call()) {", guarded)
+        self.assertIn("muse_wakeword_core_abort(&s_core);", guarded)   # nothing is captured for the call
+        self.assertIn("return;", guarded)
+        # A call that can't start (the passcode keypad) falls through to the note, caption and all.
+        self.assertLess(tick.index("#endif"), tick.index("listening for speech"))
+        self.assertLess(tick.index("#endif"), tick.index("HEY MUSE HEARD - SPEAK NOW"))
+        # Only the calls overlay turns it on, never a board overlay or the defaults.
+        enabling = sorted(p.name for p in (ROOT / "devices").glob("sdkconfig.*")
+                          if re.search(r"(?m)^CONFIG_MUSE_WAKEWORD_STARTS_CALL=y$", p.read_text()))
+        self.assertEqual(enabling, ["sdkconfig.muse-realtime-voice"])
+        for defaults in ROOT.glob("sdkconfig.defaults*"):
+            self.assertNotIn("CONFIG_MUSE_WAKEWORD_STARTS_CALL", defaults.read_text())
+        self.assertRegex(read("devices", "sdkconfig.muse-realtime-voice"), r"(?m)^CONFIG_MUSE_REALTIME_VOICE=y$")
+        # board.sh: MUSE_CALLS=1, after the wake word's overlays, Wi-Fi profiles only.
+        script = read("tools", "muse", "board.sh")
+        calls = script[script.index('if [ -n "${MUSE_CALLS:-}" ]; then') :]
+        calls = calls[: calls.index("\nfi\n")]
+        self.assertIn("devices/sdkconfig.muse-realtime-voice", calls)
+        self.assertIn('[ -z "${gadget:-}" ] && [ -z "${extra:-}" ]', calls)
+        self.assertLess(script.index('if [ -n "${MUSE_WAKEWORD:-}" ]; then'),
+                        script.index('if [ -n "${MUSE_CALLS:-}" ]; then'))
+
 
 if __name__ == "__main__":
     unittest.main()
