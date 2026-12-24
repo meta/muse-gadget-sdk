@@ -226,12 +226,12 @@ class WakeWordConfigTest(unittest.TestCase):
         glue = code(read("components", "muse", "muse_wakeword_glue.c"))
         tick = c_function(glue, "static void tick(const muse_wakeword_input_t *in)")
         guarded = tick[tick.index("#if CONFIG_MUSE_WAKEWORD_STARTS_CALL") : tick.index("#endif")]
-        self.assertIn("if (muse_input_call()) {", guarded)
-        self.assertIn("muse_wakeword_core_abort(&s_core);", guarded)   # nothing is captured for the call
-        self.assertIn("return;", guarded)
-        # A call that can't start (the passcode keypad) falls through to the note, caption and all.
-        self.assertLess(tick.index("#endif"), tick.index("listening for speech"))
-        self.assertLess(tick.index("#endif"), tick.index("HEY MUSE HEARD - SPEAK NOW"))
+        # The wake's own ask, with the generation it was heard in; nothing is captured for the call, and nothing
+        # falls back to the note (a locked gadget starts neither): the block always returns.
+        self.assertIn("muse_input_call_wake(s_listen_gen)", guarded)
+        self.assertIn("muse_wakeword_core_abort(&s_core);", guarded)
+        self.assertTrue(guarded.rstrip().endswith("return;"), guarded)
+        # What it does is test_muse_wakeword's WakeWordCallGlue and test_muse_ptt_ui's 350-356.
         # Only the calls overlay turns it on, never a board overlay or the defaults.
         enabling = sorted(p.name for p in (ROOT / "devices").glob("sdkconfig.*")
                           if re.search(r"(?m)^CONFIG_MUSE_WAKEWORD_STARTS_CALL=y$", p.read_text()))

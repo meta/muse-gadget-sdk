@@ -1071,8 +1071,12 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   place of a voice note (`muse_wakeword_glue.c`), so Muse answers aloud: a
   voice note's reply is a caption in silence. The call starts at the wake, not
   once speech follows it, so a false wake streams the mic until the call ends
-  (the idle limit); one that can't start (the passcode keypad) falls back to
-  the note. Tested on the SenseCAP Watcher.
+  (the idle limit in quiet, the length limit while speech keeps it going).
+  The wake's ask (`muse_input_call_wake()`) carries the disable generation:
+  turning listening off (Settings, `wake.off`, Muse's `wakeword.disable`)
+  drops the call wherever it waits to start and hangs it up once it runs, as
+  for a hands-free note. A wake on a locked gadget starts no note in the call's
+  place. Tested on the SenseCAP Watcher.
   A locked gadget starts no call: the keypad opens with "Unlock to call", as
   for a call press. The call takes the speaker from a client's playback. One that comes while
   the voice task is busy (a voice-note reply, which stops for it as for a

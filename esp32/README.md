@@ -528,7 +528,9 @@ silence. To have Muse answer aloud, add `MUSE_CALLS=1`
 build adds live voice calls and "Hey Muse" starts a hands-free call, in which
 Muse speaks, in place of a note. The call starts at the wake rather than once
 speech follows it, so a false wake streams the microphone to Muse until the
-call ends, after the idle limit. It's off in every board overlay.
+call ends: after the idle limit in a quiet room, up to the length limit while
+speech keeps it going. Turning listening off hangs the call up. It's off in
+every board overlay.
 
 On the screenless reSpeaker XVF3800 the profile compiles the wake word in,
 and listening is turned on over USB: the web flasher's Device settings, or

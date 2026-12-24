@@ -530,8 +530,8 @@ def copy_tree(dest):
 # board.sh's build options, in the order it adds their build directory suffixes. Keep it in step with
 # board.sh: test_profile_env_follows_board_sh runs board.sh's own code to check it.
 PROFILE_ENV = (("MUSE_VIDEO", "-video"), ("MUSE_CAMERA", "-camera"), ("MUSE_WAKEWORD", "-wakeword"),
-               ("MUSE_HID", "-hid"), ("MUSE_APPS", "-apps"), ("MUSE_CJK", "-cjk"), ("MUSE_MIRROR", "-mirror"),
-               ("MUSE_AVATAR_RENDERING", "-avatar-rendering"), ("MUSE_BENCH", "-bench"),
+               ("MUSE_CALLS", "-calls"), ("MUSE_HID", "-hid"), ("MUSE_APPS", "-apps"), ("MUSE_CJK", "-cjk"),
+               ("MUSE_MIRROR", "-mirror"), ("MUSE_AVATAR_RENDERING", "-avatar-rendering"), ("MUSE_BENCH", "-bench"),
                ("MUSE_POWER_TEST", "-power-test"))
 
 
