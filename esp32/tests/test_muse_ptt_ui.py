@@ -823,6 +823,16 @@ int main(void)
         self.run_case('voice', 85)
         self.run_case('voice', 85, board=0)
 
+    def test_a_wake_words_call_never_opens_the_mic_once_listening_is_off(self):
+        # The wake's ask carries its disable generation: once listening is turned off since (Settings, wake.off,
+        # Muse's wakeword.disable), the call is dropped queued (350), kept (351), asked for mid-reply (352: no reply
+        # stops for it) or waiting for Wi-Fi (353), and hung up running (354). Any other call runs on (355), and a
+        # wake's own with listening on starts (356).
+        for board in (1, 0):
+            for scenario in range(350, 357):
+                with self.subTest(board=board, scenario=scenario):
+                    self.run_case('voice', scenario, board=board)
+
     def test_a_call_asked_for_while_wifi_naps_waits_for_it_bounded(self):
         for scenario in (219, 220, 222, 223, 224, 225, 226, 227, 228, 229):
             with self.subTest(scenario=scenario):
