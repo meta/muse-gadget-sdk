@@ -34,10 +34,12 @@ def encode_chunks(data: bytes, mtu: int = DEFAULT_ATT_MTU) -> list[bytes]:
     """Split ``data`` into framed packets that fit one notification at ``mtu``."""
     notify_max = min(mtu - 3 if mtu > 3 else 20, MAX_PACKET_BYTES)
     usable = notify_max - HEADER_BYTES
+    if usable <= 0:
+        raise ValueError(f"ATT MTU {mtu} leaves no room for a chunk payload")
+    total = max(1, (len(data) + usable - 1) // usable)
+    if total > MAX_CHUNKS:
+        raise ValueError(f"message needs {total} chunks (max {MAX_CHUNKS})")
     fragments = [data[i:i + usable] for i in range(0, len(data), usable)] or [b""]
-    if len(fragments) > MAX_CHUNKS:
-        raise ValueError(f"message needs {len(fragments)} chunks (max {MAX_CHUNKS})")
-    total = len(fragments)
     return [bytes([CHUNK_MAGIC, i, total]) + frag for i, frag in enumerate(fragments)]
 
 
