@@ -32,12 +32,22 @@ EXIT_TRUST_STORE = 78
 WAKE_SPEECH_TIMEOUT = 5.0
 
 
+def _pair_timeout(value: str) -> int:
+    seconds = int(value)
+    if seconds <= 0:
+        raise argparse.ArgumentTypeError("setup timeout must be positive")
+    return seconds
+
+
 def _setup_open(window: SetupWindow) -> None:
     if not window.has_sdk_token:
         print("No SDK token yet. Get one at gadgets.muse.ai and run "
               "`bash install.sh --sdk-token mgst_…`; gadgets without one will stop pairing.",
               file=sys.stderr)
-    print(f"Setup open for {window.timeout_s // 60} minutes. In the Muse app, add a device")
+    minutes, seconds = divmod(window.timeout_s, 60)
+    duration = " ".join(f"{n} {unit}" + ("s" if n != 1 else "")
+                        for n, unit in ((minutes, "minute"), (seconds, "second")) if n)
+    print(f"Setup open for {duration}. In the Muse app, add a device")
     print(f"and choose {window.ble_name}.")
 
 
@@ -518,7 +528,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     pair_parser = sub.add_parser("pair", help="open Bluetooth setup so the Muse app can pair")
-    pair_parser.add_argument("--timeout", type=int, default=SETUP_WINDOW_S,
+    pair_parser.add_argument("--timeout", type=_pair_timeout, metavar="SECONDS", default=SETUP_WINDOW_S,
                              help="seconds to keep setup open (default: %(default)s)")
     pair_parser.add_argument("--force", action="store_true", help="pair even if already paired")
     pair_parser.set_defaults(func=cmd_pair)
