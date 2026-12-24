@@ -8702,6 +8702,79 @@ static void test_held_turn(void)
            "end: recording on as the clip queue stops fitting, or with none past a retry challenge's bound, then live "
            "whole; ended, the queue turned off: live at push-to-talk on, or discarded and counted once at its own "
            "bound\n");
+
+    /* (m) A token proof challenge between the held turn's begin and its capture's (the press's first 250 ms, after its
+     * button_down, before live_begin_fmt), no clip queue (as on a board with none): the turn isn't over, so the
+     * challenge gives it no bound of its own. It records on, whole, 3.5 s past the challenge, and its own bound starts
+     * at its end. m=0: the client never gets ready: kept 1 ms before that bound, discarded and counted once at it, and
+     * nothing of it after a later proof. m=1: the client proven and ready after the recording: live whole. */
+    for (int m = 0; m < 2; m++) {
+        int fail0 = failures;
+        uint8_t cmac[32];
+        unhex(PROOF_VECTORS[0].cmac, cmac, 32);
+        ht_setup(&p, false);
+        mg_proto_subscribe(&p, MG_CH_CONTROL, true);   /* the burst: subscribed, no proof, push-to-talk off */
+        mg_proto_subscribe(&p, MG_CH_DATA, true);
+        now = 1800000 + (uint32_t)m * 100000;
+        CHECK(mg_proto_held_turn_begin(&p, 1700000000000ull) && mg_proto_gesture(&p, mg_gesture_button_down));
+        now += 100;
+        og_challenge(&p);   /* the press not a turn yet */
+        uint32_t challenged = now;
+        CHECK(mg_proto_held_turn(&p) && !p.capq.ht_stale_armed && !p.capq.stale_armed);
+        now += 150;
+        mg_audio_format_t sbc;
+        CHECK(mg_codec_format(mg_data_type_audio_sbc, &sbc) && mg_proto_live_begin_fmt(&p, &sbc));
+        uint32_t frames = 0;
+        for (; frames < 440; frames++) {   /* 3.52 s */
+            cs_frame(f, frames);
+            if (!mg_proto_send_data(&p, f, 60)) {
+                break;
+            }
+            now += 8;
+            mg_proto_capture_pump(&p);   /* the worker's rounds */
+        }
+        CHECK(frames == 440 && (int32_t)(now - (challenged + MG_OUTPUT_STALE_MS)) > 0 && p.live &&
+              mg_proto_held_turn(&p) && !mg_proto_held_turn_queueable(&p) && !p.capq.ht_stale_armed &&
+              !mg_proto_held_turn_stale_due(&p, now) && p.capq.proof_stale == 0 &&
+              mg_proto_held_turn_bytes(&p) == 440 * 60);
+        uint32_t ended = now;
+        og_end(&p);
+        CHECK(mg_proto_held_turn(&p) && p.capq.ht_stale_armed && p.capq.ht_stale_at == ended + MG_OUTPUT_STALE_MS);
+        if (m == 0) {
+            now = ended + MG_OUTPUT_STALE_MS - 1;
+            mg_proto_capture_pump(&p);
+            CHECK(mg_proto_held_turn(&p) && p.capq.proof_stale == 0 && !mg_proto_held_turn_stale_due(&p, now) &&
+                  mg_proto_held_turn_stale_due(&p, now + 1));
+            now++;
+            mg_proto_capture_pump(&p);
+            CHECK(!mg_proto_held_turn(&p) && !mg_proto_capture_pending(&p) && p.capq.proof_stale == 1 &&
+                  p.capq.proof_stale_bytes == 440 * 60);
+            CHECK(mg_proto_take_output_note(&p, &bytes) == MG_OUT_NOTE_STALE && bytes == 440 * 60);
+            now += 1000;
+            og_prove(&p, true);
+            write_hex(&p, MG_CH_CONTROL, "41 02 01");
+            mg_proto_capture_pump(&p);
+            CHECK(og_result_at(true) >= 0 && cs_rx_len == 0 && !strcmp(cs_marks(0), "") && p.capq.proof_stale == 1);
+        } else {
+            now += 100;
+            proof_write(&p, mg_token_proof_confirm, cmac, 32);   /* the challenge's confirm */
+            write_hex(&p, MG_CH_CONTROL, "41 02 01");            /* push-to-talk on: ready */
+            mg_proto_capture_pump(&p);
+            CHECK(og_result_at(true) >= 0 && !mg_proto_held_turn(&p) && cs_frames_are(0, 440) &&
+                  !strcmp(cs_marks(0), "D@0 U@26400 S@26400") && !mg_proto_capture_pending(&p) &&
+                  p.capq.proof_stale == 0);
+        }
+        if (failures != fail0) {
+            fprintf(stderr,
+                    "  (m=%d) %u frames taken; rx %zu, marks: %s; proof_stale %u (%u bytes); held turn %d live %d\n", m,
+                    (unsigned)frames, cs_rx_len, cs_marks(0), (unsigned)p.capq.proof_stale,
+                    (unsigned)p.capq.proof_stale_bytes, mg_proto_held_turn(&p), p.live);
+        }
+        mg_proto_disconnect(&p);
+    }
+    printf("held turn, a challenge before its capture began, no clip queue: no bound for it while it records (3.5 s, "
+           "whole); its own from its end: kept 1 ms before it, discarded and counted once at it, or live whole once "
+           "the client is ready\n");
     if (!failures) printf("PASS held live turn\n");
 }
 

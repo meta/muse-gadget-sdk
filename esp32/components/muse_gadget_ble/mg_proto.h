@@ -477,7 +477,8 @@ typedef struct {
      * the link takes it, however long that takes, and no bound cuts it. Two holds have one each. stale_at: what's
      * queued in front of a held live turn (all of it while there's none), from its capture's end, or from a re-proof's
      * challenge for a capture already over (once: the earliest counts). ht_stale_at: the held live turn's own, from
-     * its end (or such a challenge), unless the clip queue can take it (the queue wins); never the earlier one's. */
+     * its end (or such a challenge once it's over: never before its capture begins nor while it records), unless the
+     * clip queue can take it (the queue wins); never the earlier one's (mg_proto_held_turn_stale_due). */
     bool stale_armed;
     uint32_t stale_at;
     bool ht_stale_armed;
@@ -1019,11 +1020,17 @@ bool mg_proto_has_key(const mg_proto_t *p);
  * mg_proto_held_turn_take: its audio (bytes, its format) copied into out
  * (NULL: discarded), everything it queued removed unsent, the capture closed;
  * what was queued before it stays. The caller writes the clip.
+ * mg_proto_held_turn_stale_due: at t (the protocol's clock) its own staleness
+ * bound has passed, MG_OUTPUT_STALE_MS after its end (never before its
+ * capture begins nor while it records), and the clip queue can't take it: the
+ * next pump discards it whole, unsent (mg_capq_t.ht_stale_at). An earlier
+ * capture's bound in front of it never takes it.
  */
 bool mg_proto_held_turn_begin(mg_proto_t *p, uint64_t unix_ms);
 bool mg_proto_held_turn(const mg_proto_t *p);
 bool mg_proto_held_turn_due(const mg_proto_t *p);
 bool mg_proto_held_turn_queueable(const mg_proto_t *p);
+bool mg_proto_held_turn_stale_due(const mg_proto_t *p, uint32_t t);
 uint32_t mg_proto_held_turn_bytes(const mg_proto_t *p);
 size_t mg_proto_held_turn_take(mg_proto_t *p, uint8_t *out, size_t cap);
 /* The voice task is capturing the held turn (it takes it at the deadline); off: the worker does. */

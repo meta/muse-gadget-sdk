@@ -667,6 +667,9 @@ class MgBleTest(unittest.TestCase):
                              "only by its own end: recording on as the clip queue stops fitting, or with none past a "
                              "retry challenge's bound, then live whole; ended, the queue turned off: live at "
                              "push-to-talk on, or discarded and counted once at its own bound",
+                             "held turn, a challenge before its capture began, no clip queue: no bound for it while "
+                             "it records (3.5 s, whole); its own from its end: kept 1 ms before it, discarded and "
+                             "counted once at it, or live whole once the client is ready",
                              "PASS held live turn"):
                     self.assertIn(line, out)
 

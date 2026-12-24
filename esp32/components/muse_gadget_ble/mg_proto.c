@@ -3896,11 +3896,19 @@ static void stale_arm(mg_proto_t *p)
     }
 }
 
-/* Arms the held live turn's own bound (mg_capq_t.ht_stale_at), once it's over: never while it records. */
+/* The held live turn is over: its capture began (live_begin_fmt set its format) and has ended. Not before it begins
+ * (mg_proto_held_turn_begin to live_begin_fmt, the press not yet a turn: a token proof challenge then bounds nothing of
+ * it), nor while it records. */
+static bool ht_over(const mg_proto_t *p)
+{
+    return p->capq.held_turn && p->capq.ht_fmt.type && !p->live;
+}
+
+/* Arms the held live turn's own bound (mg_capq_t.ht_stale_at) once it's over: never before, nor while it records. */
 static void ht_stale_arm(mg_proto_t *p)
 {
     mg_capq_t *q = &p->capq;
-    if (q->held_turn && !p->live && !q->ht_stale_armed) {
+    if (ht_over(p) && !q->ht_stale_armed) {
         q->ht_stale_armed = true;
         q->ht_stale_at = now_ms(p) + MG_OUTPUT_STALE_MS;
     }
@@ -3974,7 +3982,7 @@ static void output_stale_held_turn(mg_proto_t *p)
     if (q->stale_armed && (int32_t)(t - q->stale_at) >= 0) {
         output_stale_before_held_turn(p);
     }
-    if (q->ht_stale_armed && (int32_t)(t - q->ht_stale_at) >= 0 && !mg_proto_held_turn_queueable(p)) {
+    if (mg_proto_held_turn_stale_due(p, t)) {
         uint32_t bytes = mg_proto_held_turn_bytes(p);
         q->proof_stale++;
         q->proof_stale_bytes += bytes;
@@ -4066,7 +4074,8 @@ static void proof_challenge(mg_proto_t *p, const uint8_t *a, size_t n)
     if (p->cfg.output_proof && !mg_proto_output_bench(p)) {
         /* What a capture that ended before this re-proof still has going out is held from here: in front of a held
          * live turn, whether or not the turn still records (all of it while there's none and nothing records). A
-         * held turn already over keeps its own bound (from its end; from here if it had none). */
+         * held turn already over keeps its own bound (from its end; from here if it had none); one not over yet (its
+         * capture not begun, or still recording) has none until its end (ht_stale_arm). */
         if (p->capq.held_turn ? ht_front_pending(&p->capq) : !p->live && mg_proto_capture_pending(p)) {
             stale_arm(p);
         }
@@ -5772,6 +5781,13 @@ bool mg_proto_held_turn_queueable(const mg_proto_t *p)
         }
     }
     return mg_queue_fits(p->cfg.queue, mg_proto_held_turn_bytes(p) + MG_HELD_TURN_QUEUE_ROOM);
+}
+
+bool mg_proto_held_turn_stale_due(const mg_proto_t *p, uint32_t t)
+{
+    const mg_capq_t *q = &p->capq;
+    return q->held_turn && q->ht_stale_armed && (int32_t)(t - q->ht_stale_at) >= 0 &&
+           !mg_proto_held_turn_queueable(p);
 }
 
 void mg_proto_held_turn_voice(mg_proto_t *p, bool on)

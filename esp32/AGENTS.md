@@ -1950,7 +1950,9 @@ its constants.
   notwithstanding, the worker looking every 20 ms while a hold is
   armed, and before any release). Output released before its bound drains as
   the link takes it, however long that takes: no bound cuts it. A held live
-  turn (below) has its own bound, from its own end; an earlier capture's
+  turn (below) has its own bound, from its own end, never before its capture
+  begins or while it records (a re-proof's challenge then sets none;
+  `mg_proto_held_turn_stale_due()`); an earlier capture's
   bound discards only what's queued in front of the turn, recording or not,
   and taking the turn (the clip queue, a cut, a mute) leaves that bound as it
   was (`mg_capq_t.stale_at`). **A client's start_mic before the
