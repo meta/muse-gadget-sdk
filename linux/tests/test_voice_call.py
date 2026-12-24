@@ -506,6 +506,54 @@ def test_wav_read_checks_declared_length(tmp_path, missing):
         assert asyncio.run(read()) == [FRAME_BYTES, 6]
 
 
+@pytest.mark.parametrize("placeholder", [0xFFFFFFFF, 0x7FFFFFFF])
+@pytest.mark.parametrize("payload_bytes", [0, FRAME_BYTES, FRAME_BYTES + 6, FRAME_BYTES + 1])
+def test_wav_read_unknown_length(tmp_path, placeholder, payload_bytes):
+    source = tmp_path / "stream.wav"
+    # An odd-sized metadata chunk with padding ensures the data header is not
+    # assumed to start at byte 36.
+    fmt = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 1, 24000, 48000, 2, 16)
+    junk = struct.pack("<4sI", b"JUNK", 1) + b"x\0"
+    payload = bytes((i % 251 for i in range(payload_bytes)))
+    source.write_bytes(
+        struct.pack("<4sI4s", b"RIFF", placeholder, b"WAVE")
+        + fmt + junk + struct.pack("<4sI", b"data", placeholder) + payload
+    )
+
+    async def read():
+        audio = WavAudio(source, tmp_path / "output.wav")
+        try:
+            return b"".join([frame async for frame in audio.frames()])
+        finally:
+            audio.close()
+
+    if payload_bytes % 2:
+        with pytest.raises(ValueError, match="truncated input WAV"):
+            asyncio.run(read())
+    else:
+        assert asyncio.run(read()) == payload
+
+
+@pytest.mark.parametrize("declared", [0xFFFFFFFE, 0x7FFFFFFE])
+def test_wav_read_large_declared_length_is_not_placeholder(tmp_path, declared):
+    source = tmp_path / "large.wav"
+    fmt = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 1, 24000, 48000, 2, 16)
+    source.write_bytes(
+        struct.pack("<4sI4s", b"RIFF", 0xFFFFFFFF, b"WAVE")
+        + fmt + struct.pack("<4sI", b"data", declared) + bytes(6)
+    )
+
+    async def read():
+        audio = WavAudio(source, tmp_path / "output.wav")
+        try:
+            return [frame async for frame in audio.frames()]
+        finally:
+            audio.close()
+
+    with pytest.raises(ValueError, match="truncated input WAV"):
+        asyncio.run(read())
+
+
 def test_wav_output_cannot_truncate_hardlinked_input(tmp_path):
     import os
 

@@ -37,6 +37,23 @@ from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, MAX_PLAYBACK_BYTES
 PLAYBACK_QUEUE_BYTES = 8 * FRAME_BYTES
 
 
+def _has_unknown_wav_length(stream) -> bool:
+    """Check the exact RIFF data size, not the rounded PCM frame count."""
+    position = stream.tell()
+    try:
+        stream.seek(12)  # RIFF size and WAVE form type, already validated by wave.
+        while True:
+            header = stream.read(8)
+            if len(header) != 8:
+                return False
+            name, size = struct.unpack("<4sI", header)
+            if name == b"data":
+                return size in (0xFFFFFFFF, 0x7FFFFFFF)
+            stream.seek(size + (size & 1), os.SEEK_CUR)
+    finally:
+        stream.seek(position)
+
+
 class WavAudio:
     def __init__(self, input_path, output_path) -> None:
         input_file, output_file = Path(input_path), Path(output_path)
@@ -45,10 +62,18 @@ class WavAudio:
             raise ValueError("input and output WAV paths must differ")
         self._files = ExitStack()
         try:
-            self._input = self._files.enter_context(wave.open(str(input_path), "rb"))
+            input_stream = self._files.enter_context(input_file.open("rb"))
+            self._input = self._files.enter_context(wave.open(input_stream, "rb"))
             if (self._input.getnchannels(), self._input.getsampwidth(),
                     self._input.getframerate(), self._input.getcomptype()) != (1, 2, SAMPLE_RATE, "NONE"):
                 raise ValueError("input WAV must be uncompressed PCM16LE mono 24 kHz")
+            # For PCM16, getnframes() rounds down an odd size. Check the raw
+            # data size only for possible streaming placeholders, so a large
+            # but genuinely declared even length still receives validation.
+            self._unknown_length = (
+                self._input.getnframes() in (0x7FFFFFFF, 0x3FFFFFFF)
+                and _has_unknown_wav_length(input_stream)
+            )
             self._output = self._files.enter_context(wave.open(str(output_path), "wb"))
             self._output.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
         except BaseException:
@@ -57,6 +82,14 @@ class WavAudio:
 
     async def frames(self):
         while True:
+            if self._unknown_length:
+                data = self._input.readframes(FRAME_SAMPLES)
+                if not data:
+                    return
+                if len(data) % 2:
+                    raise ValueError("truncated input WAV")
+                yield data
+                continue
             remaining = self._input.getnframes() - self._input.tell()
             if not remaining:
                 return
