@@ -3435,6 +3435,14 @@ static bool console_command(char *line, bool whole)
         return true;
     }
 #if CONFIG_MUSE_MOTION_GESTURES
+#if CONFIG_MUSE_SCREEN_ROTATION
+    if (!strcmp(line, "motion.upright")) {
+        int edge = muse_motion_edge();
+        if (edge >= 0) muse_settings_set_upright(edge);
+        muse_motion_status();
+        return true;
+    }
+#endif
     if (!strcmp(line, "motion")) {
         muse_motion_status();
         return true;

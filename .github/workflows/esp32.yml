@@ -360,7 +360,7 @@ jobs:
           # The opt-in "Hey Muse" wake word (not on the web flasher).
           - board: muse-sensecap-watcher-wakeword
             target: esp32s3
-            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-sensecap-watcher;devices/sdkconfig.muse-wakeword"
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-sensecap-watcher;devices/sdkconfig.muse-wakeword;devices/sdkconfig.muse-sensecap-watcher-wakeword"
           - board: muse-waveshare-s3-175c-power-test
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c;devices/sdkconfig.muse-waveshare-s3-175c-power-test"
@@ -518,6 +518,12 @@ jobs:
           - board: muse-waveshare-s3-18-wifi-portal
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-18;devices/sdkconfig.muse-waveshare-s3-18-wifi-portal"
+          - board: muse-waveshare-s3-175-wifi-portal
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175;devices/sdkconfig.muse-waveshare-s3-175-wifi-portal"
+          - board: muse-waveshare-s3-175c-wifi-portal
+            target: esp32s3
+            overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c;devices/sdkconfig.muse-waveshare-s3-175c-wifi-portal"
           - board: muse-m5stack-tab5
             target: esp32p4
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-tab5"

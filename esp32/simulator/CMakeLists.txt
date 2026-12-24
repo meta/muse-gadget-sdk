@@ -374,6 +374,33 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
                 TIMEOUT 30)
         endforeach()
     endforeach()
+    # The S3 1.75C's Display > Orientation (CONFIG_MUSE_SCREEN_ROTATION) at every turn: the Wi-Fi image's face
+    # (its button hints, the speaker, read pages, the heard band) and what holds a turn back, there and on the home.
+    foreach(face classic home)
+        add_executable(muse_orientation_${face}_test tests/orientation_harness.c ${caption_sources})
+        target_include_directories(muse_orientation_${face}_test PRIVATE ${caption_includes})
+        target_link_libraries(muse_orientation_${face}_test PRIVATE ${caption_libraries})
+        target_compile_options(muse_orientation_${face}_test PRIVATE ${caption_compile_options})
+        target_compile_definitions(muse_orientation_${face}_test PRIVATE
+            CONFIG_MUSE_MOTION_GESTURES=1 CONFIG_MUSE_SCREEN_ROTATION=1)
+        if(face STREQUAL "classic")
+            target_compile_definitions(muse_orientation_${face}_test PRIVATE TEST_CLASSIC_FACE=1)
+        else()
+            target_include_directories(muse_orientation_${face}_test BEFORE PRIVATE tests/confirm_fakes)
+        endif()
+        if(MUSE_SIM_SANITIZERS)
+            target_link_options(muse_orientation_${face}_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        endif()
+        add_test(NAME muse_orientation_${face} COMMAND muse_orientation_${face}_test)
+        set(orientation_tests muse_orientation_${face})
+        if(face STREQUAL "classic")
+            add_test(NAME muse_orientation_classic_s3_18 COMMAND muse_orientation_classic_test s3-18)
+            list(APPEND orientation_tests muse_orientation_classic_s3_18)
+        endif()
+        set_tests_properties(${orientation_tests} PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1"
+            TIMEOUT 60)
+    endforeach()
     add_executable(muse_theme_ui_test tests/theme_ui_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_theme.c" "${MUSE_COMPONENT_DIR}/muse_theme_policy.c" "${MUSE_COMPONENT_DIR}/muse_theme_lvgl.c")
     target_include_directories(muse_theme_ui_test PRIVATE ${caption_includes})

@@ -30,7 +30,8 @@
 # MUSE_CAMERA=1 adds devices/sdkconfig.muse-<profile>-camera (camera.capture,
 # for a board that has one) in build-muse-<profile>-camera/.
 # MUSE_WAKEWORD=1 adds devices/sdkconfig.muse-wakeword (the "Hey Muse" wake
-# word) in build-muse-<profile>-wakeword/.
+# word), then the board's devices/sdkconfig.muse-<profile>-wakeword if it has
+# one, in build-muse-<profile>-wakeword/.
 # MUSE_CALLS=1 adds devices/sdkconfig.muse-realtime-voice (live voice calls,
 # where Muse speaks its replies; with MUSE_WAKEWORD=1 a wake starts one) in
 # build-muse-<profile>[-wakeword]-calls/. Wi-Fi profiles only.
@@ -179,6 +180,9 @@ if [ -n "${MUSE_CAMERA:-}" ]; then
 fi
 if [ -n "${MUSE_WAKEWORD:-}" ]; then
     B=$B-wakeword; defaults="$defaults;devices/sdkconfig.muse-wakeword"
+    # A board's own settings for the wake word, when it has them
+    # (devices/sdkconfig.muse-sensecap-watcher-wakeword).
+    [ -f "devices/sdkconfig.muse-$profile-wakeword" ] && defaults="$defaults;devices/sdkconfig.muse-$profile-wakeword"
 fi
 if [ -n "${MUSE_CALLS:-}" ]; then
     # Live calls over the Wi-Fi voice session; the BLE profiles have their own (CONFIG_MUSE_GADGET_BLE_LIVE_CALL).

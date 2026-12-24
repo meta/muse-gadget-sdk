@@ -14,7 +14,9 @@
 
 """"Hey Muse" on the Link voice path (main/wake_word.c): its build and opt-in contract."""
 
+import os
 import re
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -247,6 +249,49 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertIn('[ -z "${gadget:-}" ] && [ -z "${extra:-}" ]', calls)
         self.assertLess(script.index('if [ -n "${MUSE_WAKEWORD:-}" ]; then'),
                         script.index('if [ -n "${MUSE_CALLS:-}" ]; then'))
+
+    def test_watcher_keeps_link_above_the_dma_floor_with_the_wake_word(self):
+        # With the runner's internal RAM a connected session left 14.8 KB of DMA RAM on the Watcher, under the
+        # 16 KB Link waits for before link.register (noise_tunnel_internal.h), so it never registered. The cure is
+        # the board's own: the shared overlay changes no other board's Wi-Fi buffers.
+        floor_kb = int(re.search(r"NOISE_TX_DMA_RESERVE_BYTES \((\d+) \* 1024\)",
+                                 read("main", "noise_tunnel_internal.h")).group(1))
+        self.assertEqual(floor_kb, 16)
+        board = read("devices", "sdkconfig.muse-sensecap-watcher")
+        own = read("devices", "sdkconfig.muse-sensecap-watcher-wakeword")
+        shared = read("devices", "sdkconfig.muse-wakeword")
+        self.assertRegex(board, r"(?m)^CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8$")
+        buffers = int(re.search(r"(?m)^CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=(\d+)$", own).group(1))
+        self.assertLess(buffers, 8)
+        self.assertGreaterEqual(buffers, 4)   # voice over the tunnel doesn't fill them (the board's overlay)
+        self.assertNotIn("CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM", shared)
+        # board.sh loads it after the shared overlay, and only for a board that has one.
+        script = read("tools", "muse", "board.sh")
+        block = script[script.index('if [ -n "${MUSE_WAKEWORD:-}" ]; then'):]
+        block = block[: block.index("\nfi\n")]
+        self.assertLess(block.index("devices/sdkconfig.muse-wakeword"),
+                        block.index("devices/sdkconfig.muse-$profile-wakeword"))
+        self.assertIn('[ -f "devices/sdkconfig.muse-$profile-wakeword" ]', block)
+
+    def test_ci_builds_the_watcher_wake_word_profile_board_sh_builds(self):
+        # CI's Watcher wake word row is MUSE_WAKEWORD=1 tools/muse/board.sh build watcher: the same target and the
+        # same overlays in the same order, the board's own wake word overlay included. board.sh's own case lines and
+        # overlay code, run in bash here with only MUSE_WAKEWORD set, say what it builds.
+        script = read("tools", "muse", "board.sh")
+        start = script.index("case $board in")
+        cases = script[start : script.index("\nesac\n", start) + 6]
+        start = script.index('defaults="sdkconfig.defaults;')
+        overlays = script[start : re.compile(r"^log=", re.M).search(script, start).start()]
+        run = subprocess.run(["bash", "-c", "set -u\nboard=watcher; B=build\n" + cases + overlays + 'echo "$target $defaults"\n'],
+                             cwd=ROOT, env={"PATH": os.environ["PATH"], "MUSE_WAKEWORD": "1"},
+                             capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        out = run.stdout.split()
+        self.assertIn("devices/sdkconfig.muse-sensecap-watcher-wakeword", out[1].split(";"))
+        workflow = (ROOT.parent / ".github" / "workflows" / "esp32.yml").read_text()
+        row = re.search(r"- board: muse-sensecap-watcher-wakeword\n\s+target: (\S+)\n\s+overlays: \"([^\"]*)\"", workflow)
+        self.assertIsNotNone(row, "CI builds the Watcher's wake word profile")
+        self.assertEqual([row.group(1), "sdkconfig.defaults" + row.group(2)], out)
 
 
 if __name__ == "__main__":
