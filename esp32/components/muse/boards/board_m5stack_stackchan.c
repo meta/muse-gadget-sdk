@@ -964,6 +964,10 @@ static bool muse_head(int64_t now, bool torque, int last_yaw, int last_pitch, in
     }
     bool on = false;
     unsigned starts = s_muse_head.starts;
+    /* The plan's pitch window is the stall limits': its moves set out from, play inside and end where the head can
+     * go, not where a stall stopped it short of. */
+    s_muse_head.win.pitch.min = s_pitch_stall.runtime_min;
+    s_muse_head.win.pitch.max = s_pitch_stall.runtime_max;
     if (needs || torque || !sc_head_needs_pose(&s_muse_head)) {
         on = sc_head_step(&s_muse_head, now, head_yaw, head_pitch, auto_yaw, auto_pitch, yaw, pitch);
     }

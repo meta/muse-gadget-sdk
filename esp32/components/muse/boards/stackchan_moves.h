@@ -35,7 +35,9 @@ extern "C" {
  * lasts through the gestures queued after it; a look queued after it waits it
  * out. Once nothing runs and the hold is over, the head blends back to what
  * the motion task's own patterns ask for, and the plan lets go of it, its hold
- * with it.
+ * with it. The window may change meanwhile (the board's pitch stall limits): a
+ * move starts from, and a pose holds and blends back from, inside it as it is
+ * then.
  */
 
 #define SC_STEPS_PER_5_DEG 16   /* 0.3125 degrees a step */
@@ -54,7 +56,7 @@ typedef struct {
 
 typedef struct {
     sc_move_kind_t kind;
-    int yaw, pitch;   /* a look's goal, clamped into the window when it's queued */
+    int yaw, pitch;   /* a look's goal, clamped into the window when it's queued and again when it starts */
     int move_ms;      /* a look's travel */
     int hold_ms;      /* how long a look's pose stays after it arrives */
     int count;        /* a gesture's repeats */

@@ -160,8 +160,14 @@ static void start_next(sc_head_plan_t *p, int64_t now_us, int yaw, int pitch)
     p->blending = false;
     p->starts++;
     p->cur_start_us = now_us;
+    /* The window as it is now (the board narrows its pitch to the stall limits): a move after a stall sets out from
+     * where the limit stopped the head, and a look's goal comes inside it too. */
     p->from_yaw = clamp(yaw, w->yaw.min, w->yaw.max);
     p->from_pitch = clamp(pitch, w->pitch.min, w->pitch.max);
+    if (p->cur.kind == SC_MOVE_LOOK) {
+        p->cur.yaw = clamp(p->cur.yaw, w->yaw.min, w->yaw.max);
+        p->cur.pitch = clamp(p->cur.pitch, w->pitch.min, w->pitch.max);
+    }
     /* A gesture plays around a centre with room for its whole swing. */
     p->base_yaw = p->from_yaw;
     p->base_pitch = p->from_pitch;
@@ -260,6 +266,9 @@ bool sc_head_step(sc_head_plan_t *p, int64_t now_us, int head_yaw, int head_pitc
     if (!p->owned) {
         return false;
     }
+    /* The pose held and blended from, inside the window as it is now: a stall since may have narrowed it. */
+    p->pose_yaw = clamp(p->pose_yaw, p->win.yaw.min, p->win.yaw.max);
+    p->pose_pitch = clamp(p->pose_pitch, p->win.pitch.min, p->win.pitch.max);
     if (!p->blending && now_us < p->hold_until_us) {
         *yaw = p->out_yaw = p->pose_yaw;
         *pitch = p->out_pitch = p->pose_pitch;

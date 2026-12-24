@@ -940,6 +940,105 @@ static void muse_stall(void) {
     g_fb_yaw = -1;
 }
 
+/* After a stall, Muse's moves set out from where its limit stopped the head, play inside the limit and end there:
+ * a look 50 degrees up stalls at 700; a nod in its hold dips below 700 and comes back; a shake keeps the pitch
+ * there; a look down after it leaves 700 from its first loop; a look around has its whole lift below the limit; a
+ * look up again and its blend back don't park at the limit while the plan travels past it. */
+static void muse_moves_after_stall(void) {
+    g_fake = true;
+    g_now = 1000000;
+    g_fb_yaw = YAW_CENTER;
+    start();
+    loops(40);
+    g_fb_pos = 700;   /* the head won't go past 700: stuck, and drawing current */
+    g_fb_current = 400;
+    const char *why;
+    assert(stackchan_move(STACKCHAN_LOOK, 0, 50, 400, 1500, 1, NULL, &why) == ESP_OK);
+    loops(15);
+    assert(s_pitch_stall.runtime_max == 700);
+    g_fb_current = 0;   /* free on the way down */
+    int at = g_nwrites, lo, hi;
+    assert(stackchan_move(STACKCHAN_NOD, 0, 0, 0, 0, 1, NULL, &why) == ESP_OK);
+    loops(18);   /* its 700 ms: about 12 degrees (38 steps) down and back */
+    assert(goals_within(at, SERVO_ID_PITCH, PITCH_MIN, 700, &lo, &hi) && lo <= 700 - 36 && hi == 700);
+    assert(muse_last_goal(at, SERVO_ID_PITCH) == 700);
+    at = g_nwrites;
+    assert(stackchan_move(STACKCHAN_SHAKE, 0, 0, 0, 0, 1, NULL, &why) == ESP_OK);
+    assert(stackchan_move(STACKCHAN_LOOK, 0, -20, 400, 0, 1, NULL, &why) == ESP_OK);
+    loops(23);   /* the shake's 900 ms: about 20 degrees each way */
+    assert(goals_within(at, SERVO_ID_PITCH, 700, 700, NULL, NULL));
+    assert(goals_within(at, SERVO_ID_YAW, YAW_CENTER - 64, YAW_CENTER + 64, &lo, &hi) && lo < YAW_CENTER - 60 &&
+           hi > YAW_CENTER + 60);
+    at = g_nwrites;
+    loops(10);   /* the look down's 400 ms */
+    assert(count_of(at, GOAL, SERVO_ID_PITCH, 700) <= 1 && muse_last_goal(at, SERVO_ID_PITCH) < 650);
+    loops(16);   /* its blend back */
+    at = g_nwrites;
+    assert(stackchan_move(STACKCHAN_LOOK_AROUND, 0, 0, 0, 0, 1, NULL, &why) == ESP_OK);
+    loops(91);   /* its 3.6 s, with a lift of about 6 degrees (19 steps) at either side */
+    assert(goals_within(at, SERVO_ID_PITCH, PITCH_MIN, 700, &lo, &hi) && hi == 700 && hi - lo >= 18);
+    loops(16);
+    at = g_nwrites;
+    assert(stackchan_move(STACKCHAN_LOOK, 0, 50, 400, 0, 1, NULL, &why) == ESP_OK);
+    loops(10 + 16);   /* up to the limit, and the blend back */
+    assert(goals_within(at, SERVO_ID_PITCH, PITCH_MIN, 700, NULL, NULL) &&
+           count_of(at, GOAL, SERVO_ID_PITCH, 700) <= 5);
+    assert(muse_last_goal(at, SERVO_ID_PITCH) == PITCH_CENTER);
+    g_fb_pos = 690;
+    g_fb_yaw = -1;
+}
+
+/* The pose a look leaves when a stall stops its travel short is the limit's: the look 50 degrees up stalls at 700,
+ * and after its hold the blend back sets out from 700 at once. */
+static void muse_blend_after_stall(void) {
+    g_fake = true;
+    g_now = 1000000;
+    g_fb_yaw = YAW_CENTER;
+    start();
+    loops(40);
+    g_fb_pos = 700;   /* the head won't go past 700: stuck, and drawing current */
+    g_fb_current = 400;
+    const char *why;
+    assert(stackchan_move(STACKCHAN_LOOK, 0, 50, 400, 200, 1, NULL, &why) == ESP_OK);
+    loops(10 + 5);   /* the look and its hold */
+    assert(s_pitch_stall.runtime_max == 700);
+    g_fb_current = 0;
+    int at = g_nwrites;
+    loops(15);   /* the blend back's 600 ms */
+    assert(goals_within(at, SERVO_ID_PITCH, PITCH_CENTER, 700, NULL, NULL) &&
+           count_of(at, GOAL, SERVO_ID_PITCH, 700) <= 3 && muse_last_goal(at, SERVO_ID_PITCH) == PITCH_CENTER);
+    g_fb_pos = 690;
+    g_fb_yaw = -1;
+}
+
+/* A look queued before a stall and started after it travels to the limit, not past it: up 50 degrees (stalling at
+ * 700), down 20, then up 50 again over 800 ms, all queued at once; the last eases from the bottom up to 700 over
+ * its whole travel. */
+static void muse_look_queued_before_stall(void) {
+    g_fake = true;
+    g_now = 1000000;
+    g_fb_yaw = YAW_CENTER;
+    start();
+    loops(40);
+    g_fb_pos = 700;   /* the head won't go past 700: stuck, and drawing current */
+    g_fb_current = 400;
+    const char *why;
+    assert(stackchan_move(STACKCHAN_LOOK, 0, 50, 400, 0, 1, NULL, &why) == ESP_OK);
+    assert(stackchan_move(STACKCHAN_LOOK, 0, -20, 400, 0, 1, NULL, &why) == ESP_OK);
+    assert(stackchan_move(STACKCHAN_LOOK, 0, 50, 800, 0, 1, NULL, &why) == ESP_OK);
+    loops(10);   /* the first, up */
+    assert(s_pitch_stall.runtime_max == 700);
+    g_fb_current = 0;
+    loops(10);   /* the second, down */
+    int at = g_nwrites;
+    loops(20);   /* the third, up again */
+    assert(goals_within(at, SERVO_ID_PITCH, PITCH_MIN, 700, NULL, NULL) &&
+           count_of(at, GOAL, SERVO_ID_PITCH, 700) <= 3);
+    assert(muse_last_goal(at, SERVO_ID_PITCH) == 700);
+    g_fb_pos = 690;
+    g_fb_yaw = -1;
+}
+
 /* A failed power-off ends Muse's moves and colour with its park: the task goes on with its own patterns. */
 static void muse_power_off_ends_them(void) {
     g_fake = true;
@@ -1499,6 +1598,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "muse_lights_dark")) muse_lights_go_dark();
     else if (!strcmp(argv[1], "muse_hold_gone")) muse_cancelled_hold_stays_gone();
     else if (!strcmp(argv[1], "muse_stall")) muse_stall();
+    else if (!strcmp(argv[1], "muse_moves_after_stall")) muse_moves_after_stall();
+    else if (!strcmp(argv[1], "muse_blend_after_stall")) muse_blend_after_stall();
+    else if (!strcmp(argv[1], "muse_look_queued_before_stall")) muse_look_queued_before_stall();
     else if (!strcmp(argv[1], "muse_power_off")) muse_power_off_ends_them();
     else if (!strcmp(argv[1], "muse_listening")) muse_listening_ends_moves();
     else if (!strcmp(argv[1], "muse_low_mid_move")) muse_low_mid_move();
@@ -1631,6 +1733,11 @@ class StackChanMotionTest(unittest.TestCase):
 
     def test_a_pitch_stall_during_muse_moves_is_caught(self):
         self.run_case("muse_stall")
+
+    def test_moves_after_a_pitch_stall_set_out_from_its_limit_and_play_inside_it(self):
+        self.run_case("muse_moves_after_stall")
+        self.run_case("muse_blend_after_stall")
+        self.run_case("muse_look_queued_before_stall")
 
     def test_a_failed_power_off_ends_muse_moves_and_colour(self):
         self.run_case("muse_power_off")

@@ -104,9 +104,10 @@ reply says so (`clamped`); limits a pitch stall has set since can stop the head 
 waiting behind the running one (a fifth answers `busy`); a move's reply gives `starts_in_ms` and `duration_ms` at once,
 estimates that don't wait for the head. A look's hold lasts through the gestures queued after it, and a look queued
 after it waits it out. A gesture plays around the pose it starts from, with room for its swing inside the window, and
-ends there. With torque off a move starts from where the servos say the head is (a servo that hasn't answered
-after five tries: from its last goal). A dim colour shows at least the LEDs' dimmest step. `stackchan.look` takes
-`{}` for every default; without params it's refused.
+ends there. Moves keep to the limits a pitch stall has set, too: after a stall the next move sets out from where the
+limit stopped the head. With torque off a move starts from where the servos say the head is (a servo that hasn't
+answered after five tries: from its last goal). A dim colour shows at least the LEDs' dimmest step.
+`stackchan.look` takes `{}` for every default; without params it's refused.
 
 A refused command answers `ok: false` with the reason as its error (for example "busy: four moves are waiting
 already" or "Stack-Chan is listening"). A dark screen wakes for a move or a colour (not for a colour's `hold_s` 0),

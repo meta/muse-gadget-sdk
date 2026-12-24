@@ -4365,7 +4365,8 @@ Where the ESP32 firmware adds to or departs from the common gadget behavior:
   ends, written again until the write goes. The lights answer that the LEDs
   have no power when the body's 5 V isn't on (`body_power_on()` above), and
   both commands give the power fault when the body's power couldn't be
-  confirmed at boot.
+  confirmed at boot. The plans' pitch window follows the stall limits: a
+  move after a stall sets out from where the limit stopped the head.
 
 ## Tests
 
