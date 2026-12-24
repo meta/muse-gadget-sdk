@@ -29,7 +29,7 @@ My gadget only runs apps once I've turned on Run apps in its Settings (or its
 menu): until then it doesn't offer you the app commands. If you don't see
 `app.run`, ask me to turn it on.
 
-This is the gadget apps API, version 1.3. `gadget.h`, at the end of this
+This is the gadget apps API, version 1.5. `gadget.h`, at the end of this
 guide, declares every function, event and constant, with what each does; read
 it before writing an app. Where this guide and the gadget disagree, the
 gadget is right: `device.guide` says what it has.
@@ -40,11 +40,12 @@ gadget is right: `device.guide` says what it has.
    VM: `gadget.h` (the API), `build.py` (the build) and `hello.c` (a small
    app to start from). Copy them exactly.
 2. Get a compiler. Your VM needs no system compiler: Zig's clang comes as a
-   Python package.
+   Python package. Install ziglang 0.17.1 exactly, the release every gadget
+   app is built with, so the same source makes the same app.
 
    ```sh
    python3 -m venv ~/gadget-sdk/venv
-   ~/gadget-sdk/venv/bin/pip install ziglang
+   ~/gadget-sdk/venv/bin/pip install ziglang==0.17.1
    ```
 
 3. Call `device.guide`, read its Markdown and keep `payload.capabilities`:
@@ -221,7 +222,7 @@ Every app starts with one line naming itself:
 GADGET_MANIFEST("{\"api\":\"1.0\",\"name\":\"plant\",\"title\":\"Plant\",\"icon\":\"leaf\",\"color\":\"green\",\"requires\":[\"soil_moisture\"],\"uses\":[\"chat.send\",\"battery\"]}");
 ```
 
-- `api`: `"1.3"` (older apps can retain `"1.2"`, `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
+- `api`: `"1.5"` (older apps can retain `"1.4"`, `"1.3"`, `"1.2"`, `"1.1"` or `"1.0"`). `name`: the app's folder name. `title`: for people, in the
   launcher. `icon` and `color`: its look in the launcher (Design, below).
 - `requires`: features and devices the app can't work without; the gadget
   refuses to run it without them. Features: `touch`, `round`, `rect`,
@@ -310,7 +311,8 @@ GADGET_EXPORT(on_event) void on_event(int32_t type, int32_t a, int32_t b) {
   keyboard, scales, spinners, charts, tables, and a canvas for pixels.
   `ui_create(type, parent)` with `UI_ROOT` or another object as the parent.
 - **Properties** (`P_`) go through `ui_set` and `ui_get` (`ui_set_text` for
-  text): size and place, layout, scrolling, and style. Style set this way is
+  text, where a byte that isn't part of a whole UTF-8 character shows as
+  `?`): size and place, layout, scrolling, and style. Style set this way is
   the main part's in the default state; `ui_style(obj, PART_ | STATE_, prop,
   value)` styles a part or a state (an arc's indicator, a pressed button). A
   shared style (`ui_style_create`, `ui_style_set`, `ui_style_add`) gives many
@@ -339,6 +341,9 @@ GADGET_EXPORT(on_event) void on_event(int32_t type, int32_t a, int32_t b) {
 - **Animation:** `ui_animate(obj, prop, to, ms, EASE_...)` runs a property
   to a value on the gadget, with `ANIM_REPEAT` and `ANIM_REVERSE` for loops
   (a pulse, a blink): position, size, opacity, translation, an arc's value.
+  `UI_ANIM_DONE` says it finished (with `ui_on`); a step that can't be set
+  (past the memory budget, say) stops it there with `UI_ANIM_FAILED` instead
+  (apps written for 1.4 or later).
 - **Text:** fonts are Montserrat at 14, 16, 20, 28 and 48 px (`FONT_14`...);
   `FONT_48` has only digits, `:`, `.`, `-`, `%` and the degree sign. LVGL's
   symbols (`SYM_`) work in the other sizes. Keep text to ASCII: the fonts
@@ -411,11 +416,16 @@ LVGL on a PC:
   It's the same object to `ui_*` calls (`GADGET_LV_HANDLE(obj)` and
   `GADGET_LV_OBJ(handle)` convert).
 - `lv_screen_active()` is the app's screen, which stays where the gadget put
-  it: it can't be moved, resized, hidden or deleted. Its size is
+  it: it can't be moved, resized, hidden, deleted, faded, made see-through,
+  rounded or transformed, by its own style or a shared one (setting it opaque
+  is fine), and keeps taking its touches; whatever else the app changes on it
+  goes back when the app stops. Its size is
   `lv_display_get_horizontal_resolution(NULL)` and the vertical one.
+- A part's size (`LV_PART_INDICATOR` and the like) is pixels, not `LV_PCT`.
 - Fonts: `lv_font_montserrat_14`, `_16`, `_20`, `_28` and `_48`, as above.
 - Drop shadows and blur (`drop_shadow_*`, `blur_*`) aren't drawn; box
-  shadows (`shadow_*`, up to 64 px) are. Text is whole UTF-8 characters.
+  shadows (`shadow_*`, up to 64 px) are. Text is whole UTF-8 characters, and
+  a password's bullet is one.
 - Callbacks run on the app's turn, just after LVGL's: an event's getters say
   what it was, it's too late to stop it, draw events don't come, and a held
   press or a scroll gives only its latest. An animation whose `exec_cb` is one
@@ -429,9 +439,11 @@ LVGL on a PC:
 - A text getter (`lv_label_get_text`) returns a copy, good until that getter
   is called again.
 - The limits below apply, and charts take 4 series and 1,024 points (no
-  scatter or curve charts). A call LVGL would crash on traps the app, with
-  the reason in `app.status`: a deleted object, the wrong widget, a style
-  `lv_style_init` never saw, a pointer outside the app's memory.
+  scatter or curve charts). The text LVGL keeps counts against the memory
+  budget (an infinite roller keeps its options up to 15 times). A call LVGL
+  would crash on traps the app, with the reason in `app.status`: a deleted
+  object, the wrong widget, a style `lv_style_init` never saw, a pointer
+  outside the app's memory, text past the budget.
 
 ## The chat, files and state
 
@@ -469,13 +481,68 @@ LVGL on a PC:
   on your VM in the gadget's folder, for the next run. A save is refused once
   the files the app saved or loaded since it started would pass 64 KB.
 
+## Sound
+
+A gadget with a speaker (`device.guide` lists the `speaker` device) plays
+samples: 16-bit mono at 16 kHz, at the volume set on the gadget, and silently
+while the person has muted it.
+
+- `snd_play(samples, bytes)` plays up to 64 KB (2 s) straight after whatever
+  is still playing. The gadget copies them, so the buffer is free again at
+  once. Two at a time, the one playing included (one that has finished
+  counts until its `EV_SOUND`): queue the next while one plays and there's no
+  gap; a third answers `ERR_LIMIT`. `EV_SOUND` comes as each finishes: `a` is
+  how many are still queued, `b` 0 if it was cut short. `snd_stop()` cuts
+  them all. Sound wakes a dark screen and keeps it lit until it ends.
+- You have the speaker first: `snd_play` answers `ERR_BUSY` while you listen,
+  think or speak, play a sound of your own (`sound.play`), or have a reply or
+  a sound waiting to play, which goes before the next queued buffer; after `muse_talk_key(1)` a talk press cuts a sound short.
+- For a beep, the `speaker` device's `tone` action is enough.
+- Name `"speaker"` in the manifest: in `requires` for an app that's nothing
+  without sound, else in `uses`. Without it `snd_play` answers `ERR_DENIED`,
+  as `dev_find("speaker")` does.
+
+Make a sound on your VM as a `.raw` file in the app's folder (16-bit
+little-endian, mono, 16 kHz). From any recording, if `ffmpeg` is there:
+`ffmpeg -i in.wav -ac 1 -ar 16000 -f s16le pfft.raw`. Or synthesize one
+with Python's standard library; a small speaker carries little below 300 Hz,
+so give low sounds harmonics (a sawtooth, not a sine):
+
+```python
+import math, random, struct
+rate, secs, f, phase, out = 16000, 1.0, 120.0, 0.0, []
+for i in range(int(rate * secs)):
+    t = i / rate
+    f += random.uniform(-3, 3) - 0.004 * (f - (120 - 50 * t))   # a wandering, sagging pitch
+    phase = (phase + f / rate) % 1.0
+    out.append((0.8 * math.tanh(2.5 * (1 - 2 * phase)) + 0.3 * random.uniform(-1, 1)) * (1 - t / secs))
+peak = max(map(abs, out))   # normalize, don't clip
+open("pfft.raw", "wb").write(struct.pack("<%dh" % len(out), *(int(s / peak * 24000) for s in out)))
+```
+
+The app reads it once with `file_read` and plays it whenever it likes.
+Reading takes a moment (about half a second per 64 KB from your VM), so read
+at the start, and ignore presses until it has loaded; a sound on the
+gadget's own flash (`files.put`, a path from `"/"`) loads quicker:
+
+```c
+static int16_t pfft[32768];      /* 64 KB: one file_read, one snd_play */
+static int32_t pfft_bytes, load;
+/* on_start: */  load = file_read("pfft.raw", 0, pfft, sizeof pfft);
+/* on_event: */  if (type == EV_DONE && a == load) pfft_bytes = b > 0 ? b : 0;
+                 else if (type == EV_TOUCH_DOWN && pfft_bytes) snd_play(pfft, pfft_bytes);
+```
+
+For a longer sound, read the next 64 KB while one plays and queue it on
+`EV_SOUND`.
+
 ## Limits
 
 The same on every gadget that runs apps:
 
 - **Memory:** up to 2 MB for everything an app takes: its own memory and
-  stack, and what the gadget holds for it (objects, styles, canvases, images,
-  chat text, device queues). A gadget short of PSRAM gives less, never under
+  stack, and what the gadget holds for it (objects and their text, styles,
+  canvases, images, chat text, device queues). A gadget short of PSRAM gives less, never under
   1 MB: `device.guide` says how much (`capabilities.wasm.budget_kb`), and so does
   `sys_info(INFO_MEM_BUDGET)`. `sys_info(INFO_MEM_USED)` says how much is in
   use, and `app.status` the peak. Past it, calls answer `ERR_NO_MEMORY`.
@@ -673,7 +740,7 @@ As C defines, for an app:
 <!-- BEGIN gadget.h -->
 ```c
 /*
- * gadget.h: the Muse gadget apps API, version 1.3 (draft).
+ * gadget.h: the Muse gadget apps API, version 1.5 (draft).
  *
  * Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py. Don't edit it:
  * change api.json and run gen_api.py.
@@ -699,7 +766,7 @@ As C defines, for an app:
 #include <stdint.h>
 
 #define GADGET_API_MAJOR 1
-#define GADGET_API_MINOR 3
+#define GADGET_API_MINOR 5
 
 #ifdef __wasm__
 #define GADGET_IMPORT(name) __attribute__((import_module("gadget"), import_name(#name)))
@@ -735,7 +802,7 @@ As C defines, for an app:
 
 /* ---- Values ---- */
 
-/* The app's screen: the parent of top-level objects. It can't be deleted. */
+/* The app's screen: the parent of top-level objects. It can't be deleted, and stays where the gadget put it, opaque, square and untransformed, taking its touches: ui_set, ui_style, ui_style_add, ui_style_set (of a style it has) and ui_animate return ERR_UNSUPPORTED for what would move or hide it, make it see-through or rounded, transform it, stop it taking touches or bubble its events. */
 #define UI_ROOT 1
 /* A width or height that fits the object's content. */
 #define SIZE_CONTENT 0x2FFFFFFF
@@ -750,7 +817,7 @@ As C defines, for an app:
 
 /* ---- Events: on_event(type, a, b) ---- */
 
-#define EV_UI 1  /* a: handle, b: UI_ bit. Something happened to an object the app asked about with ui_on, or an image load finished. */
+#define EV_UI 1  /* a: handle, b: UI_ bit. Something happened to an object the app asked about with ui_on, an image load finished, or an animation stopped short. */
 #define EV_BUTTON 2  /* a: BUTTON_, b: BTN_. A button. */
 #define EV_KNOB 3  /* a: steps. The knob turned: positive clockwise. */
 #define EV_TOUCH_DOWN 4  /* a: x, b: y. A touch began on the root, or on an object that isn't clickable. */
@@ -765,6 +832,7 @@ As C defines, for an app:
 #define EV_DEV_EVENT 13  /* a: device, b: event index. A device's event (dev_event gives the index), after dev_open. */
 #define EV_SCREEN 14  /* a: 1 on, 0 off. The screen went off (on_frame stops) or came back. */
 #define EV_CONNECTION 15  /* a: 1 up, 0 down. The link to the VM came up or went down. */
+#define EV_SOUND 16  /* a: queued, b: 1 played, 0 cut. Samples from snd_play finished: b is 1 if they played to the end, 0 if they were cut short (snd_stop, or a talk press after muse_talk_key(1)). a is how many are still queued; 0: the speaker is free. */
 
 /* ---- Constants ---- */
 
@@ -891,6 +959,7 @@ As C defines, for an app:
 #define UI_ANIM_DONE 1024  /* An animation on the object finished. */
 #define UI_LOADED 2048  /* ui_image_load finished. Sent without ui_on. */
 #define UI_LOAD_FAILED 4096  /* ui_image_load failed; the log says why. Sent without ui_on. */
+#define UI_ANIM_FAILED 8192  /* An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on, to apps written for 1.4 or later; for earlier ones the step is skipped and the animation goes on, as before. */
 
 /*
  * Parts of a widget, for ui_style and ui_style_add. Combine with a STATE_.
@@ -1182,12 +1251,12 @@ As C defines, for an app:
 #define P_BG_GRAD_COLOR 102  /* rgb, style. The gradient's end colour. */
 #define P_BG_GRAD_DIR 103  /* grad_dir, style */
 #define P_BORDER_COLOR 104  /* rgb, style */
-#define P_BORDER_WIDTH 105  /* int, style */
+#define P_BORDER_WIDTH 105  /* int, style. Not negative. */
 #define P_BORDER_OPA 106  /* opa, style */
 #define P_BORDER_SIDE 107  /* border_side, style */
 #define P_OUTLINE_COLOR 108  /* rgb, style */
-#define P_OUTLINE_WIDTH 109  /* int, style */
-#define P_OUTLINE_PAD 110  /* int, style. Gap between the object and its outline. */
+#define P_OUTLINE_WIDTH 109  /* int, style. Not negative. */
+#define P_OUTLINE_PAD 110  /* int, style. Gap between the object and its outline. Not negative. */
 #define P_SHADOW_COLOR 111  /* rgb, style */
 #define P_SHADOW_WIDTH 112  /* int, style. Blur width, 0 to 64. Shadows cost drawing time; use them on a few objects. */
 #define P_SHADOW_OPA 113  /* opa, style */
@@ -1195,13 +1264,13 @@ As C defines, for an app:
 #define P_SHADOW_OFFSET_Y 115  /* int, style. -64 to 64. */
 #define P_SHADOW_SPREAD 116  /* int, style. 0 to 64. */
 #define P_RADIUS 117  /* int, style. Corner radius, 0 to 64; RADIUS_CIRCLE for round. */
-#define P_PAD_ALL 118  /* int, style, write-only. Sets the four paddings. */
-#define P_PAD_LEFT 119  /* int, style */
-#define P_PAD_RIGHT 120  /* int, style */
-#define P_PAD_TOP 121  /* int, style */
-#define P_PAD_BOTTOM 122  /* int, style */
-#define P_PAD_ROW 123  /* int, style. Gap between rows of a layout. */
-#define P_PAD_COLUMN 124  /* int, style. Gap between columns of a layout. */
+#define P_PAD_ALL 118  /* int, style, write-only. Sets the four paddings. Not negative. */
+#define P_PAD_LEFT 119  /* int, style. Not negative. */
+#define P_PAD_RIGHT 120  /* int, style. Not negative. */
+#define P_PAD_TOP 121  /* int, style. Not negative. */
+#define P_PAD_BOTTOM 122  /* int, style. Not negative. */
+#define P_PAD_ROW 123  /* int, style. Gap between rows of a layout. Not negative. */
+#define P_PAD_COLUMN 124  /* int, style. Gap between columns of a layout. Not negative. */
 #define P_TEXT_COLOR 125  /* rgb, style */
 #define P_TEXT_OPA 126  /* opa, style */
 #define P_TEXT_FONT 127  /* font, style */
@@ -1210,13 +1279,13 @@ As C defines, for an app:
 #define P_TEXT_LINE_SPACE 130  /* int, style. Not negative. */
 #define P_TEXT_DECOR 131  /* text_decor, style */
 #define P_LINE_COLOR 132  /* rgb, style */
-#define P_LINE_WIDTH 133  /* int, style */
+#define P_LINE_WIDTH 133  /* int, style. Not negative. */
 #define P_LINE_OPA 134  /* opa, style */
 #define P_LINE_ROUNDED 135  /* bool, style */
 #define P_LINE_DASH_WIDTH 136  /* int, style. 0 to 64. */
 #define P_LINE_DASH_GAP 137  /* int, style. 0 to 64. */
 #define P_ARC_COLOR 138  /* rgb, style */
-#define P_ARC_WIDTH 139  /* int, style */
+#define P_ARC_WIDTH 139  /* int, style. Not negative. */
 #define P_ARC_OPA 140  /* opa, style */
 #define P_ARC_ROUNDED 141  /* bool, style */
 #define P_IMAGE_OPA 142  /* opa, style */
@@ -1231,7 +1300,7 @@ As C defines, for an app:
 #define P_TRANSLATE_Y 151  /* coord, style */
 #define P_LENGTH 152  /* int, style. A scale's tick length (PART_INDICATOR major, PART_ITEMS minor). */
 #define P_CLIP_CORNER 153  /* bool, style. Clips children to the rounded corners. */
-#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. */
+#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767. */
 #define P_TEXT 200  /* text, label, checkbox, textarea, dropdown. The text. On a dropdown, fixed text to show in place of the selected option. */
 #define P_LONG_MODE 201  /* long_mode, label */
 #define P_VALUE 202  /* int, arc, bar, slider */
@@ -1507,7 +1576,8 @@ GADGET_IMPORT(ui_get_text) int32_t ui_get_text(int32_t obj, int32_t prop, void *
 
 /*
  * Chooses which events of this object come to on_event as EV_UI. Replaces the
- * earlier choice. events: UI_ bits, 0 for none.
+ * earlier choice; past the memory budget, ERR_NO_MEMORY and the earlier choice
+ * stays. events: UI_ bits, 0 for none.
  */
 GADGET_IMPORT(ui_on) int32_t ui_on(int32_t obj, int32_t events);
 
@@ -1685,8 +1755,11 @@ GADGET_IMPORT(ui_style_add) int32_t ui_style_add(int32_t obj, int32_t style, int
 
 /*
  * Animates a property from its value now to to. UI_ANIM_DONE follows, if asked
- * for with ui_on. A new animation of the same property replaces the old one.
- * prop: A property that isn't text. easing: An EASE_ plus ANIM_ flags.
+ * for with ui_on; if a step can't be set (past the memory budget, say), the
+ * animation stops there and UI_ANIM_FAILED follows instead. A step an easing
+ * takes past an end the property stops at holds at that end. A new animation
+ * of the same property replaces the old one. prop: A property that isn't text.
+ * easing: An EASE_ plus ANIM_ flags.
  */
 GADGET_IMPORT(ui_animate) int32_t ui_animate(int32_t obj, int32_t prop, int32_t to, int32_t ms, int32_t easing);
 
@@ -1959,6 +2032,36 @@ GADGET_IMPORT(dev_call) int32_t dev_call(int32_t device, int32_t action, const v
  */
 GADGET_IMPORT(dev_event) int32_t dev_event(int32_t device, const char *name);
 
+/* == Sound == */
+/*
+ * Samples on the gadget's speaker, on gadgets that have one (device.guide
+ * lists the speaker device): 16-bit mono at 16 kHz, at the volume set on the
+ * gadget, silent while the person has muted it. The gadget plays them when
+ * Muse isn't listening or speaking. The speaker device's tone action plays
+ * simple tones.
+ */
+
+/*
+ * Plays samples, straight after any still playing. ERR_DENIED unless the
+ * manifest names the speaker device (requires or uses), as dev_find. The
+ * gadget copies them, so the buffer is free again at once. Two at a time, the
+ * one playing included, and one that has finished until its EV_SOUND: queue
+ * the next while one plays and there's no gap between them; a third is
+ * ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, plays a sound of
+ * its own, or has a reply or a sound waiting to play. A power-off or restart
+ * cuts them short (EV_SOUND b 0), a speaker tone too, and refuses new ones
+ * with ERR_BUSY. EV_SOUND says when each has played. samples: 16-bit mono
+ * samples at 16 kHz (int16_t); samples_len is in bytes, up to 64 KB (2 s).
+ * Returns how many are queued now, the one playing and these included: 1 or 2.
+ */
+GADGET_IMPORT(snd_play) int32_t snd_play(const void *samples, int32_t samples_len);
+
+/*
+ * Stops the samples playing and drops those queued, each with its EV_SOUND (b
+ * 0).
+ */
+GADGET_IMPORT(snd_stop) int32_t snd_stop(void);
+
 /* == What the app exports == */
 
 /*
@@ -2015,9 +2118,11 @@ GADGET_IMPORT(dev_event) int32_t dev_event(int32_t device, const char *name);
     python3 build.py app.c [more.c ...] [-o app.wasm]
 
 Uses wasi-sdk if it finds one ($WASI_SDK, ~/wasi-sdk, /opt/wasi-sdk), else Zig's
-clang from the ziglang package of the Python that runs this script:
+clang from the ziglang package of the Python that runs this script, ziglang 0.17.1
+exactly: the same source then makes the same app byte for byte (the SDK's zig.txt
+pins it with its wheels' hashes):
 
-    python3 -m venv ~/gadget-sdk/venv && ~/gadget-sdk/venv/bin/pip install ziglang
+    python3 -m venv ~/gadget-sdk/venv && ~/gadget-sdk/venv/bin/pip install ziglang==0.17.1
     ~/gadget-sdk/venv/bin/python build.py ~/workspace/gadgets/apps/hello
 
 gadget.h is next to this script. The app can use libc's pure functions (memcpy,
@@ -2029,7 +2134,9 @@ any, runs before on_start).
 
 Then it checks the module as the gadget will, and deletes it if the gadget would
 refuse it: an import from any module but "gadget", or one the API doesn't have or
-with another signature; no on_start export; a manifest (GADGET_MANIFEST) that
+with another signature; no on_start export, or a callback (on_start, on_frame,
+on_event, on_stop, _initialize) with another signature; a start function,
+__post_instantiate or __wasm_call_ctors; a manifest (GADGET_MANIFEST) that
 isn't JSON or has a wrong api or name; more than 256 KB. It warns when there's no
 manifest (the app then gets no permissions and no devices) and when the app calls
 something whose permission the manifest doesn't ask for.
@@ -2067,6 +2174,12 @@ FEATURES = ["-mcpu=mvp", "-mbulk-memory", "-msign-ext", "-mmutable-globals", "-m
 APP_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
 LIST_MAX, ENTRY_MAX = 16, 31   # a manifest's requires or uses: entries, characters each
 VALTYPES = {0x7F: "i", 0x7E: "I", 0x7D: "f", 0x7C: "F"}
+# The callbacks the gadget calls, as it checks them before running an app (muse_apps.c's callback_is):
+# i32 parameters, no results. _initialize is a reactor's, run before on_start.
+CALLBACKS = {"_initialize": "", "on_start": "", "on_frame": "i", "on_event": "iii", "on_stop": "i"}
+# What WAMR would run itself while instantiating, before the gadget's instruction limit applies
+# (muse_apps.c's runs_itself): the gadget refuses an app with one.
+RUNS_ITSELF = ("__post_instantiate", "__wasm_call_ctors")
 LVGL_URL = "https://raw.githubusercontent.com/lvgl/lvgl/v%s/%s"   # a release's file
 
 
@@ -2097,10 +2210,12 @@ def limits_at(b, i):
 
 
 def read_module(data):
-    """Imports as (module, name, kind, params, results), exported functions, custom sections."""
+    """Imports as (module, name, kind, params, results); exports as {name: (params, results)}, None for
+    one that isn't a function; custom sections; whether it has a start function."""
     if data[:8] != b"\0asm\x01\0\0\0":
         raise ValueError("not a WebAssembly module")
-    types, imports, exports, customs = [], [], set(), {}
+    types, imports, exports, customs = [], [], {}, {}
+    funcs, start = [], False   # each function's type, imported ones first, as export indices count them
     i = 8
     while i < len(data):
         sid = data[i]
@@ -2131,6 +2246,7 @@ def read_module(data):
                 if kind == 0:                            # function: its type
                     t, k = leb(data, k)
                     params, results = types[t]
+                    funcs.append(types[t])
                 elif kind == 1:                          # table: element type, limits
                     k = limits_at(data, k + 1)
                 elif kind == 2:                          # memory: limits
@@ -2138,16 +2254,22 @@ def read_module(data):
                 else:                                    # global: type, mutability
                     k += 2
                 imports.append((mod, name, kind, params, results))
+        elif sid == 3:
+            count, k = leb(data, j)
+            for _ in range(count):
+                t, k = leb(data, k)
+                funcs.append(types[t])
         elif sid == 7:
             count, k = leb(data, j)
             for _ in range(count):
                 name, k = name_at(data, k)
                 kind = data[k]
-                _, k = leb(data, k + 1)
-                if kind == 0:
-                    exports.add(name)
+                index, k = leb(data, k + 1)
+                exports[name] = funcs[index] if kind == 0 else None
+        elif sid == 8:
+            start = True
         i = end
-    return imports, exports, customs
+    return imports, exports, customs, start
 
 
 # ---- The API ----
@@ -2223,9 +2345,36 @@ class Api:
 
 # ---- LVGL ----
 
-def uses_lvgl(sources):
-    return any(re.search(r'#\s*include\s*[<"]lvgl\.h[>"]', open(src, encoding="utf-8", errors="replace").read())
-               for src in sources)
+def uses_lvgl(sources, cc=None):
+    """Whether the app includes lvgl.h: from its sources, or the app's own headers they include. With a
+    compiler, as its preprocessor sees them (an include under #if 0 isn't one); else by reading them."""
+    if cc:
+        # As the build compiles it, with an lvgl.h there to find (__has_include, say).
+        stub = tempfile.mkdtemp(prefix="gadget-lvgl-probe-")
+        atexit.register(shutil.rmtree, stub, True)
+        os.makedirs(os.path.join(stub, "lvgl"))
+        for name in ("lvgl.h", os.path.join("lvgl", "lvgl.h")):
+            open(os.path.join(stub, name), "w").close()
+        found = False
+        for src in sources:
+            deps = subprocess.run([*cc, "-O2", *FEATURES, "-DLV_CONF_INCLUDE_SIMPLE", "-I", HERE, "-I", stub, "-M", "-MG",
+                                   src], capture_output=True, text=True)
+            if deps.returncode:
+                return uses_lvgl(sources)   # the compiler says why when it builds
+            found |= "lvgl.h" in (os.path.basename(d) for d in deps.stdout.replace("\\\n", " ").split())
+        return found
+    seen, todo = set(), [os.path.abspath(src) for src in sources]
+    while todo:
+        path = todo.pop()
+        if path in seen or not os.path.isfile(path):
+            continue
+        seen.add(path)
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+        if re.search(r'#\s*include\s*[<"]lvgl\.h[>"]', text):
+            return True
+        todo += [os.path.join(os.path.dirname(path), name) for name in re.findall(r'#\s*include\s*"([^"]+)"', text)]
+    return False
 
 
 def lvgl_headers(api, given):
@@ -2241,33 +2390,45 @@ def lvgl_headers(api, given):
         atexit.register(shutil.rmtree, link, True)
         return link
     version = api.lvgl_version
-    cache = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk", "lvgl-" + version)
-    if os.path.exists(os.path.join(cache, "lvgl", "lvgl.h")):
+    if not api.lvgl_headers:
+        sys.exit("lvgl.capabilities.json lists no LVGL headers: fetch it from the gadget again, or pass --lvgl DIR")
+    # Published whole, by one rename, under the headers' own digest: one that is there is complete and
+    # these headers (an older build.py's "lvgl-<version>" might be neither, and isn't used).
+    digest = hashlib.sha256(json.dumps(api.lvgl_headers, sort_keys=True).encode()).hexdigest()[:16]
+    cache = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk", "lvgl-headers-%s-%s" % (version, digest))
+    if os.path.isdir(cache):
         return cache
     # Just the public headers (about 1.3 MB), each checked against lvgl.capabilities.json.
     print("Fetching LVGL %s's headers (once) ..." % version, file=sys.stderr)
 
     def fetch(item):
-        path, digest = item   # the whole SHA-256, or (from the gadget) its first 16 digits
+        path, want = item   # the whole SHA-256, or (from the gadget) its first 16 digits
         data = urllib.request.urlopen(LVGL_URL % (version, path), timeout=60).read()
-        if not hashlib.sha256(data).hexdigest().startswith(digest):
+        if not hashlib.sha256(data).hexdigest().startswith(want):
             raise OSError("%s isn't LVGL %s's" % (path, version))
         return path, data
 
-    staging = cache + ".part"
-    shutil.rmtree(staging, ignore_errors=True)
+    # Each build fetches into its own folder and publishes it whole, so builds at once never
+    # see (or delete) each other's half.
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    staging = tempfile.mkdtemp(prefix="lvgl-%s." % version, suffix=".part", dir=os.path.dirname(cache))
+    atexit.register(shutil.rmtree, staging, True)   # gone however the build ends, published or not
     try:
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             for path, data in pool.map(fetch, sorted(api.lvgl_headers.items())):
                 dest = os.path.join(staging, "lvgl", *path.split("/"))
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
-                open(dest, "wb").write(data)
+                with open(dest, "wb") as f:
+                    f.write(data)
     except OSError as e:
-        shutil.rmtree(staging, ignore_errors=True)
         sys.exit("Couldn't fetch LVGL %s's headers (%s): pass --lvgl DIR, an LVGL checkout at v%s"
                  % (version, e, version))
-    shutil.rmtree(cache, ignore_errors=True)
-    os.rename(staging, cache)
+    try:
+        os.rename(staging, cache)
+    except OSError:   # another build published it first
+        shutil.rmtree(staging, ignore_errors=True)
+        if not os.path.isdir(cache):
+            sys.exit("Couldn't publish LVGL %s's headers in %s" % (version, cache))
     return cache
 
 
@@ -2280,27 +2441,44 @@ def lvgl_app(api):
         if not api.lvgl_files:
             sys.exit("No lvgl_app/ beside build.py, and lvgl.capabilities.json has no files: fetch it from the "
                      "gadget again (app.api with \"file\": \"lvgl.capabilities.json\")")
+        for name in api.lvgl_files:
+            if os.path.basename(name) != name or name in ("", ".", ".."):
+                sys.exit("lvgl.capabilities.json names a file outside its folder: %s" % name)
         blob = json.dumps(api.lvgl_files, sort_keys=True).encode()
+        # Written in a folder of this build's own and published whole, as LVGL's headers are (an older
+        # build.py's "lvgl-app-<digest>" might be half-written, and isn't used).
         folder = os.path.join(os.path.expanduser("~"), ".cache", "muse-gadget-sdk",
-                              "lvgl-app-" + hashlib.sha256(blob).hexdigest()[:16])
-        if not os.path.exists(os.path.join(folder, "lv_conf.h")):
-            os.makedirs(folder, exist_ok=True)
+                              "lvgl-kit-" + hashlib.sha256(blob).hexdigest()[:16])
+        if not os.path.isdir(folder):
+            os.makedirs(os.path.dirname(folder), exist_ok=True)
+            staging = tempfile.mkdtemp(prefix=os.path.basename(folder) + ".", suffix=".part",
+                                       dir=os.path.dirname(folder))
+            atexit.register(shutil.rmtree, staging, True)
             for name, text in api.lvgl_files.items():
-                if os.path.basename(name) != name:
-                    sys.exit("lvgl.capabilities.json names a file outside its folder: %s" % name)
-                open(os.path.join(folder, name), "w", encoding="utf-8").write(text)
+                with open(os.path.join(staging, name), "w", encoding="utf-8") as f:
+                    f.write(text)
+            try:
+                os.rename(staging, folder)
+            except OSError:   # another build published it first
+                shutil.rmtree(staging, ignore_errors=True)
+                if not os.path.isdir(folder):
+                    sys.exit("Couldn't publish LVGL's app files in %s" % folder)
     imports = tempfile.mkdtemp(prefix="gadget-lvgl-imports-")
     atexit.register(shutil.rmtree, imports, True)
     lines = ["/* Generated by build.py: the LVGL %s functions the gadget serves, declared again as imports" %
              api.lvgl_version, " * from its \"lvgl\" module. */",
              "#define GADGET_LVGL_IMPORT(name) __attribute__((import_module(\"lvgl\"), import_name(#name)))"]
     lines += ["GADGET_LVGL_IMPORT(%s) __typeof__(%s) %s;" % (n, n, n) for n in sorted(api.lvgl) if n.startswith("lv_")]
-    open(os.path.join(imports, "gadget_lvgl_imports.h"), "w", encoding="utf-8").write("\n".join(lines) + "\n")
+    with open(os.path.join(imports, "gadget_lvgl_imports.h"), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
     return folder, imports
 
 
 def lvgl_hint(stderr, api):
-    """What the linker's undefined LVGL symbols mean."""
+    """What a missing lvgl.h, or the linker's undefined LVGL symbols, mean."""
+    if re.search(r"lvgl\.h['\"]? file not found|lvgl\.h: No such file", stderr) and not api.lvgl:
+        print("  The app includes lvgl.h, but there's no lvgl.capabilities.json beside build.py: fetch it from "
+              "the gadget (app.api with \"file\": \"lvgl.capabilities.json\")", file=sys.stderr)
     missing = sorted(set(re.findall(r"undefined symbol: (lv_\w+)", stderr)))
     if missing:
         print("  %s: not among the LVGL %s functions this gadget serves (LVGL.md says what's served)."
@@ -2317,7 +2495,8 @@ def compiler():
                     "--sysroot=" + os.path.join(d, "share", "wasi-sysroot")], "wasi-sdk"
     if importlib.util.find_spec("ziglang"):
         return [sys.executable, "-m", "ziglang", "cc", "-target", "wasm32-wasi"], "zig"
-    sys.exit("No compiler: pip install ziglang (into the Python that runs this script), or unpack wasi-sdk\n"
+    sys.exit("No compiler: pip install ziglang==0.17.1 (into the Python that runs this script; with the SDK's\n"
+             "zig.txt: pip install --require-hashes -r zig.txt), or unpack wasi-sdk\n"
              "(https://github.com/WebAssembly/wasi-sdk/releases) and set WASI_SDK to it.")
 
 
@@ -2326,7 +2505,7 @@ def check(path, api):
     data = open(path, "rb").read()
     errors, warnings = [], []
     try:
-        imports, exports, customs = read_module(data)
+        imports, exports, customs, start = read_module(data)
     except (ValueError, IndexError) as e:
         return ["%s isn't a module the gadget can read: %s" % (path, e)], []
     if len(data) > api.module_bytes:
@@ -2357,8 +2536,17 @@ def check(path, api):
                           % (name, params, results, want[0], want[1]))
         else:
             called.append(name)
-    if "on_start" not in exports:
+    if exports.get("on_start") is None:
         errors.append("exports no on_start: GADGET_EXPORT(on_start) void on_start(void) { ... }")
+    for name, want in CALLBACKS.items():
+        got = exports.get(name)
+        if got is not None and got != (want, ""):
+            errors.append("exports %s as (%s)%s, but the gadget calls it as void %s(%s): declare it as gadget.h does"
+                          % (name, got[0], got[1], name, ", ".join(["int32_t"] * len(want)) or "void"))
+    itself = (["a start function"] if start else []) + [n for n in RUNS_ITSELF if n in exports]
+    if itself:
+        errors.append("has %s, which would run before the gadget's instruction limit: build it as a reactor, "
+                      "as build.py does" % " and ".join(itself))
 
     raw = customs.get("gadget.manifest")
     if raw is None:
@@ -2408,7 +2596,8 @@ def main():
     ap.add_argument("-o", "--output", help="default: app.wasm in the app's folder, else NAME.wasm here")
     ap.add_argument("--stack", type=int, default=8192, help="the app's own stack in its memory, bytes")
     ap.add_argument("--capabilities", help="the API to check against: api.capabilities.json, from app.api or the gadget SDK")
-    ap.add_argument("--lvgl", help="an LVGL checkout at the release the gadget runs (default: $GADGET_LVGL, or fetched)")
+    ap.add_argument("--lvgl", help="an LVGL checkout at the release the gadget runs (default: $GADGET_LVGL, or fetched); "
+                                   "builds the app with LVGL even if build.py doesn't see it include lvgl.h")
     args = ap.parse_args()
     sources, out = args.sources, args.output
     if len(sources) == 1 and os.path.isdir(sources[0]):
@@ -2421,10 +2610,14 @@ def main():
     api = Api(args.capabilities)
     cc, name = compiler()
     lvgl = []
-    if uses_lvgl(sources):
-        if not api.lvgl:
-            sys.exit("The app includes lvgl.h, but there's no lvgl.capabilities.json beside build.py")
-        root = lvgl_headers(api, args.lvgl or os.environ.get("GADGET_LVGL"))
+    given = args.lvgl or os.environ.get("GADGET_LVGL")
+    wants = args.lvgl or uses_lvgl(sources, cc)   # --lvgl: the app uses LVGL, however it includes it
+    if wants and not api.lvgl:
+        if args.lvgl:
+            sys.exit("--lvgl, but there's no lvgl.capabilities.json beside build.py")
+        wants = False   # seen where the preprocessor may drop it: the compiler says if it's needed
+    if wants:
+        root = lvgl_headers(api, given)
         app_side, imports = lvgl_app(api)
         # LVGL's own idiom, (lv_anim_exec_xcb_t)lv_obj_set_style_opa, works on the gadget: LVGL's
         # functions as an exec_cb run there, the missing selector 0.

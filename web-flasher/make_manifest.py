@@ -25,11 +25,12 @@ gadget after installing and says Done only if it matches.
 The images are flashed one by one at their own offsets, exactly like
 `idf.py flash`, rather than as a single merged image: a merged image would
 pad the gap where NVS lives with 0xFF and wipe the device's pairing and Wi-Fi
-settings on every update.
+settings on every update. Each copy is named by its content (a SHA-256 prefix
+before the file name), so a manifest never names another build's bytes.
 """
 
+import hashlib
 import json
-import shutil
 import struct
 import sys
 from pathlib import Path
@@ -92,9 +93,15 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     parts = []
     for offset, file in sorted(args["flash_files"].items(), key=lambda kv: int(kv[0], 16)):
-        dest = Path(file).name
-        shutil.copyfile(build / file, out / dest)
-        parts.append({"path": dest, "offset": int(offset, 16)})
+        # Named by content: the installer fetches the parts after the manifest,
+        # and a deploy in between leaves this manifest's parts missing (the
+        # install stops before writing), never another build's under its names.
+        data = (build / file).read_bytes()
+        dest = f"{hashlib.sha256(data).hexdigest()[:16]}-{Path(file).name}"
+        (out / dest).write_bytes(data)
+        # Match the ESP loader's checksum over exactly this region.
+        parts.append({"path": dest, "offset": int(offset, 16), "bytes": len(data),
+                      "flash_md5": hashlib.md5(data, usedforsecurity=False).hexdigest()})
 
     table = (build / args["partition-table"]["file"]).read_bytes()
     manifest = {

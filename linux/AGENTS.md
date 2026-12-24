@@ -36,7 +36,7 @@ pairing and control protocols, so the same app pairs either.
 | `ble_setup.py` | Setup commands behind the GATT characteristics (no BlueZ dependency) |
 | `ble_server.py` | BlueZ GATT peripheral and advertisement over D-Bus (GLib loop) |
 | `identity.py` | Persistent identity: the pairing's node id (`gadget-xxxxxx`), `MuseGadgetXXXXXX` BLE name |
-| `muse_api.py` | `fetch_vms` and device token refresh |
+| `muse_api.py` | `fetch_vms`, device token refresh and VM wake |
 | `server_hosts.py` | The only server hosts pairing may name: the Muse app's `api_url`, `api_url_v2` and `noise_host` |
 | `tls.py` | The TLS context for every HTTPS and WSS connection: the system trust store, refused while it has a compromised root CA (a retired one only logs a warning) |
 | `link_client.py` | One session: `/v1/noise` upgrade, Noise XX, `/api/gadget/control`, `/chat/stream`, `/chat/subscribe`, TTS streams |
@@ -123,10 +123,21 @@ while it can't be read or still has a compromised root CA. Then curl, git and
 root's uv use only the copy of the CA bundle it checked (`CA_FILE`, in
 `/opt/musegadget`). The installer's `COMPROMISED_ROOTS` must match `tls.py`'s;
 `tests/test_install_sh.py` checks that, and that it refuses every store
-`tls.py` refuses.
+`tls.py` refuses. On Debian, when `/etc/ca-certificates.conf` still selects
+a compromised root the store has (Debian 11 gets no more `ca-certificates`
+updates), the check's message gives the exact commands that deselect it; the
+installer itself never changes that file. On Debian it also installs
+`python3-distutils` when uv needs it for the system Python (before 3.10).
+Root's uv runs in `/`, with a new cache, temporary and home directory under
+`/opt/musegadget` (`run_uv`): through distutils, uv also reads a `setup.cfg`
+in the current directory and `~/.pydistutils.cfg`, and its cache keeps that.
+`--from` takes a local checkout, a wheel file or a URL (alone or as
+`NAME @ URL`), and refuses anything else (`resolve_source`). A URL goes to uv
+as given; a local source goes as a link under that work directory, so uv
+never parses a caller's path (it trims spaces and expands `${VARIABLES}`).
 
 Installer flags: `--sdk-token TOKEN`, `--run-as USER`, `--no-pair`, `--yes`,
-`--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
+`--from SOURCE`, `--proxy URL`, `--no-proxy HOSTS`, `--no-bluez-config`, `--uninstall`, `--purge`. The installer is ShellCheck-clean;
 keep it that way. It writes files from a pipe with `write_root_file` (a new
 root-only file beside the target, then a rename), never `install /dev/stdin`,
 which uutils' install (Ubuntu 26.04) refuses over an existing file. Root runs
@@ -149,16 +160,53 @@ unpairing, `pairing.json` holds the device tokens, and `error_report.json`
 exists only while the service runs or a crash report waits to be sent.
 Unpairing (`musegadget unpair`, the Muse removing the device, a revoked
 token) removes everything there but `config.KEEP_FILES` (the identity, the SDK
-token, that run record and the pairing lock), so a file added later goes with
-the owner too; the pairing goes last. Pairing, token rotation and unpairing hold
+token, the run record's file, and the pairing lock; a crash report waiting in
+it, or the record a stopped service left, goes with the owner), so a file
+added later goes with the owner too; the pairing goes last. There's no Wi-Fi
+to forget: the client never stores the network the app sends
+(`tests/test_ble_setup.py`).
+A running service follows the saved pairing (`config.pairing_owner()`): once
+it's removed or replaced from another process, local messages stop going to
+the old owner's session at once, the session ends and the service reads the
+pairing there is now. A token rotation keeps the owner, for a pairing saved
+before pairings had ids too: `config.pairing_owner()` names that one by its
+refresh token (a hash, never the token), and the rotation writes it into the
+rotated pairing as its id. Pairing, token rotation and unpairing hold
 `config.owner_lock()`, so an unpair for an older pairing leaves a newer one, and
 a new pairing, first or forced, starts from those files alone
-(`config.save_pairing()`). Only the default state directory, or one this package
+(`config.save_pairing()`, which writes the new pairing before anything of the
+old owner's goes, so a failed write keeps both). Only the default state directory, or one this package
 made (`config.OWNED_MARK_FILE`), is swept; any other gives up only its pairing. The local socket is
 `/run/musegadget/musegadget.sock`, owned by root and the run-as account's group.
 Besides messages, a local client can send `{"op": "muse_name"}` to get
 `{"ok": true, "muse_name": "..."}`: the name the user gave their Muse, or null
 until the service has read it.
+
+The device token rotates every 3 hours (`service.rotate_tokens()`, on a
+thread of its own). The server takes each refresh token once, plus the one
+just before it, so a rotation whose answer is lost costs that one slack, and
+two in a row end the pairing. So:
+- Before the request goes, `.rotation.json` journals which refresh token it
+  presents (a hash), saved and synced; a rotation that can't save it doesn't
+  start. The rotated pair is saved the moment it arrives, from that thread,
+  so a stopping or cancelled service can't drop it, and the journal goes.
+- `save_json` syncs the file and then the directory, so a power cut after
+  a save never brings back the replaced pairing.
+- A stop (SIGTERM) or a cancelled `Service.run()` waits up to
+  `ROTATION_STOP_WAIT_S` (8 s, under dinit's and Docker's 10 s stop timeout)
+  for a rotation under way; past it the service stops anyway, with the saved
+  pairing whole.
+- A refresh is sent once per attempt. One that may have reached the API
+  without an answer kept (`muse_api.may_have_rotated()`: no answer, a cut
+  answer, any 5xx but a 503) keeps the pairing and its journal, and its token
+  goes again only `TOKEN_RETRY_S` later or at the next start, even after
+  the old access token is refused.
+- A 401 for a refresh token the journal names (a rotation of it was cut
+  short) unpairs as any refusal does, but leaves a note of it, the device's
+  id alone (`.pairing.held`, `config.hold_pairing()`; a note that can't be
+  written doesn't stop the unpair), and `musegadget info` says to set up
+  again. Any other 401 is a revocation, as
+  before. A new pairing or an unpair removes the record.
 
 A healthy start logs `commands run as <user>`, `Noise session established`,
 `sent link.register` and `registered with the Muse`.
@@ -172,9 +220,10 @@ never has a command's parameters, output or error message.
   A Pi has no button, so the app's own confirmation stands in for it, and BLE
   only advertises while `musegadget pair` runs.
 - The BLE name is `MuseGadget` plus the last six hex digits of the identity,
-  with **no hyphen**: the apps compare the text after the prefix with the six
-  hex digits that end the node id. `get_device_info` must report
-  `model: "hatch_link"`.
+  uppercase, with no hyphen; the ESP32 SDK advertises `MuseGadget-XXXXXX`.
+  The apps take either: they match the prefix in any case and drop a `-` or
+  space after it. They read the node id from `get_device_info`, never from
+  the name. `get_device_info` must report `model: "hatch_link"`.
 - Node ids: a new pairing offers `gadget-` and those six digits (lowercase)
   in `get_device_info` and the transcript, and stores the id in
   `pairing.json` with the tokens it was issued for. That stored id is the one
@@ -200,22 +249,57 @@ never has a command's parameters, output or error message.
   environment accepts any, for development only.
 - The Android app writes `negotiatedMtu - 3` bytes with no cap, and Android
   rejects writes over 512 bytes. BlueZ must have `[GATT] ExchangeMTU = 256` in
-  `/etc/bluetooth/main.conf`; the installer sets it. Symptom if it's missing:
+  `/etc/bluetooth/main.conf`; the installer sets it unless run with
+  `--no-bluez-config`. Symptom if it's missing:
   pairing works up to Wi-Fi, then "Couldn't connect" in the app.
 - Answer plaintext `get_device_info` at any time. Android re-sends it when it
   restarts a handshake on the same connection.
+- Never make `get_device_info` wait on the network: the app gives up after
+  about 3 s (#371), and `network.is_online()` can take longer than its
+  timeout. Its `network_ready`, and the network `wifi_scan` offers, come from
+  the latest answer of `pair._SystemNetwork`'s probe thread: setup opens with
+  the first answer, or as offline after 2 s, and it probes again every 10 s.
+  Provisioning checks live, on its own thread.
 - GATT status 133 on the phone is usually stale Bluetooth state on the phone.
   Toggling the phone's Bluetooth clears it.
 
 ## Talking to the Muse
 
 - Connect to `wss://<noise_host>/v1/noise?vm_id=<vm_id>` with the per-VM bearer
-  from `fetch_vms` in an `Authorization` header. A 401 or 403 on the upgrade
+  from `fetch_vms` in an `Authorization` header. A VM listed without `vm_id`
+  is named by its URL's first host label (`muse_api.vm_session_id()`), as on
+  the ESP32, and chosen by that id when setup named it; its name never is
+  (`../protocols/test-vectors/vm-select-v1.json`, which both clients check). A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
-- `fetch_vms`, the token refresh and the Noise upgrade carry a token, so they
+- A 502, 503 or 504 from the edge on the upgrade means it couldn't reach the
+  VM: a suspended VM has no route until something wakes it, and `fetch_vms`
+  doesn't. (Any other 5xx is the edge's own trouble, which no wake fixes: the
+  session fails as before.) The session ends `Outcome.UNREACHABLE` and the
+  service sends `POST /vm/wake` with `{"vm_id": ...}` and the device token
+  (`muse_api.wake_vm()`) without waiting for the answer, while the pairing is
+  still the one the session ran with and the service isn't stopping, at most
+  once every 30 s whichever VM, then reconnects on its usual backoff. A
+  refused wake (401, 403) or one the API has no wake for (404) is logged once
+  and holds that VM's next wake off for 10 minutes. A limited wake (429, or a
+  503 with a `Retry-After`) waits its `Retry-After` (delta-seconds, or an
+  HTTP-date counted from the response's `Date`, else from this clock once it's
+  set), at least 30 s and at most an hour; a 429 without one waits twice the
+  last such wait (60 s, 120 s, ... up to an hour), until the API answers a
+  wake with a 2xx, 401, 403 or 404 (no answer and a 5xx leave the backoff
+  growing). Every one of these waits runs up to a quarter longer at random, as
+  on the ESP32. Each VM keeps its own holds while the service moves to another
+  and back. All of it is one owner's: another owner (paired over the last with
+  the service running) starts afresh, and an answer that lands once the
+  pairing has changed holds nothing off. None of these is ever taken for a
+  rejected token. The ESP32 does the same (`esp32/main/app.c`, "VM wake"),
+  except that it reads only the IMF-fixdate form of an HTTP-date (the one
+  servers send), keeps holds for at most eight VMs (as many as a pairing
+  lists), and while all eight are live holds a ninth VM's wake off rather than
+  drop one.
+- `fetch_vms`, the token refresh, the VM wake and the Noise upgrade carry a token, so they
   follow at most five redirects, each within their origin
   (`muse_api.same_origin`: scheme, host and port, the ESP32's rule), and a
-  refresh only on a 307 or 308. Any other redirect fails the request, which
+  refresh or a wake only on a 307 or 308. Any other redirect fails the request, which
   the service retries and never takes for a rejected token.
 - After the Noise handshake, open `POST /api/gadget/control` on the VM's
   Gadget API service (`SERVICE_GADGET`, 6) and leave the body open. Every
@@ -251,8 +335,13 @@ never has a command's parameters, output or error message.
 
 ## Realtime voice
 
-- `musegadget voice-call` uses the paired store and exact `--vm-id`; never
-  add an owner-token fallback or change the account's default VM. Its
+- `musegadget voice-call` uses the paired store and exact `--vm-id` (the id a
+  session names the VM with, `muse_api.vm_session_id()`); never
+  add an owner-token fallback or change the account's default VM. Its audio
+  goes only while the pairing it started with is the saved one (`owner_guard`):
+  an unpair or a new pairing meanwhile ends the call. A video call's media,
+  which goes straight to its endpoint, asks the session (`LinkSession.owned()`)
+  before each send, and its watchdog ends the call. Its
   `LinkSession(register_device=False)` waits for transport readiness without
   the control stream or `link.register`, preserving the normal run service's live
   transport. Reuse the persistent identity for attribution only.
@@ -274,6 +363,23 @@ never has a command's parameters, output or error message.
 - PCM is signed 16-bit LE, mono 24 kHz, up to 960 samples per 40 ms upload.
   Bound response chunks, lines, decoded audio and playback. Silence keepalives
   are not activity and must not hold the mic gate shut.
+- Pace upload and playback against the clock, not by sleeping one frame after
+  each send or write: on a single-core board such as the Pi Zero W, the time
+  each pass takes adds up and playback runs slow. Paced upload
+  (`voice_call.next_slot`) keeps its schedule while a frame gets the send lock
+  within a quarter frame of its slot and its send ends before the next one, so
+  slow sends don't drift; after a longer wait (a gate, a hold, the send lock)
+  it restarts, so it never bunches up. Playback to an output that declares its
+  room (`queue_bytes` and `queued_bytes`, as `LiveAudio` does) writes each
+  chunk as soon as it fits, so the output stays full and a late pass or a
+  device that pulls in bursts never runs it dry; one that hasn't made room
+  while playback waited the time its whole room takes to play, plus a frame,
+  gets the write anyway, which fails as it would have. Any other output keeps the spacing it had: one that returns a
+  count gets each chunk a chunk's time after the last, and one that plays at
+  once keeps a schedule up to 0.2 s behind. Live capture isn't paced: it goes
+  out as it arrives, so what `LiveAudio` buffered during a stall (at most
+  eight frames) goes back to back. Queued wake-word capture (`backlog_bytes`)
+  keeps its own catch-up pacing.
 - Half duplex is the default, with playback flush on barge-in and server hold
   respected. Response completion/cancellation and turn settlement are not call
   termination or proof that all PCM has arrived.
@@ -381,6 +487,14 @@ listed here. Everything else is internal and can change.
 - `pair.pair(on_open=..., force=False, timeout_s=600)` opens Bluetooth setup
   so that the Muse app can pair the device. It prints nothing. Like
   `Service.run()`, it first raises `tls.TrustStoreError` for an unsafe trust store.
+  It uses the first Bluetooth LE adapter, in BlueZ's order, that turns on, and
+  only those with an advertising slot free while any has one. When none can
+  serve setup, it tries every adapter in that order, those known to be full
+  last (one just attached may not have published its LE manager yet). If none
+  turns on, it lists them again and tries any it hasn't that isn't known to be
+  full. When BlueZ has none or can't turn any on (rfkill blocks them, say), it
+  raises `pair.BluetoothUnavailable` before `on_open`; the message says what
+  to do.
 - Just before setup opens, it calls `on_open` with a `SetupWindow`. Use it to
   tell the user what to do. `ble_name` is the device to choose in the Muse
   app, `timeout_s` is how long setup stays open, and `has_sdk_token` is false
@@ -400,6 +514,11 @@ listed here. Everything else is internal and can change.
 - `await Service.run()` runs until `Service.stop()` is called or `serve()`
   returns `Outcome.STOPPED`. It first raises `tls.TrustStoreError` if the
   system trust store can't be read or still has a compromised root CA.
+- A stop, or a cancelled `run()`, gives a device token rotation under way up
+  to `service.ROTATION_STOP_WAIT_S` to save its pair. A program of your own
+  must turn SIGTERM into `Service.stop()`, as `run_service` does: killed by
+  the signal's default action, a rotation in flight loses the pair it was
+  getting.
 - To describe your own device, or to run your own work while it is connected,
   subclass `Service` and override any of these three methods.
 - `describe()` returns the `DeviceDescription` to register with Muse.
@@ -409,8 +528,9 @@ listed here. Everything else is internal and can change.
   it calls the `Executor`. Return `{"ok": True, "payload": {...}}` on success
   or `{"ok": False, "error": "..."}` on failure.
 - `async serve(session, vm, stop)` runs each new `LinkSession` and returns its
-  `Outcome`. `vm` holds the selected VM's credentials, and `stop` is the
-  service's `asyncio.Event`. The default awaits `session.run(stop)`.
+  `Outcome`. `vm` holds the selected VM's credentials, and `stop` is an
+  `asyncio.Event` set when the service stops or the pairing is removed or
+  replaced. The default awaits `session.run(stop)`.
   An override must run the session, finish when it ends or `stop` is set,
   and clean up its background tasks before returning the outcome. `Service`
   logs exceptions from `serve()` and reconnects with backoff. Cancellation
@@ -448,7 +568,7 @@ listed here. Everything else is internal and can change.
                     guide=Path("guide.md").read_text())
   ```
 - `link_client.Outcome` says how a session ended: `CLOSED`, `AUTH_REJECTED`, `FORBIDDEN`,
-  `UNPAIRED` or `STOPPED`.
+  `UNREACHABLE`, `UNPAIRED` or `STOPPED`.
 
 ### LinkSession
 
@@ -459,6 +579,15 @@ run_command=...)` is one encrypted session with a Muse VM.
   `stop` is set or the link ends. It returns an `Outcome`.
 - `run_command(name, params, timeout_ms)` is the synchronous callback, with
   the same threading and result contract as `Service.run_command`.
+- `owner_guard`, optional, is called under the send lock right before
+  anything is encrypted, and in the worker thread right before a command
+  Muse sent starts; when it returns false the send raises `ConnectionError`
+  and nothing goes, and the command doesn't run. `Service` and `voice-call`
+  pass `config.pairing_is()` for the pairing they started with, so nothing
+  reaches the Muse of a pairing that was removed or replaced, and none of its
+  commands runs, not even one that was waiting for the lock, a slot or a
+  worker. `owned()` asks it; what sends outside the session (a video call's
+  media) asks that before each send.
 - `registered` is an `asyncio.Event` that is set once Muse accepts the device.
   It clears when the session ends.
 - `muse_name` is the name the user gave their Muse, or `None`. The session
@@ -514,6 +643,16 @@ run_command=...)` is one encrypted session with a Muse VM.
   `streamed`, `done` and `bound`, which is true when the reply is known to
   answer this request. Both texts have their control characters removed,
   except tab and newline.
+- A reply's final text is its `display_text`; without one, its transcript: a
+  transcript string, or the message's own row's reply text, never commentary;
+  `content` only when the transcript has no row for the message (an empty
+  `content` says nothing). An empty `display_text` or transcript (an own row
+  with no reply text) is Muse emptying the reply on purpose: its `text` is
+  `""`. Once a reply is done, only its row (`message.assistant`) changes it: a
+  live `delta.message_done` after that changes nothing, nor does a row with
+  `display_text_ready: false`, which only shows a draft of a reply under way
+  and never empties one. These are the ESP32 clients' rules too
+  (`../protocols/test-vectors/reply-text-v1.json`, which all of them replay).
 - `complete(now)` says when Muse is done answering. `settled(now)` says when
   Muse finished the task, every reply is done and the grace period passed.
   Pass a `time.monotonic()` value as `now`.
@@ -521,8 +660,13 @@ run_command=...)` is one encrypted session with a Muse VM.
   ignore_parentless_until=0.0)` follows a request on the chat `session_id`.
   Set `owns_chat` when the gadget owns that chat. Its acknowledgement must
   then confirm the same `session_id` and `is_thread: true`.
-- `replies` maps each answer's message ID to its latest `Reply`.
-  `abandon_reply(message_id)` stops waiting for one reply.
+- `replies` maps each answer's message ID to its latest `Reply`. A message's
+  id and the `assistant-msg-<id>` its canonical transcript rows name it by
+  are one message, kept under the id first seen; the prefix alone names none.
+  A piece naming its own message as its parent continues a reply already
+  taken (on a chat the gadget owns, it can start one), and is otherwise
+  skipped: the message's later events decide whose it is.
+  `abandon_reply(message_id)` stops waiting for one reply, named either way.
 - `acknowledge(response, follow_up=True)` binds one more user message to the
   request. Call `expect_follow_up()` before you send it. Until that
   acknowledgement arrives, the turn is neither complete nor settled.
@@ -585,18 +729,39 @@ run_command=...)` is one encrypted session with a Muse VM.
   either. This doesn't change the call's idle tracking. No `Working(False)`
   comes when the call ends: once `run()` returns, Muse is no longer working
   on the call.
+- `InputSuppressed()` reports `hatch.voice.input_suppressed` only when
+  the reply gate clears the current caller item. Ignore stale, duplicate
+  and invalid IDs. The event has no payload.
 - `PlaybackFlushed(response_ids)` says audio already delivered, still queued
-  or playing, was discarded: a barge-in, the caller talking over the reply,
-  a continuation replacing it, or the call ending. `response_ids` names the
+  or playing, was discarded: a barge-in, the caller talking over the reply, a
+  continuation replacing it, or the call ending. `response_ids` names the
   responses that audio belonged to, in playback order. An output that queues
   audio says how much: `write(pcm)` returns the bytes still queued and
-  `flush()` the bytes it discarded, as a non-boolean `numbers.Integral`
-  count. One that plays at once returns None. Any other `write()` return
-  value counts as None, any other `flush()` return value as nothing
-  discarded by the output, and without `on_event`
-  the return value is ignored. If `flush()` raises, the event still reports
-  the audio discarded from the call's own queue. If the callback also
-  raises, the output's error wins and the callback's error type is logged.
+  `flush()` the bytes it discarded, as a non-boolean `numbers.Integral` count.
+  One that plays at once returns None. Any other `write()` return value counts
+  as None, any other `flush()` return value as nothing discarded by the
+  output. A `write()` count always paces playback and holds the half-duplex
+  mic gate until the queued audio has played; without `on_event`, it feeds no
+  events and `flush()`'s return value is ignored. If `flush()` raises, the
+  event still reports the audio discarded from the call's own queue. If the
+  callback also raises, the output's error wins and the callback's error type
+  is logged. An output that queues can also declare how much it can hold, as
+  an integer `queue_bytes` attribute of at least two frames, and what it holds
+  now, as a `queued_bytes` property defined on its class (an instance
+  attribute is ignored) returning a non-negative int: every byte written and
+  not yet played (`LiveAudio` has both). Playback then writes each chunk as
+  soon as it fits; if the output hasn't made room while playback waited the
+  time `queue_bytes` takes to play plus a frame, the write goes anyway and
+  fails as it would have. Only the waits playback asked for count, so a freeze
+  of the whole board is one wait and a loop that wakes late every time still
+  fails a dead device. Without both, or with less than two frames of room, or
+  when reading `queue_bytes` raises, it gets chunks a chunk's time apart, as
+  before; `queued_bytes` raising (a stopped device) ends the call as a failed
+  `write()` does. While a declared output still holds audible audio, the
+  half-duplex mic gate stays shut and the end-of-call drain waits, and that
+  audio counts as activity for the idle timeout until it has played, unless
+  the output takes none of it for as long as its room takes to play plus a
+  frame (it has stalled).
 
 ## Say Muse, never Hatch
 

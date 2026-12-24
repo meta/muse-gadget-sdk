@@ -555,7 +555,7 @@ class SameConfiguration(unittest.TestCase):
             (self.root / "devices" / f"sdkconfig.muse-x-{overlay}").touch()   # board x has every overlay
         cases = [{n: "1" for n, on in zip(names, bits) if on} for bits in itertools.product((0, 1), repeat=len(names))]
         cases += [{n: v} for n in names for v in ("0", "")]
-        script = ("set -u\nb() {\nB=build-muse-x; profile=x; board=x\n" + code + 'echo "$B"\n}\n'
+        script = ("set -u\nb() {\nB=build-muse-x; profile=x; board=x; target=esp32s3\n" + code + 'echo "$B"\n}\n'
                   f"while read -r line; do (unset {' '.join(names)}; for a in $line; do export \"$a\"; done; b) "
                   "2>/dev/null || echo -; done\n")
         lines = "".join(" ".join(f"{k}={v}" for k, v in env.items()) + "\n" for env in cases)
@@ -809,7 +809,7 @@ class TreeCopy(unittest.TestCase):
             for rel in ("main/app.c", "components/muse/muse_ui.c", "build-muse-x/app.bin", "managed_components/c/x",
                         "dependencies.lock", "components/muse/avatar/muse_pixel.c",
                         "components/muse/avatar/muse_pixel.c.prev", "tmp/x", ".cache/clangd/x", "gifs/idle.gif",
-                        "../protocols/mgcommands.h", "../portable/s/src/s.c", "../xplat/tinyh264/src/h.c",
+                        "../protocols/mgcommands.h", "../xplat/mg_rng/src/s.c", "../xplat/tinyh264/src/h.c",
                         "../xplat/tests/build/h.o", "../protocols/__pycache__/x.pyc", "../linux/src/x.py"):
                 Path(src, rel).parent.mkdir(parents=True, exist_ok=True)
                 Path(src, rel).write_text(rel)
@@ -819,8 +819,8 @@ class TreeCopy(unittest.TestCase):
             out = Path(tmp, "copy")
             self.assertEqual(dest, str(out / "esp32"))
             got = sorted(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
-            self.assertEqual(got, ["esp32/components/muse/muse_ui.c", "esp32/main/app.c", "portable/s/src/s.c",
-                                   "protocols/mgcommands.h", "xplat/tinyh264/src/h.c"])
+            self.assertEqual(got, ["esp32/components/muse/muse_ui.c", "esp32/main/app.c", "protocols/mgcommands.h",
+                                   "xplat/mg_rng/src/s.c", "xplat/tinyh264/src/h.c"])
 
     def test_a_tree_without_the_sdk_beside_it_stops_before_copying(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -830,7 +830,7 @@ class TreeCopy(unittest.TestCase):
             with mock.patch.object(avatar, "ROOT", str(src)), self.assertRaises(avatar.Stop) as stop:
                 avatar.copy_tree(os.path.join(tmp, "copy"))
             self.assertEqual(stop.exception.code, 2)
-            self.assertIn("portable/, xplat/", str(stop.exception))
+            self.assertIn("xplat/", str(stop.exception))
             self.assertFalse(Path(tmp, "copy").exists())
 
     def test_the_copy_has_every_path_outside_esp32_the_build_names(self):

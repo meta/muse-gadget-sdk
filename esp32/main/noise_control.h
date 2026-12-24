@@ -52,6 +52,12 @@ static inline bool noise_ctrl_heartbeat_due(
 
 typedef void (*noise_ctrl_status_cb)(const char *status);
 
+// Called on the session task when the edge couldn't reach the VM the session
+// was connecting to (NOISE_UPGRADE_VM_UNREACHABLE; noise_ctrl_copy_vm_id()
+// names it). Don't block: the session backs off and reconnects either way.
+typedef void (*noise_ctrl_vm_unreachable_cb)(void);
+void noise_ctrl_set_vm_unreachable_cb(noise_ctrl_vm_unreachable_cb cb);
+
 typedef cJSON *(*noise_ctrl_command_cb)(const char *command, cJSON *params,
                                        const char *request_id,
                                        noise_ctrl_session_generation_t session_generation);
@@ -95,6 +101,14 @@ bool noise_ctrl_connect(const char *vm_id, const char *auth_token,
 
 void noise_ctrl_disconnect(void);
 
+// A setup that stops BLE starts its VM session once BLE is down (app.c, shutdown_ble_task): the BLE stack and the
+// session's TLS, WebSocket and Noise buffers don't fit in internal RAM together. After noise_ctrl_hold_start(),
+// noise_ctrl_connect() only records the session (no task, stack or TLS yet); noise_ctrl_release_start() starts it,
+// and a held start nobody lets go starts by itself NOISE_CTRL_START_HOLD_MAX_MS after its connect.
+#define NOISE_CTRL_START_HOLD_MAX_MS 3000
+void noise_ctrl_hold_start(void);
+void noise_ctrl_release_start(void);
+
 // noise_ctrl_disconnect(), and the session's VM and token are forgotten too:
 // noise_ctrl_reconnect() then has nothing to start.
 void noise_ctrl_forget(void);
@@ -105,11 +119,19 @@ void noise_ctrl_forget(void);
 bool noise_ctrl_reconnect(const char *network_ssid);
 
 bool noise_ctrl_is_connected(void);
-#if CONFIG_MUSE_AVATAR_SYNC
+// The session open now and taking requests (a BLE one once its link.register is acknowledged), as a number that
+// changes with every session (Wi-Fi or BLE); 0 when none is. A session closed and replaced between two calls reads
+// as another one.
+uint32_t noise_ctrl_session_live(void);
+// noise_ctrl_session_live()'s number for the session of this generation (a command's session_generation), whether
+// or not that session takes requests yet: its low 32 bits, never 0.
+static inline uint32_t noise_ctrl_session_live_of(noise_ctrl_session_generation_t generation) {
+    uint32_t live = (uint32_t)generation;
+    return live ? live : 1;
+}
 // Copy the VM bound to this session; never returns its token. May be unknown
 // before the first connection after boot.
 bool noise_ctrl_copy_vm_id(char *out, size_t capacity);
-#endif
 
 // From noise_ctrl_connect() until noise_ctrl_disconnect(), connected or not:
 // the session reconnects by itself meanwhile.
@@ -152,6 +174,11 @@ void noise_ctrl_ble_ping(void);
 // asks by itself, with a backoff, after the client reports no_network or
 // closed while none was open, while a task is active (below).
 void noise_ctrl_ble_request_open(void);
+
+// Whether this device's session sends from internal DMA RAM, so work beside it must leave
+// NOISE_TX_DMA_RESERVE_BYTES free (esp_tls over Wi-Fi does; the device session over BLE copies to PSRAM and
+// leaves as NimBLE notifications, so it doesn't).
+bool noise_ctrl_tx_needs_dma_reserve(void);
 // The pairing changed hands (a setup's commit, a reset, a Forget): requests
 // and invoke results from before it are dropped, never carried into a session
 // under the new pairing. Doesn't block.
@@ -202,7 +229,7 @@ void noise_ctrl_user_action(void);
 // affects the control session. Up to 3 run at once; queued body bytes are
 // capped (4 KB without PSRAM, 16 KB with it), and one send of more than 8 KB
 // (4 KB on Muse boards without PSRAM and the CYD, 2 KB on the Cardputer ADV
-// and AI Passport) can't be framed and ends that request. Each response frame
+// and v1.1 and AI Passport) can't be framed and ends that request. Each response frame
 // has to fit the session's inbound buffer (12 KB, 17 KB on Muse boards without
 // PSRAM and the CYD): a larger one ends the whole session, which reconnects,
 // and the request with NOISE_CTRL_REQ_TOO_LARGE. Ask for responses that stay
@@ -253,6 +280,15 @@ int64_t noise_ctrl_req_open_gadget_api_hdr(const char *verb, const char *path,
                                            const char *const *headers, bool end_body,
                                            noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb,
                                            void *ctx);
+// noise_ctrl_req_open_hdr() (gadget_api: on the Gadget API) bound to session (noise_ctrl_session_live()'s number):
+// refused (0) unless that session is the one open and taking requests now (on BLE: its link.register
+// acknowledged), it never waits for one or asks for one, it ends with that session (never re-sent after its
+// unasked end; one still queued then fails: with NOISE_CTRL_REQ_NO_SESSION (-3) at a BLE session's close, -1 over
+// Wi-Fi), and it's no task: it neither asks for a session nor keeps
+// one from its idle close. A background fetch that must not keep a session or bring one back (the avatar's look).
+int64_t noise_ctrl_req_open_bound_hdr(uint32_t session, bool gadget_api, const char *verb, const char *path,
+                                      const char *const *headers, bool end_body,
+                                      noise_ctrl_req_cb cb, noise_ctrl_req_hdr_cb hdr_cb, void *ctx);
 // Queues body bytes (copied). Waits up to wait_ms for room; false if none.
 bool noise_ctrl_req_send(int64_t id, const void *data, size_t len,
                          bool end_body, int wait_ms);

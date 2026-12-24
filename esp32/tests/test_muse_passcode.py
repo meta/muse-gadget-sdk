@@ -15,7 +15,7 @@
 """The passcode lock's rules and defaults.
 
 muse_passcode_core.c is pure C, run here through tests/muse_passcode_harness.c
-with portable/mg_link_setup's builtin SHA-256: the stored record (salted
+with xplat/mg_link_setup's builtin SHA-256: the stored record (salted
 SHA-256, never the code), when it locks, the wrong-code waits and their
 survival across reboots, the pairing's erase and the console line. The
 security wiring (what a lock holds back, the erase in
@@ -37,7 +37,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REPO = ROOT.parent
 MUSE = ROOT / "components" / "muse"
-PORTABLE = REPO / "portable" / "mg_link_setup"
+LINK_SETUP = REPO / "xplat" / "mg_link_setup"
 
 MIN = 60 * 1000
 
@@ -46,10 +46,10 @@ def build(tmp):
     exe = Path(tmp) / "pass"
     cc = shlex.split(os.environ.get("CC", "cc"))
     subprocess.run(cc + ["-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(MUSE),
-                         "-I", str(PORTABLE / "include"), "-I", str(PORTABLE / "src" / "crypto"),
+                         "-I", str(LINK_SETUP / "include"), "-I", str(LINK_SETUP / "src" / "crypto"),
                          str(ROOT / "tests" / "muse_passcode_harness.c"), str(MUSE / "muse_passcode_core.c"),
-                         str(PORTABLE / "src" / "crypto" / "mgls_crypto_builtin.c"),
-                         str(PORTABLE / "src" / "crypto" / "mgls_uecc.c"), "-lm", "-o", str(exe)],
+                         str(LINK_SETUP / "src" / "crypto" / "mgls_crypto_builtin.c"),
+                         str(LINK_SETUP / "src" / "crypto" / "mgls_uecc.c"), "-lm", "-o", str(exe)],
                    check=True, capture_output=True, text=True)
     return exe
 
@@ -352,6 +352,9 @@ STORE_FAKES = {
     "psa/crypto.h": "#pragma once\n#include <stddef.h>\n#include <stdint.h>\n#define PSA_SUCCESS 0\n#define PSA_ALG_SHA_256 1\n"
                     "static inline int psa_crypto_init(void) { return PSA_SUCCESS; }\n"
                     "int psa_hash_compute(int alg, const uint8_t *in, size_t n, uint8_t *out, size_t cap, size_t *got);\n",
+    "mbedtls/platform_util.h": "#pragma once\n#include <stddef.h>\n"
+                               "static inline void mbedtls_platform_zeroize(void *p, size_t n) { volatile unsigned char *q = p; "
+                               "while (n--) *q++ = 0; }\n",
     "secure_random.h": "#pragma once\n#include <stdbool.h>\n#include <stddef.h>\n"
                        "static inline bool secure_random(void *b, size_t n) { unsigned char *p = b; "
                        "for (size_t i = 0; i < n; i++) p[i] = (unsigned char)(0x40 + i); return true; }\n",

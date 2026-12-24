@@ -67,6 +67,11 @@ class LinkTransportContractTest(unittest.TestCase):
         refuse = _function_body(connect, "if (binding == CONFIG_DEVICE_KEY_UNUSABLE")
         self.assertIn("return false;", refuse)
         self.assertIn("strcmp(vm_id, bound_vm_id) != 0", connect)
+        # No id the credentials are for (identity.h): no session under another, on any path (link.register itself
+        # refuses too: test_link_device_description.py).
+        unknown = connect.index("if (!paired_node_id()[0]) {")
+        self.assertLess(unknown, connect.index("noise_ctrl_connect("))
+        self.assertIn("return false;", _function_body(connect, "if (!paired_node_id()[0]) {"))
 
         unusable = _function_body(preferred, "if (binding == CONFIG_DEVICE_KEY_UNUSABLE)")
         self.assertIn("return false;", unusable)
@@ -121,7 +126,7 @@ class LinkTransportContractTest(unittest.TestCase):
 
     def test_muse_vm_credentials_respect_the_binding(self) -> None:
         source = APP_C.read_text()
-        task = _function_body(source, "static void hatch_vm_task(")
+        task = _function_body(source, "static void vm_credentials_task(")
         self.assertIn("binding == CONFIG_DEVICE_KEY_UNUSABLE", task)
         bound = _function_body(task, "if (binding == CONFIG_DEVICE_KEY_PRESENT) {")
         self.assertIn("vm_find_bound(vms, count, bound_vm_id)", bound)
