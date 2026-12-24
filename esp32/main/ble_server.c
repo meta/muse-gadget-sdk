@@ -103,6 +103,10 @@ static const char *s_device_name = NULL;
 static uint16_t s_rx_handle = 0;
 static uint16_t s_tx_handle = 0;
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+// The link up now (s_conn_handle), one number per connection, never reused this boot; 0: none. Set by the GAP
+// events on the host task: a delayed disconnect drops only the link it was asked for (ble_server_delayed_disconnect).
+static atomic_uint s_link_id;
+static unsigned s_links;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO   /* a gadget's re-setup only (resetup_gap.h) */
 static volatile uint32_t s_conn_seq;   /* every connection: the re-setup prompt's per-connection gap */
 #endif
@@ -275,7 +279,7 @@ static void provision_task(void *arg) {
 static void scan_task(void *arg) {
     if (s_cb.on_wifi_scan) s_cb.on_wifi_scan();
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 typedef struct {
@@ -293,7 +297,7 @@ static void ble_ota_task(void *arg) {
     secure_free_str(a->url);
     free(a);
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 static const char *optional_ota_url(cJSON *root) {
@@ -343,7 +347,7 @@ static void copy_preferred_vm_id(cJSON *root, char out[DEVICE_KEY_VM_ID_MAX + 1]
 static void unpair_task(void *arg) {
     if (s_cb.on_unpair) s_cb.on_unpair();
     stack_monitor_record(NULL);
-    vTaskDelete(NULL);
+    helper_task_delete(NULL);
 }
 
 static void device_info_task(void *arg) {
@@ -368,20 +372,125 @@ static void pairing_client_finished_task(void *arg) {
     vTaskDelete(NULL);
 }
 
-static void delayed_disconnect_task(void *arg) {
-    uint32_t ms = (uint32_t)(uintptr_t)arg;
-    vTaskDelay(pdMS_TO_TICKS(ms));
-    if (s_conn_handle != BLE_HS_CONN_HANDLE_NONE) {
-        ESP_LOGI(TAG, "delayed disconnect after %lu ms", (unsigned long)ms);
-        ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+// The one delayed disconnect, under s_dc_lock: the link it drops (0: none) and when. One wait (task) and one NPL
+// event whatever the writes: a link's further asks while its drop is on the way add nothing and never push it later;
+// a newer link's ask (the asked-for one gone meanwhile) takes the drop over, with its own delay; an ask for a link
+// already gone drops nothing and leaves the drop as it is.
+// NimBLE's NPL events come from one finite pool shared with the host (an empty pool asserts), so ble_server's two
+// (this drop's, s_dc_event, and a pairing session's, s_pd_event) take their blocks once, in ble_server_start right
+// after the host took its own, and give them back in shutdown_stack before the pool goes: no post takes a block, and
+// each event is on the host queue at most once.
+// s_dc_lock also orders every post to the host queue from another task (this drop's, a pairing session's) against
+// shutdown_stack(): s_posts_open goes true once the queue exists (ble_server_start) and false as the stack starts to
+// stop, under the lock, and a post's enqueue happens under it too. So once shutdown_stack() has taken
+// the lock, no post is on its way, the ones in the queue run before nimble_port_stop()'s stop event, and a later one
+// is dropped with no NimBLE call.
+typedef enum { DC_IDLE, DC_WAITING, DC_POSTED } dc_state_t;
+static SemaphoreHandle_t s_dc_lock;
+static bool s_posts_open;
+static dc_state_t s_dc_state;
+static unsigned s_dc_link;
+static uint32_t s_dc_ms;
+static TickType_t s_dc_due;
+static struct ble_npl_event s_dc_event;
+static struct ble_npl_event s_pd_event;
+static uint32_t s_pd_generation;   // the pairing session s_pd_event ends (0: it isn't queued)
+static void disconnect_pairing_session_event(struct ble_npl_event *event);
+
+static void delayed_disconnect_task(void *arg);
+
+// s_dc_state is DC_WAITING: its wait starts, or the drop is given up.
+static void delayed_disconnect_wait(void) {
+    if (xTaskCreate(delayed_disconnect_task, "ble_dc", 2048, NULL, 4, NULL) == pdPASS) return;
+    ESP_LOGE(TAG, "failed to start a delayed disconnect");
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    s_dc_state = DC_IDLE;
+    s_dc_link = 0;
+    xSemaphoreGive(s_dc_lock);
+}
+
+// On the host queue, with the GAP events: the link still up is the one asked for, or one that connected since,
+// which keeps it.
+static void delayed_disconnect_event(struct ble_npl_event *event) {
+    (void)event;
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    // A newer link's ask since the wait ended: its own delay isn't over yet.
+    bool later = s_dc_link && (int32_t)(s_dc_due - xTaskGetTickCount()) > 0;
+    unsigned link = later ? 0 : s_dc_link;
+    uint32_t ms = s_dc_ms;
+    s_dc_state = later ? DC_WAITING : DC_IDLE;
+    if (!later) s_dc_link = 0;
+    xSemaphoreGive(s_dc_lock);
+    if (later) {
+        delayed_disconnect_wait();
+        return;
     }
+    if (!link || s_shutting_down || s_conn_handle == BLE_HS_CONN_HANDLE_NONE) return;
+    if (atomic_load(&s_link_id) != link) {
+        ESP_LOGI(TAG, "delayed disconnect after %lu ms: that link is gone, the one up now stays", (unsigned long)ms);
+        return;
+    }
+    ESP_LOGI(TAG, "delayed disconnect after %lu ms", (unsigned long)ms);
+    ble_gap_terminate(s_conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+}
+
+static void delayed_disconnect_task(void *arg) {
+    for (;;) {
+        xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+        int32_t left = (int32_t)(s_dc_due - xTaskGetTickCount());
+        xSemaphoreGive(s_dc_lock);
+        if (left <= 0) break;
+        vTaskDelay((TickType_t)left);
+    }
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    bool post = s_posts_open && s_dc_link;
+    s_dc_state = post ? DC_POSTED : DC_IDLE;
+    if (!post) s_dc_link = 0;
+    if (post) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_dc_event);
+    xSemaphoreGive(s_dc_lock);
     stack_monitor_record(NULL);
     vTaskDelete(NULL);
 }
 
+// The drop of link (0: none) ms from now, if it's the link up now. One read before the task was preempted (a
+// dismiss's, ble_server_end_pairing_session) may be gone, and a phone connected since may have its own drop on the
+// way (a refused write): the old link's ask never takes that over.
+static void delayed_disconnect_link(unsigned link, uint32_t ms) {
+    if (!link || !s_dc_lock) return;
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    bool start = false;
+    if (s_dc_link != link && s_posts_open && atomic_load(&s_link_id) == link) {
+        s_dc_link = link;
+        s_dc_ms = ms;
+        s_dc_due = xTaskGetTickCount() + pdMS_TO_TICKS(ms);
+        start = s_dc_state == DC_IDLE;
+        if (start) s_dc_state = DC_WAITING;
+    }
+    xSemaphoreGive(s_dc_lock);
+    if (start) delayed_disconnect_wait();
+}
+
 void ble_server_delayed_disconnect(uint32_t ms) {
-    xTaskCreate(delayed_disconnect_task, "ble_dc",
-                2048, (void *)(uintptr_t)ms, 4, NULL);
+    // The link up as it's asked, never one that connects during the delay.
+    delayed_disconnect_link(atomic_load(&s_link_id), ms);
+}
+
+bool ble_server_end_pairing_session(uint32_t generation, uint32_t ms) {
+    // The link is read before the session ends: if generation is still current at the reset, the link that carried
+    // it hasn't run its disconnect (which ends the session, after clearing s_link_id) and no later one has connected
+    // (its CONNECT comes after that disconnect), so this is that link, or 0 when it's already going.
+    unsigned link = atomic_load(&s_link_id);
+    if (!link_pairing_reset_session(generation)) return false;
+    delayed_disconnect_link(link, ms);
+    return true;
+}
+
+bool ble_server_drop_pairing_link(uint32_t generation, uint32_t ms) {
+    // The link read before the check, as above; the session stays as it is until the drop's disconnect resets it.
+    unsigned link = atomic_load(&s_link_id);
+    if (!link_pairing_session_is_current(generation)) return false;
+    delayed_disconnect_link(link, ms);
+    return true;
 }
 
 // ---- Command dispatch ------------------------------------------------------
@@ -446,7 +555,13 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
     const char *act = (cJSON_IsString(action) && action->valuestring) ? action->valuestring : "";
     ESP_LOGI(TAG, "RX action: %s", act);
 
-    if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && config_setup_complete()
+    config_setup_t setup = config_setup_state();
+    if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && setup == CONFIG_SETUP_UNKNOWN) {
+        // A setup marker that can't be read (config_setup_t): no setup of any kind, first or again, starts on what
+        // may be an owner's. The next boot decides (an owner's reset still works).
+        ESP_LOGW(TAG, "pairing_client_hello: the setup marker can't be read: refused");
+        send_hello_answer_plaintext("error_pairing_unavailable");
+    } else if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && setup == CONFIG_SETUP_DONE
         && !link_pairing_mgcommands()) {
         // BLE outlives setup only for a companion service (Muse phone setup).
         // Re-pairing goes through unpair/reset, never a new session here.
@@ -455,14 +570,14 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         // replaces the old tokens and proof key (app.c).
         ble_server_send_status("error_pairing_unavailable");
 #if CONFIG_MUSE_GADGET_BLE_AUDIO   // a gadget's re-setup: without it, a set-up device took the branch above
-    } else if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && config_setup_complete()
+    } else if (!decrypted && strcmp(act, "pairing_client_hello") == 0 && setup == CONFIG_SETUP_DONE
                && !app_resetup_open()) {
         /* A set-up gadget whose only key is its talk key takes a re-setup only in its setup mode, and none in
          * SAFE: nothing shows. */
         ESP_LOGW(TAG, "pairing_client_hello: a re-setup outside setup mode (press the key at power-on): refused");
         send_hello_answer_plaintext("error_pairing_unavailable");
     } else if (!decrypted && strcmp(act, "pairing_client_hello") == 0
-               && resetup_hello(&s_prompt_gap, RESETUP_EXEMPT, config_setup_complete(), s_conn_seq,
+               && resetup_hello(&s_prompt_gap, RESETUP_EXEMPT, setup == CONFIG_SETUP_DONE, s_conn_seq,
                                 esp_timer_get_time()) == RESETUP_BUSY) {
         /* Another connection's hello while the prompt is up, or this connection's within 10 s of its dismiss:
          * nothing shows. */
@@ -492,7 +607,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
         } else if (reply) {
             s_plaintext_status_blocked = true;
             ble_server_send_chunked(reply);
-            free(reply);
+            cJSON_free(reply);
         }
     } else if (!decrypted && strcmp(act, "pairing_encrypted") == 0) {
         char *plain = NULL;
@@ -529,7 +644,9 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                && !link_pairing_session_confirmed()) {
         ble_server_send_status("error_pairing_confirm_required");
     } else if (decrypted && strcmp(act, "wifi_scan") == 0) {
-        if (xTaskCreate(scan_task, "scan", 4096, NULL, 5, NULL) != pdPASS) {
+        // The scan runs while internal RAM is nearly exhausted at pairing
+        // time; the helper routes the stack to PSRAM on opted-in boards.
+        if (helper_task_create(scan_task, "scan", 4096, NULL, 5, NULL) != pdPASS) {
             ble_server_send_status("error_operation_in_progress");
         }
     } else if (decrypted && strcmp(act, "device.ota") == 0) {
@@ -556,7 +673,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
                 }
                 a->session_generation = link_pairing_mark_provisioning_active();
                 if (a->session_generation == 0
-                    || xTaskCreate(ble_ota_task, "ble_ota", 4096, a, 5, NULL) != pdPASS) {
+                    || helper_task_create(ble_ota_task, "ble_ota", 4096, a, 5, NULL) != pdPASS) {
                     uint32_t generation = a->session_generation;
                     secure_free_str(a->url);
                     free(a);
@@ -565,7 +682,7 @@ static void dispatch_command_ex(const uint8_t *data, size_t len, bool decrypted)
             }
         }
     } else if (decrypted && strcmp(act, "unpair") == 0) {
-        if (xTaskCreate(unpair_task, "unpair", 4096, NULL, 5, NULL) != pdPASS) {
+        if (helper_task_create(unpair_task, "unpair", 4096, NULL, 5, NULL) != pdPASS) {
             ble_server_send_status("error_operation_in_progress");
         }
     } else if (decrypted && strcmp(act, "provision_v2") != 0) {
@@ -1004,7 +1121,7 @@ static bool send_status(const char *status, const char *reason, uint32_t generat
     if (encrypted) {
         snprintf(s_last_status, sizeof(s_last_status), "encrypted_status");
         sent = send_chunked_locked(encrypted, record_generation);
-        free(encrypted);
+        cJSON_free(encrypted);
     } else if (generation != 0 || s_plaintext_status_blocked || !plaintext_status_allowed(status)) {
         ESP_LOGW(TAG, "plaintext status suppressed: %s", status);
     } else {
@@ -1049,7 +1166,7 @@ bool ble_server_send_encrypted_json(const char *json, uint32_t generation) {
     uint32_t record_generation = 0;
     char *encrypted = link_pairing_encrypt_json(json, generation, &record_generation);
     bool sent = encrypted && send_chunked_locked(encrypted, record_generation);
-    free(encrypted);
+    cJSON_free(encrypted);
     xSemaphoreGive(s_tx_mutex);
     return sent;
 }
@@ -1070,6 +1187,9 @@ bool ble_server_power_off(void) {
 static void shutdown_stack(bool release_memory) {
     if (!s_started || s_shutting_down) return;
     s_shutting_down = true;
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);   // waits out a post on its way: it's in the queue, ahead of the stop
+    s_posts_open = false;
+    xSemaphoreGive(s_dc_lock);
     s_advertising_enabled = false;
     ESP_LOGI(TAG, "shutting down BLE");
     host_wdt_stop();   // the host task ends on purpose
@@ -1101,11 +1221,22 @@ static void shutdown_stack(bool release_memory) {
         stack_monitor_record(NULL);
         esp_restart();
     }
+    // The host task has ended, so nothing runs ble_server's events now: their blocks go back before the pool goes.
+    ble_npl_event_deinit(&s_dc_event);
+    ble_npl_event_deinit(&s_pd_event);
     esp_err_t err = nimble_port_deinit();
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "nimble_port_deinit failed: %s", esp_err_to_name(err));
     }
     s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+    atomic_store(&s_link_id, 0);
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    // The host ran what was queued before its stop event; a drop or session end still posted (a host task already
+    // gone) went with the queue.
+    if (s_dc_state == DC_POSTED) s_dc_state = DC_IDLE;
+    s_dc_link = 0;
+    s_pd_generation = 0;
+    xSemaphoreGive(s_dc_lock);
     s_subscribed = false;
     s_started = false;
     s_synced = false;
@@ -1158,6 +1289,8 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
             if (s_shutting_down) break;
             if (event->connect.status == 0) {
                 s_conn_handle = event->connect.conn_handle;
+                if (++s_links == 0) s_links = 1;   /* never 0 */
+                atomic_store(&s_link_id, s_links);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
                 s_conn_seq++;   /* the re-setup prompt's per-connection gap */
 #endif
@@ -1181,6 +1314,7 @@ static int gap_event_cb(struct ble_gap_event *event, void *arg) {
 #endif
             ESP_LOGI(TAG, "disconnect reason=%d", event->disconnect.reason);
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
+            atomic_store(&s_link_id, 0);
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
             resetup_gap_ended(&s_prompt_gap, false, esp_timer_get_time());   /* its prompt ends with the link */
 #endif
@@ -1251,13 +1385,13 @@ static bool advertising_wanted(bool *link, const ble_companion_t **other) {
     *link = true;
     // The companion service keeps the device visible after setup.
     if (!s_companion_advertising) {
-        *link = !config_setup_complete() && s_advertising_enabled;
+        *link = config_setup_unset() && s_advertising_enabled;
         if (bench_setup_adv()) {   // !SETUP ADV: Link setup found after setup too
             *link = true;
             return true;
         }
         if (!*other) {
-            if (config_setup_complete()) return false;
+            if (!config_setup_unset()) return false;   // set up, or a marker that can't be read: no setup to offer
             if (!s_advertising_enabled) return false;
         }
     }
@@ -1290,7 +1424,7 @@ static void start_advertising(void) {
     // When only the companion service is advertising (after setup), advertise
     // slowly: each advertising event takes the shared radio from Wi-Fi. Setup
     // keeps NimBLE's fast 30-60 ms default.
-    if (config_setup_complete() || !s_advertising_enabled) {
+    if (!config_setup_unset() || !s_advertising_enabled) {
         advp.itvl_min = BLE_GAP_ADV_ITVL_MS(s_companion_interval_ms);
         advp.itvl_max = advp.itvl_min + BLE_GAP_ADV_ITVL_MS(20);
     }
@@ -1300,7 +1434,7 @@ static void start_advertising(void) {
     // Manufacturer data: 0xFFFF (test/unassigned company ID) + the flags byte.
     uint8_t mfg_data[] = {
         0xFF, 0xFF,
-        (uint8_t)((config_setup_complete() && !bench_setup_adv() ? LINK_ADV_SET_UP : 0)
+        (uint8_t)((!config_setup_unset() && !bench_setup_adv() ? LINK_ADV_SET_UP : 0)
                   | (link_pairing_mgcommands() ? LINK_ADV_BLE_GADGET : 0)),
     };
     ble_uuid128_t other_uuid;
@@ -1326,7 +1460,7 @@ static void start_advertising(void) {
             adv.appearance = appearance;
             adv.appearance_is_present = 1;
         }
-        if (config_setup_complete()) {
+        if (!config_setup_unset()) {
             // Fast (30-50 ms) for 30 s after boot, a disconnect or a
             // talk press with no app; then Apple's 417.5 ms.
             bool fast = adv_pace_fast(&s_adv_pace, esp_timer_get_time());
@@ -1616,8 +1750,9 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
     }
     s_device_name = device_name;
     if (!s_rx_mutex) s_rx_mutex = xSemaphoreCreateMutex();
-    if (!s_rx_mutex) {
-        ESP_LOGE(TAG, "failed to create RX mutex");
+    if (!s_dc_lock) s_dc_lock = xSemaphoreCreateMutex();
+    if (!s_rx_mutex || !s_dc_lock) {
+        ESP_LOGE(TAG, "failed to create the RX or disconnect mutex");
         return;
     }
     s_tx_mutex = xSemaphoreCreateMutex();
@@ -1639,7 +1774,14 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
     }
 #endif
 
-    nimble_port_init();
+    esp_err_t err = nimble_port_init();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "nimble_port_init failed: %s", esp_err_to_name(err));
+        return;
+    }
+    // ble_server's NPL events: their pool blocks, once, right after the host's own (s_dc_lock's comment).
+    ble_npl_event_init(&s_dc_event, delayed_disconnect_event, NULL);
+    ble_npl_event_init(&s_pd_event, disconnect_pairing_session_event, NULL);
     ble_svc_gap_init();
 #if CONFIG_MUSE_GATT_DBHASH
     gatt_dbhash_init();   // Generic Attribute with the Database Hash (gatt_dbhash.h)
@@ -1680,19 +1822,18 @@ void ble_server_start(const char *device_name, const ble_callbacks_t *cb) {
     ble_hs_cfg.reset_cb = on_reset;
 
     nimble_port_freertos_init(host_task);
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    s_posts_open = true;
+    xSemaphoreGive(s_dc_lock);
     s_started = true;
 }
 
-typedef struct {
-    struct ble_npl_event event;
-    uint32_t generation;
-} pairing_disconnect_event_t;
-
 static void disconnect_pairing_session_event(struct ble_npl_event *event) {
-    pairing_disconnect_event_t *work = ble_npl_event_get_arg(event);
-    uint32_t generation = work->generation;
-    ble_npl_event_deinit(event);
-    free(work);
+    (void)event;
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    uint32_t generation = s_pd_generation;
+    s_pd_generation = 0;
+    xSemaphoreGive(s_dc_lock);
     // GAP events and client hello dispatch share this queue, so replacement
     // sessions cannot appear between the conditional reset and termination.
     if (!s_shutting_down && link_pairing_reset_session(generation)) {
@@ -1701,17 +1842,17 @@ static void disconnect_pairing_session_event(struct ble_npl_event *event) {
 }
 
 void ble_server_disconnect_pairing_session(uint32_t generation) {
-    if (!s_started || s_shutting_down || generation == 0) return;
-    pairing_disconnect_event_t *work = calloc(1, sizeof(*work));
-    if (!work) {
-        // Even without a host event, invalidate the session keys.
-        (void)link_pairing_reset_session(generation);
-        ESP_LOGE(TAG, "failed to queue pairing disconnect");
-        return;
+    if (generation == 0 || !s_dc_lock) return;
+    // Under s_dc_lock, as every post from another task: the stack stopping or stopped takes no event (s_posts_open).
+    // One event however many ask: while it's queued, a newer session takes it over, and an older one adds nothing
+    // (generations only go up, so once a newer one was asked for the older one can't be current at the reset).
+    xSemaphoreTake(s_dc_lock, portMAX_DELAY);
+    if (s_posts_open) {
+        bool queued = s_pd_generation != 0;
+        if (!queued || (int32_t)(generation - s_pd_generation) > 0) s_pd_generation = generation;
+        if (!queued) ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &s_pd_event);
     }
-    work->generation = generation;
-    ble_npl_event_init(&work->event, disconnect_pairing_session_event, work);
-    ble_npl_eventq_put(nimble_port_get_dflt_eventq(), &work->event);
+    xSemaphoreGive(s_dc_lock);
 }
 
 void ble_server_set_quiet(bool quiet) {
@@ -1861,19 +2002,150 @@ static bool forget_stored_bonds(void) {
     return true;
 }
 
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+// The address records to delete: every one but the kept phone's (keep NULL: every one), each once.
+typedef struct {
+    ble_addr_t addrs[2 * (MYNEWT_VAL(BLE_STORE_MAX_BONDS) + 1)];
+    int n;
+    const ble_addr_t *keep;
+} addr_records_t;
+
+static void note_addr_record(addr_records_t *r, const struct ble_store_value_rpa_rec *v) {
+    if (r->keep && ble_addr_cmp(&v->peer_addr, r->keep) == 0) return;
+    for (int i = 0; i < r->n; i++) {
+        if (ble_addr_cmp(&r->addrs[i], &v->peer_rpa_addr) == 0) return;
+    }
+    if (r->n < (int)(sizeof(r->addrs) / sizeof(r->addrs[0]))) r->addrs[r->n++] = v->peer_rpa_addr;
+}
+
+static int addr_record_listed(int obj_type, union ble_store_value *val, void *cookie) {
+    (void)obj_type;
+    note_addr_record(cookie, &val->rpa_rec);
+    return 0;
+}
+
+// NimBLE's address records (rpa_rec_*: a phone's random address and its identity) can outlive ble_gap_unpair() and
+// ble_store_clear() (mg_hogp.c): every one but the kept phone's (keep NULL: every one) goes through the store, from
+// RAM and NVS alike. They're listed from the live store, which holds every one NimBLE loaded or wrote whatever its NVS
+// copy now reads (a copy that fails to read, or one an owner data sweep already erased), and from their NVS copies,
+// for a NimBLE whose store can't list them. A blob nothing can read is in neither: NimBLE couldn't load it either, so
+// it has no RAM copy to write back, and with no phone to keep the namespace erase that follows takes it. False: one
+// couldn't be deleted, or, with a phone to keep, the live store couldn't be listed (the caller forgets them all).
+static bool forget_addr_records_but(const ble_addr_t *keep) {
+    addr_records_t r = {.n = 0, .keep = keep};
+    bool ok = true;
+    if (ble_store_iterate(BLE_STORE_OBJ_TYPE_PEER_ADDR, addr_record_listed, &r) != 0 && keep) ok = false;
+    nvs_handle_t h;
+    if (nvs_open("nimble_bond", NVS_READONLY, &h) == ESP_OK) {
+        for (int i = 0; i <= MYNEWT_VAL(BLE_STORE_MAX_BONDS); i++) {
+            char key[16];
+            struct ble_store_value_rpa_rec v;
+            size_t len = sizeof(v);
+            snprintf(key, sizeof(key), "rpa_rec_%d", i);
+            if (nvs_get_blob(h, key, &v, &len) == ESP_OK && len == sizeof(v)) note_addr_record(&r, &v);
+        }
+        nvs_close(h);
+    }
+    for (int i = 0; i < r.n; i++) {
+        union ble_store_key k;
+        memset(&k, 0, sizeof(k));
+        k.rpa_rec.peer_rpa_addr = r.addrs[i];
+        int rc = ble_store_delete(BLE_STORE_OBJ_TYPE_PEER_ADDR, &k);
+        if (rc != 0 && rc != BLE_HS_ENOENT) {
+            ESP_LOGE(TAG, "couldn't forget a phone's address record (rc=%d)", rc);
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+// What's left, read back from the live store: a record other than the kept phone's still listed (a delete that failed
+// before NimBLE dropped it from RAM) gets one more delete, and one still listed after that is reported. A RAM copy
+// would go back to flash with NimBLE's next address write, past the namespace erase.
+static bool addr_records_cleared_but(const ble_addr_t *keep) {
+    for (int pass = 0; pass < 2; pass++) {
+        addr_records_t r = {.n = 0, .keep = keep};
+        if (ble_store_iterate(BLE_STORE_OBJ_TYPE_PEER_ADDR, addr_record_listed, &r) != 0) return false;
+        if (r.n == 0) return true;
+        for (int i = 0; pass == 0 && i < r.n; i++) {
+            union ble_store_key k;
+            memset(&k, 0, sizeof(k));
+            k.rpa_rec.peer_rpa_addr = r.addrs[i];
+            (void)ble_store_delete(BLE_STORE_OBJ_TYPE_PEER_ADDR, &k);
+        }
+    }
+    ESP_LOGE(TAG, "a phone's address record is still in the bond store");
+    return false;
+}
+
+// Whether NimBLE's namespace holds no bond (our or the peer's keys) and no address record but the kept phone's, at
+// any index a boot restores (1 and up): every entry is listed, so one an image with room for more bonds wrote, past
+// this image's MAX_BONDS, counts too (that image would restore it). A boot whose restore stopped at a blob it couldn't
+// read leaves the rest in NVS only, where the live store doesn't show them and a later boot would restore them. A blob
+// it can't read can't be told apart from an earlier phone's, and a listing that fails can't show there's none: false
+// (the caller forgets them all, and the namespace erase takes them).
+static bool nvs_bonds_only_for(const ble_addr_t *keep) {
+    static const char *const families[] = {"our_sec_", "peer_sec_", "rpa_rec_"};
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return true;   // never written: none
+    if (err != ESP_OK) return false;
+    bool only = true;
+    nvs_iterator_t it = NULL;
+    err = nvs_entry_find_in_handle(h, NVS_TYPE_BLOB, &it);
+    while (only && err == ESP_OK) {
+        nvs_entry_info_t info;
+        err = nvs_entry_info(it, &info);
+        for (size_t f = 0; err == ESP_OK && f < sizeof(families) / sizeof(families[0]); f++) {
+            size_t n = strlen(families[f]);
+            if (strncmp(info.key, families[f], n) != 0) continue;
+            char *end = NULL;
+            long i = strtol(info.key + n, &end, 10);
+            if (end == info.key + n || *end != '\0' || i < 1) break;   // an index no boot restores
+            bool rpa = f == 2;
+            union {
+                struct ble_store_value_sec sec;
+                struct ble_store_value_rpa_rec rpa;
+            } v;
+            size_t len = sizeof(v);
+            esp_err_t got = nvs_get_blob(h, info.key, &v, &len);
+            if (got != ESP_OK || len != (rpa ? sizeof(v.rpa) : sizeof(v.sec))) {
+                only = false;
+            } else {
+                only = ble_addr_cmp(rpa ? &v.rpa.peer_addr : &v.sec.peer_addr, keep) == 0;
+            }
+            break;
+        }
+        if (only && err == ESP_OK) err = nvs_entry_next(&it);
+    }
+    nvs_release_iterator(it);
+    nvs_close(h);
+    return only && err == ESP_ERR_NVS_NOT_FOUND;   // listed to its end
+}
+#endif
+
 bool ble_server_forget_bonds(void) {
     if (ble_server_is_started()) {
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+        // The address records first, through the store (a RAM copy left behind would be written back). A delete
+        // NimBLE reports failed has usually dropped the record from RAM already (its NVS bookkeeping comes after, and
+        // stops at a blob it can't read), and the namespace erase below takes NVS, so it decides nothing by itself:
+        // what RAM still holds is read back after the store clear. The store and the namespace always go, so a
+        // record nothing could read or delete never blocks this or a later owner change.
+        if (!forget_addr_records_but(NULL)) ESP_LOGW(TAG, "an address record's NVS copy is left to the namespace erase");
+#endif
         int rc = ble_store_clear();
-        if (rc != 0) {
-            ESP_LOGE(TAG, "couldn't forget bonded phones (rc=%d)", rc);
-            return false;
-        }
+        if (rc != 0) ESP_LOGE(TAG, "couldn't forget bonded phones (rc=%d)", rc);
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+        bool cleared = addr_records_cleared_but(NULL);
+#else
+        bool cleared = true;
+#endif
         /* NimBLE drops a bond from RAM before its NVS delete, so an earlier delete that failed can leave one in
          * flash that an empty RAM store no longer shows: erase the namespace too (RAM is empty, so they agree). An
          * image that keeps its bonds in RAM erases an earlier image's there. */
-        if (!forget_stored_bonds()) {
-            return false;
-        }
+        bool erased = forget_stored_bonds();
+        if (!cleared || rc != 0 || !erased) return false;
         ESP_LOGI(TAG, "forgot all bonded phones");
         return true;
     }
@@ -1883,46 +2155,6 @@ bool ble_server_forget_bonds(void) {
     ESP_LOGI(TAG, "forgot all bonded phones (BLE off)");
     return true;
 }
-
-#if CONFIG_BT_NIMBLE_NVS_PERSIST
-// NimBLE's address records (rpa_rec_*: a phone's random address and its identity) outlive ble_gap_unpair() and
-// ble_store_clear() (mg_hogp.c): every one but the kept phone's goes through the store, from RAM and NVS alike, read
-// from its NVS copy since the store can't list them. False: one couldn't be deleted.
-static bool forget_addr_records_but(const ble_addr_t *keep) {
-    ble_addr_t gone[MYNEWT_VAL(BLE_STORE_MAX_BONDS) + 1];
-    int n = 0;
-    bool ok = true;
-    nvs_handle_t h;
-    esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
-    if (err == ESP_ERR_NVS_NOT_FOUND) return true;   // never written: none
-    if (err != ESP_OK) return false;                  // can't tell: the caller forgets them all
-    for (int i = 0; i <= MYNEWT_VAL(BLE_STORE_MAX_BONDS) && n < (int)(sizeof(gone) / sizeof(gone[0])); i++) {
-        char key[16];
-        struct ble_store_value_rpa_rec v;
-        size_t len = sizeof(v);
-        snprintf(key, sizeof(key), "rpa_rec_%d", i);
-        err = nvs_get_blob(h, key, &v, &len);
-        if (err == ESP_ERR_NVS_NOT_FOUND) continue;
-        if (err != ESP_OK || len != sizeof(v)) {
-            ok = false;   // a record it can't read may be an earlier phone's
-            continue;
-        }
-        if (ble_addr_cmp(&v.peer_addr, keep) != 0) gone[n++] = v.peer_rpa_addr;
-    }
-    nvs_close(h);
-    for (int i = 0; i < n; i++) {
-        union ble_store_key k;
-        memset(&k, 0, sizeof(k));
-        k.rpa_rec.peer_rpa_addr = gone[i];
-        int rc = ble_store_delete(BLE_STORE_OBJ_TYPE_PEER_ADDR, &k);
-        if (rc != 0 && rc != BLE_HS_ENOENT) {
-            ESP_LOGE(TAG, "couldn't forget a phone's address record (rc=%d)", rc);
-            ok = false;
-        }
-    }
-    return ok;
-}
-#endif
 
 bool ble_server_forget_bonds_but_connected(void) {
     if (!ble_server_is_started() || s_conn_handle == BLE_HS_CONN_HANDLE_NONE) return false;
@@ -1943,8 +2175,14 @@ bool ble_server_forget_bonds_but_connected(void) {
     }
     ESP_LOGI(TAG, "forgot %d bonded phone(s); the connected one keeps its bond", dropped);
 #if CONFIG_BT_NIMBLE_NVS_PERSIST
-    // Their address records too: not erased, false, as for a bond that stayed.
-    if (!forget_addr_records_but(&desc.peer_id_addr)) return false;
+    // Their address records too (one it can't read taken as gone): not erased, false, as for a bond that stayed.
+    if (!forget_addr_records_but(&desc.peer_id_addr) || !addr_records_cleared_but(&desc.peer_id_addr)) return false;
+    // And none of theirs left in NVS only (a boot's restore cut short at a blob it couldn't read): not verified,
+    // false, and the caller forgets them all.
+    if (!nvs_bonds_only_for(&desc.peer_id_addr)) {
+        ESP_LOGW(TAG, "the bond store holds more than the connected phone's, or a blob it can't read");
+        return false;
+    }
 #else
     // An earlier image's: this one's store is RAM, the connected phone's bond with it. Not erased: false, as for a
     // bond that stayed.

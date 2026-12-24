@@ -1,5 +1,5 @@
 /*
- * gadget.h: the Muse gadget apps API, version 1.3 (draft).
+ * gadget.h: the Muse gadget apps API, version 1.5 (draft).
  *
  * Generated from components/muse_apps/sdk/api/api.json by components/muse_apps/sdk/api/gen_api.py. Don't edit it:
  * change api.json and run gen_api.py.
@@ -25,7 +25,7 @@
 #include <stdint.h>
 
 #define GADGET_API_MAJOR 1
-#define GADGET_API_MINOR 3
+#define GADGET_API_MINOR 5
 
 #ifdef __wasm__
 #define GADGET_IMPORT(name) __attribute__((import_module("gadget"), import_name(#name)))
@@ -61,7 +61,7 @@
 
 /* ---- Values ---- */
 
-/* The app's screen: the parent of top-level objects. It can't be deleted. */
+/* The app's screen: the parent of top-level objects. It can't be deleted, and stays where the gadget put it, opaque, square and untransformed, taking its touches: ui_set, ui_style, ui_style_add, ui_style_set (of a style it has) and ui_animate return ERR_UNSUPPORTED for what would move or hide it, make it see-through or rounded, transform it, stop it taking touches or bubble its events. */
 #define UI_ROOT 1
 /* A width or height that fits the object's content. */
 #define SIZE_CONTENT 0x2FFFFFFF
@@ -76,7 +76,7 @@
 
 /* ---- Events: on_event(type, a, b) ---- */
 
-#define EV_UI 1  /* a: handle, b: UI_ bit. Something happened to an object the app asked about with ui_on, or an image load finished. */
+#define EV_UI 1  /* a: handle, b: UI_ bit. Something happened to an object the app asked about with ui_on, an image load finished, or an animation stopped short. */
 #define EV_BUTTON 2  /* a: BUTTON_, b: BTN_. A button. */
 #define EV_KNOB 3  /* a: steps. The knob turned: positive clockwise. */
 #define EV_TOUCH_DOWN 4  /* a: x, b: y. A touch began on the root, or on an object that isn't clickable. */
@@ -91,6 +91,7 @@
 #define EV_DEV_EVENT 13  /* a: device, b: event index. A device's event (dev_event gives the index), after dev_open. */
 #define EV_SCREEN 14  /* a: 1 on, 0 off. The screen went off (on_frame stops) or came back. */
 #define EV_CONNECTION 15  /* a: 1 up, 0 down. The link to the VM came up or went down. */
+#define EV_SOUND 16  /* a: queued, b: 1 played, 0 cut. Samples from snd_play finished: b is 1 if they played to the end, 0 if they were cut short (snd_stop, or a talk press after muse_talk_key(1)). a is how many are still queued; 0: the speaker is free. */
 
 /* ---- Constants ---- */
 
@@ -217,6 +218,7 @@
 #define UI_ANIM_DONE 1024  /* An animation on the object finished. */
 #define UI_LOADED 2048  /* ui_image_load finished. Sent without ui_on. */
 #define UI_LOAD_FAILED 4096  /* ui_image_load failed; the log says why. Sent without ui_on. */
+#define UI_ANIM_FAILED 8192  /* An animation on the object stopped short: a step couldn't be set; the log says why. Sent without ui_on, to apps written for 1.4 or later; for earlier ones the step is skipped and the animation goes on, as before. */
 
 /*
  * Parts of a widget, for ui_style and ui_style_add. Combine with a STATE_.
@@ -508,12 +510,12 @@
 #define P_BG_GRAD_COLOR 102  /* rgb, style. The gradient's end colour. */
 #define P_BG_GRAD_DIR 103  /* grad_dir, style */
 #define P_BORDER_COLOR 104  /* rgb, style */
-#define P_BORDER_WIDTH 105  /* int, style */
+#define P_BORDER_WIDTH 105  /* int, style. Not negative. */
 #define P_BORDER_OPA 106  /* opa, style */
 #define P_BORDER_SIDE 107  /* border_side, style */
 #define P_OUTLINE_COLOR 108  /* rgb, style */
-#define P_OUTLINE_WIDTH 109  /* int, style */
-#define P_OUTLINE_PAD 110  /* int, style. Gap between the object and its outline. */
+#define P_OUTLINE_WIDTH 109  /* int, style. Not negative. */
+#define P_OUTLINE_PAD 110  /* int, style. Gap between the object and its outline. Not negative. */
 #define P_SHADOW_COLOR 111  /* rgb, style */
 #define P_SHADOW_WIDTH 112  /* int, style. Blur width, 0 to 64. Shadows cost drawing time; use them on a few objects. */
 #define P_SHADOW_OPA 113  /* opa, style */
@@ -521,13 +523,13 @@
 #define P_SHADOW_OFFSET_Y 115  /* int, style. -64 to 64. */
 #define P_SHADOW_SPREAD 116  /* int, style. 0 to 64. */
 #define P_RADIUS 117  /* int, style. Corner radius, 0 to 64; RADIUS_CIRCLE for round. */
-#define P_PAD_ALL 118  /* int, style, write-only. Sets the four paddings. */
-#define P_PAD_LEFT 119  /* int, style */
-#define P_PAD_RIGHT 120  /* int, style */
-#define P_PAD_TOP 121  /* int, style */
-#define P_PAD_BOTTOM 122  /* int, style */
-#define P_PAD_ROW 123  /* int, style. Gap between rows of a layout. */
-#define P_PAD_COLUMN 124  /* int, style. Gap between columns of a layout. */
+#define P_PAD_ALL 118  /* int, style, write-only. Sets the four paddings. Not negative. */
+#define P_PAD_LEFT 119  /* int, style. Not negative. */
+#define P_PAD_RIGHT 120  /* int, style. Not negative. */
+#define P_PAD_TOP 121  /* int, style. Not negative. */
+#define P_PAD_BOTTOM 122  /* int, style. Not negative. */
+#define P_PAD_ROW 123  /* int, style. Gap between rows of a layout. Not negative. */
+#define P_PAD_COLUMN 124  /* int, style. Gap between columns of a layout. Not negative. */
 #define P_TEXT_COLOR 125  /* rgb, style */
 #define P_TEXT_OPA 126  /* opa, style */
 #define P_TEXT_FONT 127  /* font, style */
@@ -536,13 +538,13 @@
 #define P_TEXT_LINE_SPACE 130  /* int, style. Not negative. */
 #define P_TEXT_DECOR 131  /* text_decor, style */
 #define P_LINE_COLOR 132  /* rgb, style */
-#define P_LINE_WIDTH 133  /* int, style */
+#define P_LINE_WIDTH 133  /* int, style. Not negative. */
 #define P_LINE_OPA 134  /* opa, style */
 #define P_LINE_ROUNDED 135  /* bool, style */
 #define P_LINE_DASH_WIDTH 136  /* int, style. 0 to 64. */
 #define P_LINE_DASH_GAP 137  /* int, style. 0 to 64. */
 #define P_ARC_COLOR 138  /* rgb, style */
-#define P_ARC_WIDTH 139  /* int, style */
+#define P_ARC_WIDTH 139  /* int, style. Not negative. */
 #define P_ARC_OPA 140  /* opa, style */
 #define P_ARC_ROUNDED 141  /* bool, style */
 #define P_IMAGE_OPA 142  /* opa, style */
@@ -557,7 +559,7 @@
 #define P_TRANSLATE_Y 151  /* coord, style */
 #define P_LENGTH 152  /* int, style. A scale's tick length (PART_INDICATOR major, PART_ITEMS minor). */
 #define P_CLIP_CORNER 153  /* bool, style. Clips children to the rounded corners. */
-#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. */
+#define P_ANIM_DURATION 154  /* int, style. Milliseconds for a widget's own animations: a label's scrolling, a roller's spin. 0 to 32767. */
 #define P_TEXT 200  /* text, label, checkbox, textarea, dropdown. The text. On a dropdown, fixed text to show in place of the selected option. */
 #define P_LONG_MODE 201  /* long_mode, label */
 #define P_VALUE 202  /* int, arc, bar, slider */
@@ -833,7 +835,8 @@ GADGET_IMPORT(ui_get_text) int32_t ui_get_text(int32_t obj, int32_t prop, void *
 
 /*
  * Chooses which events of this object come to on_event as EV_UI. Replaces the
- * earlier choice. events: UI_ bits, 0 for none.
+ * earlier choice; past the memory budget, ERR_NO_MEMORY and the earlier choice
+ * stays. events: UI_ bits, 0 for none.
  */
 GADGET_IMPORT(ui_on) int32_t ui_on(int32_t obj, int32_t events);
 
@@ -1011,8 +1014,11 @@ GADGET_IMPORT(ui_style_add) int32_t ui_style_add(int32_t obj, int32_t style, int
 
 /*
  * Animates a property from its value now to to. UI_ANIM_DONE follows, if asked
- * for with ui_on. A new animation of the same property replaces the old one.
- * prop: A property that isn't text. easing: An EASE_ plus ANIM_ flags.
+ * for with ui_on; if a step can't be set (past the memory budget, say), the
+ * animation stops there and UI_ANIM_FAILED follows instead. A step an easing
+ * takes past an end the property stops at holds at that end. A new animation
+ * of the same property replaces the old one. prop: A property that isn't text.
+ * easing: An EASE_ plus ANIM_ flags.
  */
 GADGET_IMPORT(ui_animate) int32_t ui_animate(int32_t obj, int32_t prop, int32_t to, int32_t ms, int32_t easing);
 
@@ -1284,6 +1290,36 @@ GADGET_IMPORT(dev_call) int32_t dev_call(int32_t device, int32_t action, const v
  * Finds an event by name. Returns the event's index, as EV_DEV_EVENT gives it.
  */
 GADGET_IMPORT(dev_event) int32_t dev_event(int32_t device, const char *name);
+
+/* == Sound == */
+/*
+ * Samples on the gadget's speaker, on gadgets that have one (device.guide
+ * lists the speaker device): 16-bit mono at 16 kHz, at the volume set on the
+ * gadget, silent while the person has muted it. The gadget plays them when
+ * Muse isn't listening or speaking. The speaker device's tone action plays
+ * simple tones.
+ */
+
+/*
+ * Plays samples, straight after any still playing. ERR_DENIED unless the
+ * manifest names the speaker device (requires or uses), as dev_find. The
+ * gadget copies them, so the buffer is free again at once. Two at a time, the
+ * one playing included, and one that has finished until its EV_SOUND: queue
+ * the next while one plays and there's no gap between them; a third is
+ * ERR_LIMIT. ERR_BUSY while Muse listens, thinks or speaks, plays a sound of
+ * its own, or has a reply or a sound waiting to play. A power-off or restart
+ * cuts them short (EV_SOUND b 0), a speaker tone too, and refuses new ones
+ * with ERR_BUSY. EV_SOUND says when each has played. samples: 16-bit mono
+ * samples at 16 kHz (int16_t); samples_len is in bytes, up to 64 KB (2 s).
+ * Returns how many are queued now, the one playing and these included: 1 or 2.
+ */
+GADGET_IMPORT(snd_play) int32_t snd_play(const void *samples, int32_t samples_len);
+
+/*
+ * Stops the samples playing and drops those queued, each with its EV_SOUND (b
+ * 0).
+ */
+GADGET_IMPORT(snd_stop) int32_t snd_stop(void);
 
 /* == What the app exports == */
 

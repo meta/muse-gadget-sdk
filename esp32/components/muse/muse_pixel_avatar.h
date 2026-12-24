@@ -27,6 +27,11 @@ bool muse_pixel_avatar_poll(void);
 /* Call after a real Built-in/My Muse transition, including a round trip back
  * to Personal. Revokes prior acquisitions/uploads immediately; no file I/O. */
 void muse_pixel_avatar_source_changed(void);
+/* Select the local pairing-bound pack or the existing avatar-bound pack. The
+ * pixel style (set_enabled, pixel.on/off) is a separate setting. */
+bool muse_pixel_avatar_local_source(void);
+bool muse_pixel_avatar_select_local_source(bool local);
+bool muse_pixel_avatar_set_enabled(bool enabled);
 /* A non-NULL authoritative generation hides stale models immediately. NULL
  * still/source teardown does not erase known generation information. */
 void muse_pixel_avatar_identity(const uint8_t source_key[32]);
@@ -34,6 +39,12 @@ void muse_pixel_avatar_identity(const uint8_t source_key[32]);
  * block owner-only restoration until a valid authoritative key is supplied.
  * Unlike NULL/boot-without-identity this is a fail-closed known-identity state. */
 void muse_pixel_avatar_identity_unavailable(void);
+/* After a revocation (the face erased): waits, at most 1 s, for an export under way to stop. It stops at its next
+ * chunk, since the revocation ended its context. */
+bool muse_pixel_avatar_export_wait(void);   /* false: an export was still printing after 1 s */
+/* The pack's owner (the pairing, the VM, the hand-set server and token) as its digest; false when it isn't known now
+ * (not paired, or a journal open). The avatar face binds its stored picture to it (protocols/PIXEL_AVATAR.md). */
+bool muse_pixel_avatar_owner_key(uint8_t out[32]);
 /* config_store calls this after a journal marker transition or a provisional
  * key write (NVS already closed). Fence old probes/uploads immediately, retain
  * generation knowledge, and defer raw owner reads until journals are absent. */

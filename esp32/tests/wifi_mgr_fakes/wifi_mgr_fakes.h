@@ -49,7 +49,9 @@ typedef uint32_t TickType_t;
 #define pdMS_TO_TICKS(ms) ((TickType_t)(ms))
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
-#define portENTER_CRITICAL(m) ((void)(m))
+/* The harness's (fake_enter_critical()): another task's work, armed, done just as a critical section is asked for. */
+void fake_enter_critical(void);
+#define portENTER_CRITICAL(m) ((void)(m), fake_enter_critical())
 #define portEXIT_CRITICAL(m) ((void)(m))
 TickType_t xTaskGetTickCount(void);
 void vTaskDelay(TickType_t ticks);
@@ -60,6 +62,7 @@ typedef uint32_t EventBits_t;
 #define BIT1 0x02
 #define BIT2 0x04
 #define BIT3 0x08
+#define BIT4 0x10
 EventGroupHandle_t xEventGroupCreate(void);
 EventBits_t xEventGroupSetBits(EventGroupHandle_t g, EventBits_t bits);
 EventBits_t xEventGroupClearBits(EventGroupHandle_t g, EventBits_t bits);
@@ -110,6 +113,7 @@ typedef enum {
     WIFI_AUTH_OWE,
 } wifi_auth_mode_t;
 enum {
+    WIFI_EVENT_SCAN_DONE = 1,
     WIFI_EVENT_STA_START = 2,
     WIFI_EVENT_STA_CONNECTED = 4,
     WIFI_EVENT_STA_DISCONNECTED = 5,
@@ -173,6 +177,12 @@ typedef struct { int unused; } wifi_init_config_t;
 #define WIFI_INIT_CONFIG_DEFAULT() { 0 }
 
 typedef struct { uint8_t bssid[6]; uint8_t reason; int8_t rssi; } wifi_event_sta_disconnected_t;
+// status: 0 the scan ran to its end, 1 it was cut short. ESP-IDF posts it only
+// for a scan that doesn't block.
+typedef struct { uint32_t status; uint8_t number; uint8_t scan_id; } wifi_event_sta_scan_done_t;
+typedef struct {
+    uint8_t ssid[32]; uint8_t ssid_len; uint8_t bssid[6]; uint8_t channel; wifi_auth_mode_t authmode; uint16_t aid;
+} wifi_event_sta_connected_t;
 typedef struct { struct { uint32_t addr; } ip; } fake_ip_info_t;
 typedef struct { fake_ip_info_t ip_info; } ip_event_got_ip_t;
 #define IPSTR "%u"
@@ -194,6 +204,7 @@ esp_err_t esp_wifi_scan_start(const wifi_scan_config_t *config, bool block);
 esp_err_t esp_wifi_scan_stop(void);
 esp_err_t esp_wifi_scan_get_ap_num(uint16_t *number);
 esp_err_t esp_wifi_scan_get_ap_records(uint16_t *number, wifi_ap_record_t *ap_records);
+esp_err_t esp_wifi_scan_get_ap_record(wifi_ap_record_t *ap_record);
 esp_err_t esp_wifi_clear_ap_list(void);
 esp_err_t esp_wifi_sta_get_ap_info(wifi_ap_record_t *ap_info);
 
