@@ -47,3 +47,28 @@ def test_valid_rtp_extensions_and_padding_leave_only_payload():
     assert parsed.payload == b"voice"
     assert parse_rtp(packet(0x20, b"\x01")).payload == b""
     assert parse_rtp(packet(0x10, b"\x12\x34\x00\x00x")).payload == b"x"
+
+
+@pytest.mark.parametrize("old_payload", [b"\x41old", b"\x7c\x85old"])
+def test_h264_timestamp_change_discards_unfinished_unit(old_payload):
+    from musegadget.rtc.rtp import H264Depacketizer, RtpPacket, START_CODE
+
+    decoder = H264Depacketizer()
+    assert decoder.push(RtpPacket(127, False, 1, 100, 201, old_payload)) is None
+    assert decoder.push(RtpPacket(127, True, 2, 200, 201, b"\x65new")) == (
+        START_CODE + b"\x65new")
+    assert not decoder.needs_keyframe
+
+
+def test_h264_timestamp_change_requires_keyframe_and_keeps_same_timestamp_nals():
+    from musegadget.rtc.rtp import H264Depacketizer, RtpPacket, START_CODE
+
+    decoder = H264Depacketizer()
+    assert decoder.push(RtpPacket(127, True, 1, 10, 201, b"\x65first"))
+    assert decoder.push(RtpPacket(127, False, 2, 20, 201, b"\x41old")) is None
+    assert decoder.push(RtpPacket(127, True, 3, 30, 201, b"\x41new")) is None
+    assert decoder.needs_keyframe
+    assert decoder.push(RtpPacket(127, False, 4, 40, 201, b"\x67sps")) is None
+    assert decoder.push(RtpPacket(127, True, 5, 40, 201, b"\x65idr")) == (
+        START_CODE + b"\x67sps" + START_CODE + b"\x65idr")
+    assert not decoder.needs_keyframe

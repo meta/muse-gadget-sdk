@@ -79,10 +79,16 @@ class H264Depacketizer:
         self._bytes = 0
         self._fu: bytearray | None = None
         self._expected_seq: int | None = None
+        self._timestamp: int | None = None
         self._broken = False
         self.needs_keyframe = True
 
     def push(self, packet: RtpPacket) -> bytes | None:
+        if self._timestamp is not None and packet.timestamp != self._timestamp:
+            # A missing marker must not join NALs from different access units.
+            self._drop()
+            self._broken = False
+        self._timestamp = packet.timestamp
         if self._expected_seq is not None and packet.seq != self._expected_seq:
             self._drop()
         self._expected_seq = (packet.seq + 1) & 0xFFFF
@@ -92,6 +98,7 @@ class H264Depacketizer:
                 self._drop()
         if not packet.marker:
             return None
+        self._timestamp = None
         if self._fu is not None:  # a fragmented NAL left unfinished at the marker
             self._drop()
         nals, broken = self._nals, self._broken
