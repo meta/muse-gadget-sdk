@@ -813,9 +813,9 @@ def test_queued_wake_word_capture_is_paced_not_burst():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("latency", [0.0, 0.5])
-def test_the_video_calls_mic_stays_shut_while_a_late_speaker_still_plays(monkeypatch, latency):
-    # A sound device that plays audio `latency` s after it takes it (LiveAudio with that PortAudio latency).
+def play_one_video_frame(monkeypatch, speaker, pcm):
+    """Plays one audible frame into ``speaker`` on a fake clock, returning the call, when it was
+    written and a function that sets the clock."""
     from types import SimpleNamespace
 
     from musegadget import video_call
@@ -829,31 +829,75 @@ def test_the_video_calls_mic_stays_shut_while_a_late_speaker_still_plays(monkeyp
     monkeypatch.setattr(video_call, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     monkeypatch.setattr(video_call, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": sleep}))
 
+    async def scenario():
+        call = VideoCall(None, device_id="gadget-synthetic", video_output=None)
+        call._output = speaker
+        call._playback.append((pcm, True))
+        task = asyncio.create_task(call._play())
+        try:
+            while call._playback:
+                await asyncio.sleep(0)
+            return call, clock[0]
+        finally:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    call, written = asyncio.run(scenario())
+    return call, written, lambda now: clock.__setitem__(0, now)
+
+
+LOUD_40MS = struct.pack("<h", 8000) * 960
+
+
+@pytest.mark.parametrize("latency", [0.0, 0.5])
+def test_the_video_calls_mic_stays_shut_while_a_late_speaker_still_plays(monkeypatch, latency):
+    # A sound device that plays audio `latency` s after it takes it (LiveAudio with that PortAudio latency).
+    from musegadget import video_call
+
     class Speaker:
         output_latency = latency
 
         def write(self, pcm):
             pass
 
-    async def scenario():
-        call = VideoCall(None, device_id="gadget-synthetic", video_output=None)
-        call._output = Speaker()
-        loud = struct.pack("<h", 8000) * 960   # one audible 40 ms frame
-        call._playback.append((loud, True))
-        task = asyncio.create_task(call._play())
-        try:
-            while call._playback:
-                await asyncio.sleep(0)
-            written = clock[0]
-        finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
-        heard = written + 0.04 + latency   # the speaker's last sample of it
-        clock[0] = heard + video_call.ECHO_TAIL_SECONDS - 0.001
-        shut_through_tail = call._gated()
-        clock[0] = heard + video_call.SETTLE_SECONDS + video_call.ECHO_TAIL_SECONDS + 0.001
-        return shut_through_tail, call._gated()
+    call, written, at = play_one_video_frame(monkeypatch, Speaker(), LOUD_40MS)
+    heard = written + 0.04 + latency   # the speaker's last sample of it
+    at(heard + video_call.ECHO_TAIL_SECONDS - 0.001)
+    assert call._gated()   # the echo tail counts from when the speaker plays it, not when it was written
+    at(heard + video_call.SETTLE_SECONDS + video_call.ECHO_TAIL_SECONDS + 0.001)
+    assert not call._gated()
 
-    shut_through_tail, shut_after = asyncio.run(scenario())
-    assert shut_through_tail   # the echo tail counts from when the speaker plays it, not when it was written
-    assert not shut_after
+
+def test_the_video_calls_mic_stays_shut_until_the_audio_queued_ahead_of_its_last_frame_has_played(monkeypatch):
+    # An output that queues (LiveAudio): write() returns the bytes it still holds, here 800 ms after the
+    # reply's last audible frame of 20 ms.
+    from musegadget import video_call
+
+    class Speaker:
+        def write(self, pcm):
+            return int(0.8 * video_call.SAMPLE_RATE * 2)
+
+    call, written, at = play_one_video_frame(monkeypatch, Speaker(), LOUD_40MS[:960])
+    heard = written + 0.8   # the speaker plays the frame after what was queued ahead of it
+    at(heard + video_call.ECHO_TAIL_SECONDS - 0.001)
+    assert call._gated()
+    at(heard + video_call.SETTLE_SECONDS + video_call.ECHO_TAIL_SECONDS + 0.001)
+    assert not call._gated()
+
+
+def test_the_video_calls_mic_stays_shut_until_a_late_microphone_has_delivered_the_echo(monkeypatch):
+    # A microphone that delivers what it captured 0.5 s late (LiveAudio with a 0.5 s PortAudio latency).
+    from musegadget import video_call
+
+    class Speaker:
+        input_latency = 0.5
+
+        def write(self, pcm):
+            pass
+
+    call, written, at = play_one_video_frame(monkeypatch, Speaker(), LOUD_40MS)
+    arrives = written + 0.04 + 0.5   # what the microphone heard of the frame's last sample reaches the call
+    at(arrives + video_call.ECHO_TAIL_SECONDS - 0.001)
+    assert call._gated()
+    at(arrives + video_call.SETTLE_SECONDS + video_call.ECHO_TAIL_SECONDS + 0.001)
+    assert not call._gated()

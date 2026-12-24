@@ -765,8 +765,18 @@ run_command=...)` is one encrypted session with a Muse VM.
   neither count includes it (a sound card's own buffer) says for how long, as a
   real `output_latency` in seconds; `LiveAudio` reports PortAudio's output
   latency, which `MUSEGADGET_PA_LATENCY` sets. The half-duplex mic gate, the
-  end-of-call drain and a video call's mic gate wait that much longer, at most
-  `MAX_OUTPUT_LATENCY` (2 s); anything but a positive real counts as none.
+  end-of-call drain and a video call's mic gate wait that much longer. A flush
+  (a barge-in) can't discard that buffer: audible audio the device already
+  took keeps the mic gate shut until it has played, plus the settle. The drain
+  goes by what a declared output holds at each look, not by what it held when
+  playback wrote it, so a device that starts late keeps its tail. A video
+  call's mic gate also waits for what a `write()` count says is queued ahead of
+  the audible frame. A device whose microphone delivers its capture late says
+  by how much, as a real `input_latency` in seconds on the same object
+  (`LiveAudio` reports PortAudio's input latency): the speaker's echo arrives
+  that much after it played, so both calls' mic gates stay shut that much
+  longer again. Each latency counts at most `MAX_DEVICE_LATENCY` (2 s);
+  anything but a positive real counts as none.
   `MUSEGADGET_PLAYBACK_QUEUE_FRAMES` sets `LiveAudio`'s `queue_bytes`, 8 to 125
   frames (the 5 s playback bound).
 

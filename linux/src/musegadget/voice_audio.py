@@ -126,8 +126,8 @@ def _choose_playback_rate(sounddevice):
 #                                     (the default) to 125 (the call's 5 s
 #                                     playback bound).
 # A value outside its range, or not a number, keeps the default. Whatever
-# latency PortAudio gives the stream, voice and video calls wait for it
-# (output_latency).
+# latency PortAudio gives the streams, voice and video calls wait for it
+# (output_latency, and input_latency for the microphone).
 LATENCY_ENV = "MUSEGADGET_PA_LATENCY"
 QUEUE_FRAMES_ENV = "MUSEGADGET_PLAYBACK_QUEUE_FRAMES"
 MAX_STREAM_LATENCY = 1.0
@@ -156,13 +156,15 @@ def _playback_queue_bytes():
     return frames * FRAME_BYTES
 
 
-def _output_latency(stream):
-    """How long the stream's output plays audio after its callback took it, in
-    seconds, as PortAudio reports it (sounddevice's latency: a duplex stream's
-    is (input, output)); 0.0 when it reports nothing usable."""
+def _reported_latency(stream, half):
+    """The stream's latency in seconds as PortAudio reports it, for its input
+    (``half`` 0: how long after the microphone heard it a capture reaches the
+    callback) or its output (1: how long the speaker plays audio after the
+    callback took it). sounddevice's latency is (input, output) for a duplex
+    stream; 0.0 when it reports nothing usable."""
     latency = getattr(stream, "latency", None)
     if isinstance(latency, tuple) and len(latency) == 2:
-        latency = latency[1]
+        latency = latency[half]
     if not isinstance(latency, Real) or isinstance(latency, bool):
         return 0.0
     try:
@@ -243,7 +245,9 @@ class LiveAudio:
     queue_bytes is what write() queues before it refuses more, and
     output_latency how long the speaker still plays audio once it has left
     queued_bytes (PortAudio's own buffer): VoiceCall fills the one and waits
-    out the other.
+    out the other. input_latency is how long after the microphone heard it a
+    capture reaches frames(), so the speaker's echo keeps arriving that long
+    after it stops: the half-duplex mic gate waits that out too.
     """
 
     def __init__(self) -> None:
@@ -257,7 +261,7 @@ class LiveAudio:
         self._playback = deque()
         self._playback_bytes = 0
         self.queue_bytes = _playback_queue_bytes()
-        self.output_latency = 0.0
+        self.output_latency = self.input_latency = 0.0
         self._playback_lock = threading.Lock()
         capture_rate = _choose_capture_rate(sounddevice)
         if capture_rate is None:
@@ -301,7 +305,8 @@ class LiveAudio:
             self._input_stream.start()
             if self._output_stream is not self._input_stream:
                 self._output_stream.start()
-            self.output_latency = _output_latency(self._output_stream)
+            self.output_latency = _reported_latency(self._output_stream, 1)
+            self.input_latency = _reported_latency(self._input_stream, 0)
         except BaseException:
             self._streams.close()
             raise

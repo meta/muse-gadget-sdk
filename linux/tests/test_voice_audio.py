@@ -405,26 +405,28 @@ def test_playback_queue_never_holds_more_than_the_calls_playback_bound(monkeypat
 
 
 class LatencyStream(FakeStream):
-    """A stream that reports PortAudio's latency, as sounddevice does: (input, output) for a duplex one."""
+    """A stream that reports PortAudio's latency, as sounddevice does: (input, output) for a duplex one,
+    here 0.4 s for the microphone and 0.5 s for the speaker."""
 
     def __init__(self, **options):
         super().__init__(**options)
-        duplex = options["callback"].__name__ == "_callback"
-        self.latency = (0.03, 0.5) if duplex else 0.5
+        self.latency = {"_callback": (0.4, 0.5), "_capture_callback": 0.4,
+                        "_playback_callback": 0.5}[options["callback"].__name__]
 
 
 @pytest.mark.parametrize("input_rates", [(24000,), (48000,)], ids=["duplex", "split"])
-def test_live_audio_reports_its_output_latency(monkeypatch, input_rates):
+def test_live_audio_reports_its_output_and_input_latency(monkeypatch, input_rates):
     audio = open_audio(monkeypatch, input_rates, (24000,), LatencyStream)
     try:
         assert (audio._input_stream is audio._output_stream) == (input_rates == (24000,))
-        assert audio.output_latency == 0.5   # the output half, not the microphone's
+        assert audio.output_latency == 0.5   # the speaker's half
+        assert audio.input_latency == 0.4    # the microphone's: how late its capture reaches the call
     finally:
         audio.close()
 
 
 @pytest.mark.parametrize("reported", [None, float("nan"), float("inf"), -0.1, "0.2", True, (0.1,), 10 ** 400])
-def test_live_audio_reports_no_output_latency_it_cant_read(monkeypatch, reported):
+def test_live_audio_reports_no_latency_it_cant_read(monkeypatch, reported):
     class Stream(FakeStream):
         def __init__(self, **options):
             super().__init__(**options)
@@ -434,5 +436,6 @@ def test_live_audio_reports_no_output_latency_it_cant_read(monkeypatch, reported
     audio = open_audio(monkeypatch, (24000,), (24000,), Stream)
     try:
         assert audio.output_latency == 0.0
+        assert audio.input_latency == 0.0
     finally:
         audio.close()

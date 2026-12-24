@@ -205,7 +205,9 @@ live audio. `MUSEGADGET_PA_LATENCY` sets PortAudio's stream latency in seconds,
 wait for the speaker, 8 (the default) to 125 (5 seconds). A value outside its
 range, or not a number, keeps the default. The half-duplex mic gate and the
 end-of-call drain wait out the output latency PortAudio reports, so a larger
-latency doesn't cut off the end of a reply or reopen the mic while it plays.
+latency doesn't cut off the end of a reply or reopen the mic while it plays,
+and the mic gate also waits out the input latency, so the microphone's late
+capture of the reply doesn't go to Muse as your speech.
 
 Half duplex is the default: microphone input is gated during audible playback
 and a short settling tail. Silent media does not mute the mic or extend idle
