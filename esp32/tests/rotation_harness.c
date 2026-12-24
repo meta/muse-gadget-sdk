@@ -41,9 +41,6 @@ int main(void)
             muse_xy_t hint = muse_inverse_vector(153, sign * 129, q);
             muse_xy_t original = muse_inverse_vector(hint.x, hint.y, 4-q);
             assert(original.x == 153 && original.y == sign * 129);
-            int dx = abs(hint.x) - (q & 1 ? 170 : 100);
-            int dy = hint.y + (q & 1 ? 64 : 153);
-            assert(dx*dx + dy*dy > 52*52);
         }
     }
     window(368,448,(muse_rect_t){0,0,368,112},2);

@@ -222,9 +222,9 @@ port 443; it sends no data.
 
 ## Automatic display orientation
 
-On the Waveshare S3-175C, enable `CONFIG_MUSE_MOTION_GESTURES` and
-`CONFIG_MUSE_SCREEN_ROTATION` in a build without video for **Display →
-Orientation**. Auto waits for half a second of stable tilt. Hold the screen
+On the Waveshare S3-175C and S3-18 (upright and upside down only), enable
+`CONFIG_MUSE_MOTION_GESTURES` and `CONFIG_MUSE_SCREEN_ROTATION` in a build
+without video for **Display → Orientation**. Auto waits for half a second of stable tilt. Hold the screen
 upright and tap **Set upright** to calibrate. A fixed angle stops automatic
 rotation. The button hints follow the physical buttons. Lift to wake and
 face-down quiet remain separate settings.
