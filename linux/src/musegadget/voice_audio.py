@@ -37,21 +37,25 @@ from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, MAX_PLAYBACK_BYTES
 PLAYBACK_QUEUE_BYTES = 8 * FRAME_BYTES
 
 
-def _has_unknown_wav_length(stream) -> bool:
-    """Check the exact RIFF data size, not the rounded PCM frame count."""
-    position = stream.tell()
-    try:
-        stream.seek(12)  # RIFF size and WAVE form type, already validated by wave.
-        while True:
-            header = stream.read(8)
-            if len(header) != 8:
-                return False
-            name, size = struct.unpack("<4sI", header)
-            if name == b"data":
-                return size in (0xFFFFFFFF, 0x7FFFFFFF)
-            stream.seek(size + (size & 1), os.SEEK_CUR)
-    finally:
-        stream.seek(position)
+class _WavHeader:
+    """Remember the data size while wave parses the header, even on a pipe."""
+
+    def __init__(self, stream):
+        self.seek = stream.seek
+        self.tell = stream.tell
+        self._read = stream.read
+        self._tail = b""
+
+    def read(self, size=-1):
+        data = self._read(size)
+        self._tail = (self._tail + data)[-4:]
+        return data
+
+    def finish(self) -> int:
+        # wave.open stops just before the first sample. The last four bytes
+        # are the data size, including the low bit lost by getnframes().
+        self.read = self._read  # Pass audio straight through after the header.
+        return int.from_bytes(self._tail, "little")
 
 
 class WavAudio:
@@ -63,17 +67,12 @@ class WavAudio:
         self._files = ExitStack()
         try:
             input_stream = self._files.enter_context(input_file.open("rb"))
-            self._input = self._files.enter_context(wave.open(input_stream, "rb"))
+            header = _WavHeader(input_stream)
+            self._input = self._files.enter_context(wave.open(header, "rb"))
             if (self._input.getnchannels(), self._input.getsampwidth(),
                     self._input.getframerate(), self._input.getcomptype()) != (1, 2, SAMPLE_RATE, "NONE"):
                 raise ValueError("input WAV must be uncompressed PCM16LE mono 24 kHz")
-            # For PCM16, getnframes() rounds down an odd size. Check the raw
-            # data size only for possible streaming placeholders, so a large
-            # but genuinely declared even length still receives validation.
-            self._unknown_length = (
-                self._input.getnframes() in (0x7FFFFFFF, 0x3FFFFFFF)
-                and _has_unknown_wav_length(input_stream)
-            )
+            self._unknown_length = header.finish() in (0xFFFFFFFF, 0x7FFFFFFF)
             self._output = self._files.enter_context(wave.open(str(output_path), "wb"))
             self._output.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
         except BaseException:
