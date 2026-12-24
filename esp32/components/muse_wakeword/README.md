@@ -81,7 +81,14 @@ MUSE_WAKEWORD=1 tools/muse/board.sh build watcher
 
 The overlay builds ExecuTorch at the project's `-O2`
 (`CONFIG_ET_OPTIMIZE_SIZE` unset), turns its logging off and leaves the
-model's weights in flash. Then run `>wake.on` and say "Hey Muse". `@wake`
+model's weights in flash. `board.sh` then loads the board's own
+`devices/sdkconfig.muse-<profile>-wakeword` if it has one. The Watcher's
+(`devices/sdkconfig.muse-sensecap-watcher-wakeword`) lowers Wi-Fi's static
+TX buffers from 8 to 5: with the runner's internal RAM, a connected Link
+session otherwise leaves 14.8 KB of DMA-capable RAM, under the 16 KB it
+waits for before it sends `link.register`, which then never goes out
+(`link.register held for N s: DMA-capable RAM is short`) and leaves Link
+offline. Then run `>wake.on` and say "Hey Muse". `@wake`
 and the `muse_wake`/`ww` logs show the flow; after 15 s of listening the
 runner logs its timing and heap.
 

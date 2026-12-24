@@ -215,6 +215,29 @@ class WakeWordConfigTest(unittest.TestCase):
         self.assertIn("if (wake_triggered && !wake_word_turn_wanted()) break;", record)
         self.assertIn("CONFIG_MUSE_WAKEWORD_END_SILENCE_MS", record)
 
+    def test_watcher_keeps_link_above_the_dma_floor_with_the_wake_word(self):
+        # With the runner's internal RAM a connected session left 14.8 KB of DMA RAM on the Watcher, under the
+        # 16 KB Link waits for before link.register (noise_tunnel_internal.h), so it never registered. The cure is
+        # the board's own: the shared overlay changes no other board's Wi-Fi buffers.
+        floor_kb = int(re.search(r"NOISE_TX_DMA_RESERVE_BYTES \((\d+) \* 1024\)",
+                                 read("main", "noise_tunnel_internal.h")).group(1))
+        self.assertEqual(floor_kb, 16)
+        board = read("devices", "sdkconfig.muse-sensecap-watcher")
+        own = read("devices", "sdkconfig.muse-sensecap-watcher-wakeword")
+        shared = read("devices", "sdkconfig.muse-wakeword")
+        self.assertRegex(board, r"(?m)^CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8$")
+        buffers = int(re.search(r"(?m)^CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=(\d+)$", own).group(1))
+        self.assertLess(buffers, 8)
+        self.assertGreaterEqual(buffers, 4)   # voice over the tunnel doesn't fill them (the board's overlay)
+        self.assertNotIn("CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM", shared)
+        # board.sh loads it after the shared overlay, and only for a board that has one.
+        script = read("tools", "muse", "board.sh")
+        block = script[script.index('if [ -n "${MUSE_WAKEWORD:-}" ]; then'):]
+        block = block[: block.index("\nfi\n")]
+        self.assertLess(block.index("devices/sdkconfig.muse-wakeword"),
+                        block.index("devices/sdkconfig.muse-$profile-wakeword"))
+        self.assertIn('[ -f "devices/sdkconfig.muse-$profile-wakeword" ]', block)
+
 
 if __name__ == "__main__":
     unittest.main()
