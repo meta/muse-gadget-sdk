@@ -746,7 +746,7 @@ class Service:
         except Exception as exc:
             log.info("could not report the previous crash: %s", type(exc).__name__)
             return
-        error_report.mark_sent()
+        error_report.mark_sent(report=message["report"])   # never sent again, even while its removal waits
         log.info("reported the previous crash to the Muse")
 
     def _start_wake(self, vm: dict, pairing: dict, api: str) -> None:

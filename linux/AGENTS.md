@@ -320,6 +320,16 @@ never has a command's parameters, output or error message.
   the service's environment turns it off. The run record waits at most
   `error_report.RECORD_LOCK_WAIT_S` (2 s) for the pairing's lock, so a
   cleanup stalled on a hung mount never holds up the service's start or stop.
+  Past it, the record is neither read nor saved: read without the lock, a new
+  pairing could sweep it between the read and the save, and the last owner's
+  report would come back for the new owner. What the run couldn't do waits for
+  its next transaction that gets the lock: a start leaves the record as the
+  last run left it, for the run's next session (`pending_message()`, which
+  never waits) or the next start to report, and a report sent goes then and is
+  not sent again meanwhile. A stop or crash that can't get the lock leaves the
+  record as it is: the next start reports a run that had taken the record up as
+  an unclean exit (a crash's detail is lost), and a report sent but still saved
+  goes once more.
 - Register as `platform: "linux"` and `device_family: "gadget"`, with
   `model_id` and `metadata.model_name` from the `DeviceDescription`
   (`../protocols/DEVICE.md`). Every device built with this SDK registers
