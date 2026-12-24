@@ -813,9 +813,9 @@ def test_queued_wake_word_capture_is_paced_not_burst():
     asyncio.run(scenario())
 
 
-def play_one_video_frame(monkeypatch, speaker, pcm):
-    """Plays one audible frame into ``speaker`` on a fake clock, returning the call, when it was
-    written and a function that sets the clock."""
+def play_video_frames(monkeypatch, speaker, *frames, live=False):
+    """Plays audible ``frames`` into ``speaker`` on a fake clock (from a live microphone if ``live``),
+    returning the call, when the last was written and a function that sets the clock."""
     from types import SimpleNamespace
 
     from musegadget import video_call
@@ -832,7 +832,8 @@ def play_one_video_frame(monkeypatch, speaker, pcm):
     async def scenario():
         call = VideoCall(None, device_id="gadget-synthetic", video_output=None)
         call._output = speaker
-        call._playback.append((pcm, True))
+        call._live = live
+        call._playback.extend((pcm, True) for pcm in frames)
         task = asyncio.create_task(call._play())
         try:
             while call._playback:
@@ -860,7 +861,7 @@ def test_the_video_calls_mic_stays_shut_while_a_late_speaker_still_plays(monkeyp
         def write(self, pcm):
             pass
 
-    call, written, at = play_one_video_frame(monkeypatch, Speaker(), LOUD_40MS)
+    call, written, at = play_video_frames(monkeypatch, Speaker(), LOUD_40MS)
     heard = written + 0.04 + latency   # the speaker's last sample of it
     at(heard + video_call.ECHO_TAIL_SECONDS - 0.001)
     assert call._gated()   # the echo tail counts from when the speaker plays it, not when it was written
@@ -877,10 +878,35 @@ def test_the_video_calls_mic_stays_shut_until_the_audio_queued_ahead_of_its_last
         def write(self, pcm):
             return int(0.8 * video_call.SAMPLE_RATE * 2)
 
-    call, written, at = play_one_video_frame(monkeypatch, Speaker(), LOUD_40MS[:960])
+    call, written, at = play_video_frames(monkeypatch, Speaker(), LOUD_40MS[:960])
     heard = written + 0.8   # the speaker plays the frame after what was queued ahead of it
     at(heard + video_call.ECHO_TAIL_SECONDS - 0.001)
     assert call._gated()
+    at(heard + video_call.SETTLE_SECONDS + video_call.ECHO_TAIL_SECONDS + 0.001)
+    assert not call._gated()
+
+
+def test_a_refused_write_keeps_the_video_calls_mic_shut_for_the_audio_queued_before_it(monkeypatch):
+    # LiveAudio with its queue full: a write left 800 ms queued, and the next audible frame is refused.
+    # What the device holds still plays.
+    from musegadget import video_call
+
+    class Speaker:
+        def __init__(self):
+            self.written = []   # when each write came, on the fake clock
+
+        def write(self, pcm):
+            self.written.append(video_call.time.monotonic())
+            if len(self.written) > 1:
+                raise OSError("audio device playback queue full")
+            return int(0.8 * video_call.SAMPLE_RATE * 2)
+
+    speaker = Speaker()
+    call, _, at = play_video_frames(monkeypatch, speaker, LOUD_40MS[:960], LOUD_40MS[:960], live=True)
+    assert len(speaker.written) == 2
+    heard = speaker.written[0] + 0.8   # the first frame's last sample
+    at(heard + video_call.ECHO_TAIL_SECONDS - 0.001)
+    assert call._gated()   # the refused frame doesn't shorten what the gate waits for
     at(heard + video_call.SETTLE_SECONDS + video_call.ECHO_TAIL_SECONDS + 0.001)
     assert not call._gated()
 
@@ -895,7 +921,7 @@ def test_the_video_calls_mic_stays_shut_until_a_late_microphone_has_delivered_th
         def write(self, pcm):
             pass
 
-    call, written, at = play_one_video_frame(monkeypatch, Speaker(), LOUD_40MS)
+    call, written, at = play_video_frames(monkeypatch, Speaker(), LOUD_40MS)
     arrives = written + 0.04 + 0.5   # what the microphone heard of the frame's last sample reaches the call
     at(arrives + video_call.ECHO_TAIL_SECONDS - 0.001)
     assert call._gated()

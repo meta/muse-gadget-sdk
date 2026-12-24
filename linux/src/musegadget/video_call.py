@@ -236,9 +236,11 @@ class VideoCall:
             reported = isinstance(queued, Integral) and not isinstance(queued, bool)
             held = max(0, int(queued)) / (SAMPLE_RATE * 2) if reported else duration
             if audible:
-                # The speaker plays it after what its device still buffers (its output_latency).
-                self._playing_until = (time.monotonic() + held + output_latency(self._output)
-                                       + SETTLE_SECONDS)
+                # The speaker plays it after what its device still buffers (its output_latency). A
+                # refused write (a full queue) says nothing of what it already holds: that still plays.
+                self._playing_until = max(self._playing_until,
+                                          time.monotonic() + held + output_latency(self._output)
+                                          + SETTLE_SECONDS)
                 self._activity = time.monotonic()
             deadline = max(deadline + duration, time.monotonic() - 0.2)
             await asyncio.sleep(max(0.0, deadline - time.monotonic()))

@@ -1350,6 +1350,7 @@ def test_the_hangup_drain_waits_until_a_late_speaker_has_played_the_reply(monkey
 
     hung_up, heard = play_into_a_late_speaker(monkeypatch, output, 10, hang_up)
     assert hung_up >= heard
+    assert hung_up <= heard + voice.SETTLE_SECONDS + 2 * voice.FRAME_SECONDS   # not at the drain's deadline
 
 
 def test_the_hangup_drain_waits_for_a_quiet_tail_that_a_late_starting_speaker_still_plays(monkeypatch):
@@ -1373,6 +1374,22 @@ def test_the_hangup_drain_waits_for_a_quiet_tail_that_a_late_starting_speaker_st
     hung_up, heard = asyncio.run(scenario())
     assert heard == pytest.approx(1000.93)
     assert hung_up >= heard   # closing the device doesn't cut the tail it still plays
+    assert hung_up <= heard + 2 * voice.FRAME_SECONDS   # and the hangup follows it, not the drain's deadline
+
+
+def test_the_hangup_drain_waits_at_most_its_latency_for_a_late_speaker_that_holds_nothing(monkeypatch):
+    # A declared output with a 0.2 s output_latency (LiveAudio) that holds nothing and was given nothing:
+    # the hangup waits at most that latency, not the drain's deadline (a full queue past it).
+    output = DeviceOutput([1000.0], 0.04, 1, capacity=8, room=8, latency=0.2)
+
+    async def scenario():
+        call = device_call(monkeypatch, output)
+        started = output.clock[0]
+        await asyncio.wait_for(call._drain_playback(), 20)
+        return started, output.clock[0]
+
+    started, hung_up = asyncio.run(scenario())
+    assert hung_up <= started + output.output_latency + voice.FRAME_SECONDS
 
 
 def test_a_barge_in_keeps_the_mic_shut_while_the_speaker_plays_what_its_device_took(monkeypatch):

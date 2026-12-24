@@ -868,10 +868,11 @@ class VoiceCall:
             self._observe_audible()
             held = self._output_held()   # every pass: a stopped device fails the drain at once
             now = time.monotonic()
-            if held is not None:
+            if held or held_before:
                 # It finishes by what it holds now, not by what it held when playback wrote it (a
                 # device that starts late plays it later). Once it holds nothing, what it held at the
-                # last look may have gone just now, all at once, and plays from now.
+                # last look may have gone just now, all at once, and plays from now. Holding nothing
+                # at both looks, it moves nothing: what it played is already counted.
                 self._output_until = max(self._output_until,
                                          now + (held or held_before) / (SAMPLE_RATE * 2))
                 held_before = held

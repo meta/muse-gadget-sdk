@@ -769,10 +769,13 @@ run_command=...)` is one encrypted session with a Muse VM.
   (a barge-in) can't discard that buffer: audible audio the device already
   took keeps the mic gate shut until it has played, plus the settle. The drain
   goes by what a declared output holds at each look, not by what it held when
-  playback wrote it, so a device that starts late keeps its tail. A video
-  call's mic gate also waits for what a `write()` count says is queued ahead of
-  the audible frame. A device whose microphone delivers its capture late says
-  by how much, as a real `input_latency` in seconds on the same object
+  playback wrote it, so a device that starts late keeps its tail, and an output
+  that holds nothing keeps the drain only while its device may still play what
+  it took (its `output_latency`). A video call's mic gate also waits for what
+  a `write()` count says is queued ahead of the audible frame, and a write the
+  output refuses (its queue full) doesn't shorten that. A device whose
+  microphone delivers its capture late says by how much, as a real
+  `input_latency` in seconds on the same object
   (`LiveAudio` reports PortAudio's input latency): the speaker's echo arrives
   that much after it played, so both calls' mic gates stay shut that much
   longer again. Each latency counts at most `MAX_DEVICE_LATENCY` (2 s);
