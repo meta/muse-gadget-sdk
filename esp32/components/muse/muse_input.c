@@ -735,13 +735,18 @@ static void restart(void)
     muse_restart_soon(MUSE_RESTART_CONSOLE);   /* a planned restart, marked as one, off the input task's stack */
 }
 
+/* A live mic: a recording note, a call or any capture (the mic ring on). It keeps the screen, and the ring on it, in
+ * sight whoever asks it to sleep: muse_state refuses every sleep while this says so (muse_state_set_sleep_veto, from
+ * muse_input_start), Settings > Display > Sleep now and the menu's included, as check_sleep() does for auto-sleep. */
+static bool mic_live(void)
+{
+    return NOTE_TOGGLED() || muse_voice_in_call() || muse_mic_ring_on();
+}
+
 static void set_asleep(bool asleep, const char *why)
 {
-    /* Never hide a live mic, whichever way the screen is put to sleep (a button, the console, the Watcher camera
-     * build's deferred click): a recording note, a call or any capture keeps the screen, and the ring on it, in
-     * sight, as check_sleep() does for auto-sleep. */
-    if (asleep && (NOTE_TOGGLED() || muse_voice_in_call() || muse_mic_ring_on())) {
-        return;
+    if (asleep && mic_live()) {
+        return;   /* muse_state refuses it too: no "sleeping" line, nor a review closed for it */
     }
     if (asleep != muse_state_asleep()) {
         ESP_LOGI(TAG, "%s (%s)", asleep ? "sleeping" : "waking", why);
@@ -4037,6 +4042,7 @@ void muse_input_set_console_hook(bool (*hook)(const char *line))
 
 esp_err_t muse_input_start(QueueHandle_t queue)
 {
+    muse_state_set_sleep_veto(mic_live);   /* before any call or capture can start */
     s_queue = queue;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     s_post = xQueueCreateStatic(CONSOLE_POST_LINES, CONSOLE_POST_LEN, s_post_buf, &s_post_q);

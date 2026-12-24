@@ -1123,8 +1123,10 @@ int main(void)
                 self.run_case(kind, 57, board=6)
 
     def test_nothing_darkens_the_screen_over_a_live_mic(self):
-        # A button, the console's sleep or the camera's deferred click: no sleep while a call is up or any capture
-        # runs (the ring on), as for a toggled note; otherwise the screen sleeps as before.
+        # A button, the console's sleep or the camera's deferred click (set_asleep()), and Settings > Display > Sleep
+        # now or the button menu's (muse_state_set_asleep(true) straight, under muse_input_start()'s veto): no sleep
+        # while a call is up or any capture runs (the ring on), as for a toggled note; otherwise the screen sleeps as
+        # before.
         for board, realtime in ((1, 1), (0, 0), (6, 1)):
             with self.subTest(board=board, realtime=realtime):
                 self.run_case('voice', 58, board=board, realtime=realtime)
@@ -1133,6 +1135,15 @@ int main(void)
         for board in (1, 0, 6):
             with self.subTest(board=board):
                 self.run_case('voice', 59, board=board)
+
+    def test_settings_sleep_now_never_darkens_a_live_call(self):
+        # Settings > Display > Sleep now a few reads into a hands-free Wi-Fi call: its button calls
+        # muse_state_set_asleep(true) straight, not the input task's set_asleep(), and the screen, with the capture
+        # ring on it, stays lit while the call's mic is open. Once the call is over it sleeps. On the StopWatch, a
+        # Wi-Fi board with live calls and the Watcher.
+        for board in (1, 0, 6):
+            with self.subTest(board=board):
+                self.run_case('voice', 60, board=board)
 
     def test_a_press_starts_a_handsfree_call_when_the_firmware_asks(self):
         # muse_voice_call_handsfree() says yes: the press's call is hands-free (no holding, its release doesn't end

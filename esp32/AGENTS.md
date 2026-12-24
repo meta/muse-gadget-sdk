@@ -4069,8 +4069,10 @@ For app authoring and the guide to send Muse, see
   lit through thinking and responding until done, and the sleep timer starts
   again at done or error. A client's start_mic wakes a dark panel as its
   capture starts (the ring in sight), and nothing sleeps while the mic
-  captures or a call is up: not the timeout, a button, the console nor the
-  Watcher camera build's click (`set_asleep()`); a call that comes up on a
+  captures or a call is up: not the timeout, a button, the console, the
+  Watcher camera build's click, nor Settings > Display > Sleep now or the
+  button menu's (muse_state refuses every sleep while `muse_input.c`'s
+  `mic_live()` says so: `muse_state_set_sleep_veto()`); a call that comes up on a
   dark screen lights it. The phone's assistant_state alone never wakes a
   dark panel nor holds a lit one past its usual timeout (the user may be
   chatting on the phone). A reply on the gadget, a client's stream_audio reaching the

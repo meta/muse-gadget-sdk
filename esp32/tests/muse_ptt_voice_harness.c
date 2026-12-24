@@ -249,7 +249,20 @@ bool muse_state_asleep(void) { return sleep_state; }
 static int wakes;
 static int input_nudges;
 void xTaskNotifyGive(TaskHandle_t t) { (void)t; ++input_nudges; }   /* muse_input_wake nudging the input task */
-void muse_state_set_asleep(bool v) { if (sleep_state && !v) ++wakes; sleep_state=v; }
+static bool (*sleep_veto)(void);   /* muse_input_start()'s (58, 60) */
+void muse_state_set_sleep_veto(bool (*fn)(void)) { sleep_veto = fn; }
+/* As muse_state.c: a sleep its veto says no to changes nothing, whoever asks (the real one under Settings > Display >
+ * Sleep now: simulator/tests/sleep_now_harness.c). */
+void muse_state_set_asleep(bool v) {
+    if (v && sleep_veto && sleep_veto()) return;
+    if (sleep_state && !v) ++wakes;
+    sleep_state=v;
+}
+/* muse_input_start()'s tasks: never run here (the scenarios drive the voice task and the input's own code). */
+BaseType_t xTaskCreate(void (*fn)(void *), const char *name, unsigned stack, void *arg, unsigned prio, TaskHandle_t *t) {
+    if (t) *t = (TaskHandle_t)&queue;
+    return pdPASS;
+}
 static bool own_turn;
 void muse_state_set_own_turn(bool v) { own_turn=v; }
 bool muse_state_own_turn(void) { return own_turn; }
@@ -1233,6 +1246,20 @@ static void wheel_in_call(void) {
 }
 #endif
 static void count_dark_call(void) { if (muse_voice_in_call() && sleep_state) ++dark_call_reads; }
+#if CONFIG_MUSE_REALTIME_VOICE
+/* 60: Settings > Display > Sleep now (its button: muse_state_set_asleep(true)) four reads into the live call. */
+static int sleep_now_frame = -1, call_reads_after_sleep_now, call_first_frame = -1;
+static void sleep_now_in_call(void) {
+    count_dark_call();
+    if (!muse_voice_in_call()) return;
+    if (call_first_frame < 0) call_first_frame = frame;
+    if (sleep_now_frame >= 0) ++call_reads_after_sleep_now;
+    if (sleep_now_frame < 0 && frame == call_first_frame + 4) {
+        sleep_now_frame = frame;
+        muse_state_set_asleep(true);
+    }
+}
+#endif
 
 #if CONFIG_CAPABILITIES_REGISTRY
 /* An app's sound: its lock (one thread here); the speaker setting is speaker_off's, above. */
@@ -3240,27 +3267,31 @@ int main(int argc,char **argv) {
     }
 #endif
     if (scenario==58) {
-        /* Every way to darken the screen (a button, the console's sleep, the camera build's deferred click) goes
-         * through set_asleep(). It never hides a live mic, as for a toggled note: not while a call is up, nor while
-         * any capture runs (the ring on). Otherwise it sleeps as before, and waking still wakes. */
+        /* No sleep hides a live mic, as for a toggled note: not while a call is up, nor while any capture runs (the
+         * ring on), whoever asks: this task's buttons, console and the camera build's deferred click (set_asleep()),
+         * and Settings > Display > Sleep now and the button menu's, which call muse_state_set_asleep(true) straight
+         * (muse_input_start() gives muse_state the veto). Otherwise each sleeps as before, and waking still wakes. */
+        assert(muse_input_start(&queue) == ESP_OK);
+        for (int settings = 0; settings < 2; settings++) {
 #if CONFIG_MUSE_REALTIME_VOICE
-        static const muse_voice_view_t up[] = { MUSE_VOICE_VIEW_CONNECTING, MUSE_VOICE_VIEW_READY,
-                                                MUSE_VOICE_VIEW_LISTENING, MUSE_VOICE_VIEW_SPEAKING };
-        for (size_t i = 0; i < sizeof(up) / sizeof(up[0]); i++) {
-            atomic_store(&s_call_view, up[i]);
-            set_asleep(true, "harness");
+            static const muse_voice_view_t up[] = { MUSE_VOICE_VIEW_CONNECTING, MUSE_VOICE_VIEW_READY,
+                                                    MUSE_VOICE_VIEW_LISTENING, MUSE_VOICE_VIEW_SPEAKING };
+            for (size_t i = 0; i < sizeof(up) / sizeof(up[0]); i++) {
+                atomic_store(&s_call_view, up[i]);
+                if (settings) muse_state_set_asleep(true); else set_asleep(true, "harness");
+                assert(!sleep_state);
+            }
+            atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
+#endif
+            muse_mic_ring_set(true);   /* a note's hold, a client's start_mic */
+            if (settings) muse_state_set_asleep(true); else set_asleep(true, "harness");
+            assert(!sleep_state);
+            muse_mic_ring_set(false);
+            if (settings) muse_state_set_asleep(true); else set_asleep(true, "harness");
+            assert(sleep_state);
+            set_asleep(false, "harness");
             assert(!sleep_state);
         }
-        atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
-#endif
-        muse_mic_ring_set(true);   /* a note's hold, a client's start_mic */
-        set_asleep(true, "harness");
-        assert(!sleep_state);
-        muse_mic_ring_set(false);
-        set_asleep(true, "harness");
-        assert(sleep_state);
-        set_asleep(false, "harness");
-        assert(!sleep_state);
         return 0;
     }
 #if CONFIG_MUSE_REALTIME_VOICE
@@ -3277,6 +3308,27 @@ int main(int argc,char **argv) {
             fprintf(stderr, "59: calls %d, %d reads of the call's mic on a dark screen, asleep %d\n", starts,
                     dark_call_reads, sleep_state);
         assert(starts == 1 && !dark_call_reads && !sleep_state);
+        return 0;
+    }
+    if (scenario==60) {
+        /* Settings > Display > Sleep now a few reads into a hands-free Wi-Fi call. Its button calls
+         * muse_state_set_asleep(true) straight, as the button menu's and the e-paper Settings' Sleep now do, not this
+         * task's set_asleep(): the screen, with the capture ring on it, stays lit while the call's mic is open
+         * (muse_input_start() gave muse_state the veto). Once the call is over, Sleep now sleeps again. */
+        assert(muse_input_start(&queue) == ESP_OK);
+        muse_input_event_t e = {.type = MUSE_PTT_CALL, .epoch = muse_input_call_epoch(), .at_us = clock_us};
+        xQueueSend(&queue, &e, 0);
+        on_read = sleep_now_in_call;
+        terminate_task = true; terminate_after = 40;
+        if (!setjmp(finish)) voice_task(NULL);
+        bool over = !muse_voice_in_call();
+        muse_state_set_asleep(true);   /* the call over: Sleep now */
+        bool ok = starts == 1 && free_starts == 1 && sleep_now_frame >= 0 && call_reads_after_sleep_now > 0 &&
+                  !dark_call_reads && over && sleep_state;
+        if (!ok) fprintf(stderr, "60: calls %d (hands-free %d), Sleep now at %d, %d of the call's reads after it, %d on a "
+                         "dark screen, call over %d, asleep after it %d\n", starts, free_starts, sleep_now_frame,
+                         call_reads_after_sleep_now, dark_call_reads, over, sleep_state);
+        assert(ok);
         return 0;
     }
 #endif
