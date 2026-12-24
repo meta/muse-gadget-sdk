@@ -957,17 +957,16 @@ def test_a_new_owner_gets_none_of_the_last_one_s_uploads(tmp_path, monkeypatch, 
         async def session(vm, current):
             if then == "unpaired":
                 return Outcome.UNPAIRED, 0.0
-            if then == "paired_again":
-                config.save_json(config.PAIRING_FILE, {**fresh_pairing(), "access_token": "b"})
+            if then == "paired_again" and config.pairing_owner(current) == config.pairing_owner(pairing):
+                config.save_pairing(fresh_pairing())   # another owner, during the first owner's session
             return Outcome.CLOSED, 0.0
 
         async def sleep(delay):
             # Paired again during the session: the loop reads the new pairing
-            # after this delay, and the next delay comes after its session.
+            # at once, and this delay comes after the new owner's session.
             seen.append(sorted(p.name for p in files.iterdir()))
             held_while_running.append(dict(executor._uploads))   # before the service stops
-            if then != "paired_again" or len(seen) == 2:
-                service.stop()
+            service.stop()
 
         monkeypatch.setattr(service, "_session", session)
         monkeypatch.setattr(service, "_sleep", sleep)
@@ -1026,9 +1025,18 @@ def test_a_write_started_while_unpaired_isn_t_handed_to_the_next_owner(tmp_path,
 
 
 def _plain_service(executor):
+    """A service for a test that never awaits it. One that does makes it in the loop it awaits it in
+    (_service_for()): Python 3.9 binds its stop to the loop it is made in."""
     async def make():   # Python 3.9's asyncio primitives want a running loop
         return Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
     return asyncio.run(make())
+
+
+def _service_for(executor, pairing):
+    """A service, made in the running loop, that has read ``pairing`` as the loop does."""
+    service = Service(identity=Identity("02:00:00:00:00:01"), executor=executor)
+    service._pairing_seen = pairing
+    return service
 
 
 def _queued(service, executor, monkeypatch, command, params):
@@ -1182,7 +1190,8 @@ def test_the_service_lets_go_of_writes_in_progress_when_it_stops(tmp_path, monke
     assert not [p for p in files.iterdir() if p.name.startswith(".musegadget-")]
 
 
-def _paired_service(tmp_path, monkeypatch):
+def _paired_state(tmp_path, monkeypatch):
+    """A paired device's state directory: (the pairing, an executor, the directory its files go in)."""
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
     config.save_json(config.IDENTITY_FILE, {})
     pairing = fresh_pairing()
@@ -1191,6 +1200,12 @@ def _paired_service(tmp_path, monkeypatch):
     files.mkdir()
     account = Account.current()
     executor = Executor(Account(account.name, account.uid, account.gid, str(tmp_path)))
+    return pairing, executor, files
+
+
+def _paired_service(tmp_path, monkeypatch):
+    """For a test that never awaits the service (_plain_service())."""
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
     service = _plain_service(executor)
     service._pairing_seen = pairing   # as the loop read it
     return service, executor, files
@@ -1220,19 +1235,22 @@ def test_a_token_rotation_its_thread_saved_keeps_its_owner_s_writes(tmp_path, mo
 
 def test_a_refusal_after_a_cut_rotation_ends_the_session_s_writes_even_if_it_can_t_be_set_aside(
         tmp_path, monkeypatch):
-    service, executor, files = _paired_service(tmp_path, monkeypatch)
-    callback = service._bound_run_command(executor.generation)
-    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
-    pairing = config.load_json(config.PAIRING_FILE)
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
     assert not config.begin_rotation(pairing)   # an earlier rotation of this token was cut short
     monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))
 
     def unwritable(*args, **kwargs):
         raise PermissionError(13, "Permission denied")
     monkeypatch.setattr(config, "hold_pairing", unwritable)
-    assert asyncio.run(service._maybe_refresh(pairing, force=True)) is None   # the service keeps running
-    assert service._rejected == pairing   # never connected with again while it is the one saved
-    done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+
+    async def scenario():   # the service made in the loop its rotation is awaited in
+        service = _service_for(executor, pairing)
+        callback = service._bound_run_command(executor.generation)
+        assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+        assert await service._maybe_refresh(pairing, force=True) is None   # the service keeps running
+        assert service._rejected == pairing   # never connected with again while it is the one saved
+        return callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+    done = asyncio.run(scenario())
     assert not done["ok"] and not (files / "f").exists()
 
 
@@ -1405,10 +1423,7 @@ def test_a_pairing_that_can_t_be_read_after_a_rejected_token_keeps_the_writes(tm
 
 
 def test_a_revocation_ends_the_session_s_writes_even_if_its_cleanup_couldn_t_read(tmp_path, monkeypatch):
-    service, executor, files = _paired_service(tmp_path, monkeypatch)
-    callback = service._bound_run_command(executor.generation)
-    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
-    pairing = config.load_json(config.PAIRING_FILE)
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
     real_load = config.load_json
 
     def unreadable(name, *args, **kwargs):   # a transient I/O error: read as nothing
@@ -1418,29 +1433,38 @@ def test_a_revocation_ends_the_session_s_writes_even_if_its_cleanup_couldn_t_rea
         monkeypatch.setattr(config, "load_json", unreadable)
         return None, 401
     monkeypatch.setattr(muse_api, "refresh_device_token", revoked)
-    asyncio.run(service._maybe_refresh(pairing, force=True))
-    monkeypatch.setattr(config, "load_json", real_load)   # reads recover; the pairing is still on disk
-    assert config.load_json(config.PAIRING_FILE) == pairing
-    done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+
+    async def scenario():   # the service made in the loop its rotation is awaited in
+        service = _service_for(executor, pairing)
+        callback = service._bound_run_command(executor.generation)
+        assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+        await service._maybe_refresh(pairing, force=True)
+        monkeypatch.setattr(config, "load_json", real_load)   # reads recover; the pairing is still on disk
+        assert config.load_json(config.PAIRING_FILE) == pairing
+        return callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+    done = asyncio.run(scenario())
     assert not done["ok"] and not (files / "f").exists()
 
 
 def test_a_revocation_whose_cleanup_fails_partway_still_ends_the_session_s_writes(tmp_path, monkeypatch):
     import contextlib
 
-    service, executor, files = _paired_service(tmp_path, monkeypatch)
-    callback = service._bound_run_command(executor.generation)
-    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
-    pairing = config.load_json(config.PAIRING_FILE)
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
 
     def fails_partway(*args, **kwargs):   # an entry of the owner's state that can't be removed
         raise OSError(errno.EIO, os.strerror(errno.EIO))
     monkeypatch.setattr(muse_api, "refresh_device_token", lambda *args: (None, 401))   # revoked
     monkeypatch.setattr(config, "forget_owner", fails_partway)
-    with contextlib.suppress(OSError):
-        asyncio.run(service._maybe_refresh(pairing, force=True))
-    assert config.load_json(config.PAIRING_FILE) == pairing   # still on disk
-    done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+
+    async def scenario():   # the service made in the loop its rotation is awaited in
+        service = _service_for(executor, pairing)
+        callback = service._bound_run_command(executor.generation)
+        assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+        with contextlib.suppress(OSError):
+            await service._maybe_refresh(pairing, force=True)
+        assert config.load_json(config.PAIRING_FILE) == pairing   # still on disk
+        return callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+    done = asyncio.run(scenario())
     assert not done["ok"] and not (files / "f").exists()
 
 
@@ -1479,6 +1503,8 @@ def test_a_stalled_state_directory_doesn_t_hold_up_other_commands(tmp_path, monk
     finally:
         unstall.set()
         writer.join(20)
+        if service._owner_reader is not None:   # the stalled reader too, before its stub goes
+            service._owner_reader.join(20)
 
 
 def test_a_remote_unpair_stops_queued_writes_before_the_session_winds_down(tmp_path, monkeypatch):
@@ -1691,18 +1717,25 @@ def test_a_cancellation_after_a_heard_unpair_still_removes_the_pairing(tmp_path,
 
 
 def test_a_pairing_that_can_t_be_read_after_a_refresh_keeps_the_service_running(tmp_path, monkeypatch):
-    service, executor, files = _paired_service(tmp_path, monkeypatch)
-    pairing = config.load_json(config.PAIRING_FILE)
-    real_load = config.load_json
+    # The refresh is answered; then the pairing can't be read to check it before the rotated pair is saved.
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
+    real_load, refreshed = config.load_json, []
 
     def denied(name, *args, **kwargs):
         if name == config.PAIRING_FILE:
             raise PermissionError(13, "Permission denied")
         return real_load(name, *args, **kwargs)
-    monkeypatch.setattr(muse_api, "refresh_device_token",
-                        lambda *args: ({"access_token": "new", "refresh_token": "new"}, 200))
-    monkeypatch.setattr(config, "load_json", denied)
-    assert asyncio.run(service._maybe_refresh(pairing, force=True)) is None   # not saved; the loop reads again
+
+    def refresh(*args):
+        refreshed.append(True)
+        monkeypatch.setattr(config, "load_json", denied)
+        return {"access_token": "new", "refresh_token": "new"}, 200
+    monkeypatch.setattr(muse_api, "refresh_device_token", refresh)
+
+    async def scenario():   # the service made in the loop its rotation is awaited in
+        return await _service_for(executor, pairing)._maybe_refresh(pairing, force=True)
+    assert asyncio.run(scenario()) is None   # not saved; the loop reads again
+    assert refreshed   # the refresh went: the check after it kept the pair from being saved
     monkeypatch.setattr(config, "load_json", real_load)
     assert config.load_json(config.PAIRING_FILE) == pairing
 
@@ -1864,8 +1897,7 @@ def test_a_remote_unpair_doesn_t_wait_on_the_event_loop_for_the_owner_lock(tmp_p
 def test_a_rotation_waiting_for_the_owner_lock_leaves_the_event_loop_serving(tmp_path, monkeypatch):
     import threading
 
-    service, executor, files = _paired_service(tmp_path, monkeypatch)
-    pairing = config.load_json(config.PAIRING_FILE)
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
     with config.owner_lock():
         pass
     held, done = threading.Event(), threading.Event()
@@ -1887,6 +1919,7 @@ def test_a_rotation_waiting_for_the_owner_lock_leaves_the_event_loop_serving(tmp
                 ticks.append(True)
                 await asyncio.sleep(0.05)
         task = asyncio.ensure_future(ticker())
+        service = _service_for(executor, pairing)   # made in the loop its rotation is awaited in
         rotation = asyncio.ensure_future(service._maybe_refresh(pairing, force=True))
         await asyncio.sleep(1)
         served = len(ticks)
@@ -1930,6 +1963,50 @@ def test_a_stalled_pairing_read_in_the_owner_check_doesn_t_hold_up_the_write_s_t
     finally:
         unstall.set()
         writer.join(20)
+        if service._owner_reader is not None:   # the stalled reader too, before its stub goes
+            service._owner_reader.join(20)
+
+
+def test_a_stalled_owner_check_read_lets_go_of_the_owner_lock_at_its_deadline(tmp_path, monkeypatch):
+    # The read never comes back (a stalled mount). Once the write is refused, nothing waits on its lock: not an
+    # unpair, nor a pairing, nor the service's own run record as it stops (error_report.watch_run()).
+    import threading
+
+    from musegadget import __version__, error_report
+
+    service, executor, files = _paired_service(tmp_path, monkeypatch)
+    with config.owner_lock():   # the lock file a reader locks
+        pass
+    callback = service._bound_run_command(executor.generation)
+    assert callback("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    real_load, stalled, unstall = config.load_json, threading.Event(), threading.Event()
+
+    def stalls(name, *args, **kwargs):
+        if name == config.PAIRING_FILE and threading.current_thread().name == "musegadget-owner-check":
+            stalled.set()
+            unstall.wait(20)
+        return real_load(name, *args, **kwargs)
+    monkeypatch.setattr(config, "load_json", stalls)
+    monkeypatch.setattr(service_module, "OWNER_CHECK_S", 0.3)
+
+    def run_record():   # as run_service() starts and ends: each takes the owner lock
+        with error_report.watch_run(__version__):
+            pass
+    recorder = threading.Thread(target=run_record, daemon=True)
+    try:
+        done = callback("file.write", {"path": str(files / "f"), "data_b64": "aGk=", "offset": 2, "final": True})
+        assert stalled.is_set() and not done["ok"]   # refused at the deadline, the read still out
+        with config.owner_lock(blocking=False):   # free at once
+            pass
+        recorder.start()
+        recorder.join(5)
+        assert not recorder.is_alive()
+    finally:
+        unstall.set()
+        if recorder.is_alive():
+            recorder.join(20)
+        if service._owner_reader is not None:
+            service._owner_reader.join(20)
 
 
 def test_writes_during_a_stalled_owner_check_start_only_one_reader(tmp_path, monkeypatch):
@@ -1957,6 +2034,109 @@ def test_writes_during_a_stalled_owner_check_start_only_one_reader(tmp_path, mon
         unstall.set()
         for thread in readers:
             thread.join(20)
+
+
+@pytest.mark.parametrize("read_back", [True, False])
+def test_a_forced_rotation_whose_directory_sync_fails_keeps_the_owner_s_uploads(tmp_path, monkeypatch, read_back):
+    # The API refuses the access token; the forced rotation renames the rotated pair into place, then the directory's
+    # sync fails (EIO). It is the device's pairing now, the same owner's: the upload that owner started goes on.
+    # read_back False: the rotation can't even read it back then, and the loop still takes it for the same owner.
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
+    assert executor.run("file.write", {"path": str(files / "f"), "data_b64": "aGk="})["ok"]
+    real_fsync, real_replace, real_load = os.fsync, os.replace, config.load_json
+    placed, unreadable = [], []
+
+    def replace(src, dst):
+        real_replace(src, dst)
+        placed.append(Path(dst).name == config.PAIRING_FILE)
+
+    def fsync(fd):
+        if placed and placed[-1] and stat.S_ISDIR(os.fstat(fd).st_mode):
+            placed.append(False)   # this save's only
+            if not read_back:
+                unreadable.append(True)
+            raise OSError(errno.EIO, os.strerror(errno.EIO))
+        real_fsync(fd)
+
+    def load(name, *args, **kwargs):   # the next read of the pairing fails (a transient EIO reads as nothing)
+        if name == config.PAIRING_FILE and unreadable:
+            unreadable.pop()
+            return None
+        return real_load(name, *args, **kwargs)
+
+    fetched, held = [], []
+
+    def fetch(token, api):
+        fetched.append(token)
+        return [{"vm_id": "v"}], 401 if len(fetched) == 1 else 200
+
+    async def scenario():
+        service = _service_for(executor, pairing)
+
+        async def session(vm, current):
+            held.append(dict(executor._uploads))
+            service.stop()
+            return Outcome.STOPPED, 0.0
+
+        async def sleep(delay):
+            pass
+        monkeypatch.setattr(service, "_session", session)
+        monkeypatch.setattr(service, "_sleep", sleep)
+        monkeypatch.setattr(muse_api, "fetch_vms_with_status", fetch)
+        monkeypatch.setattr(muse_api, "refresh_device_token",
+                            lambda *args: ({"access_token": "a2", "refresh_token": "r2"}, 200))
+        monkeypatch.setattr(service_module, "select_vm", lambda vms, preferred: vms[0])
+        monkeypatch.setattr(os, "replace", replace)
+        monkeypatch.setattr(os, "fsync", fsync)
+        monkeypatch.setattr(config, "load_json", load)
+        await service.run()
+        return service
+
+    service = asyncio.run(asyncio.wait_for(scenario(), 30))
+    assert fetched == ["a", "a2"] and held and held[0]   # the same owner's upload, kept
+    saved = config.load_json(config.PAIRING_FILE)
+    assert saved["refresh_token"] == "r2" and config.pairing_owner(saved) == config.pairing_owner(pairing)
+    assert service._pairing_seen == saved
+    # Saved, or not known to be: only the one the rotation couldn't read back is held as unanswered.
+    assert service._unanswered[0] == ("" if read_back else config.token_hash("r"))
+    assert config.rotation_journaled(pairing)   # should a power cut bring the pair before back, it is known spent
+
+
+def test_a_stop_that_can_t_be_waited_for_is_raised_not_taken_for_a_stop(tmp_path, monkeypatch, caplog):
+    # The service's stop is another loop's Event (made or first waited for in another loop): waiting for it fails
+    # at once. That is no stop: the failure is raised, as every other wait on the stop raises it, and the rotation
+    # under way isn't given its stop wait; its thread still saves the rotated pair.
+    import contextlib
+    import logging
+    import threading
+
+    pairing, executor, files = _paired_state(tmp_path, monkeypatch)
+    service = _plain_service(executor)
+    with contextlib.suppress(asyncio.TimeoutError, RuntimeError):   # bound to this loop (Python 3.9: the last one)
+        asyncio.run(asyncio.wait_for(service._stop.wait(), 0.01))
+    answer = threading.Event()
+
+    def refresh(*args):
+        answer.wait(20)
+        return {"access_token": "a2", "refresh_token": "r2"}, 200
+    monkeypatch.setattr(muse_api, "refresh_device_token", refresh)
+
+    async def scenario():
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(service._maybe_refresh(pairing, force=True), 5)
+
+    caplog.set_level(logging.INFO, logger="musegadget.service")
+    started = time.monotonic()
+    try:
+        asyncio.run(scenario())
+        assert time.monotonic() - started < 3
+    finally:
+        answer.set()
+        for thread in threading.enumerate():
+            if thread.name == "musegadget-token-rotation":
+                thread.join(20)
+    assert "stopping" not in caplog.text
+    assert config.load_json(config.PAIRING_FILE)["refresh_token"] == "r2"
 
 
 def test_a_token_rotation_leaves_the_session_s_writes_alone(tmp_path, monkeypatch):

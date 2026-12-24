@@ -249,13 +249,14 @@ def owner_lock(directory: Path | None = None, blocking: bool = True, shared: boo
     """Held while a pairing is saved or its owner forgotten, by every process: one never runs inside the other.
     Without ``blocking``, a lock held elsewhere raises BlockingIOError. ``shared`` is a reader's: the existing
     lock file, opened read-only (a read-only state directory allows it), locked against those changes only;
-    with no lock file, nothing has changed the pairing under one, and nothing is locked."""
+    with no lock file, nothing has changed the pairing under one, and nothing is locked. Yields the descriptor
+    that holds the lock (None: nothing locked), open until the block ends."""
     directory = directory or state_dir()
     if shared:
         try:
             fd = os.open(directory / OWNER_LOCK_FILE, os.O_RDONLY)
         except FileNotFoundError:
-            yield
+            yield None
             return
         mode = fcntl.LOCK_SH
     else:
@@ -264,7 +265,7 @@ def owner_lock(directory: Path | None = None, blocking: bool = True, shared: boo
         mode = fcntl.LOCK_EX
     try:
         fcntl.flock(fd, mode if blocking else mode | fcntl.LOCK_NB)
-        yield
+        yield fd
     finally:
         os.close(fd)   # and with it the lock
 

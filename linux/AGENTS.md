@@ -191,7 +191,9 @@ two in a row end the pairing. So:
   start. The rotated pair is saved the moment it arrives, from that thread,
   so a stopping or cancelled service can't drop it, and the journal goes.
 - `save_json` syncs the file and then the directory, so a power cut after
-  a save never brings back the replaced pairing.
+  a save never brings back the replaced pairing. A rotated pair renamed into
+  place whose directory sync then fails is the saved pairing all the same, as
+  a new pairing is; its journal stays.
 - A stop (SIGTERM) or a cancelled `Service.run()` waits up to
   `ROTATION_STOP_WAIT_S` (8 s, under dinit's and Docker's 10 s stop timeout)
   for a rotation under way; past it the service stops anyway, with the saved
