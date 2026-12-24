@@ -1,0 +1,28 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# SenseCAP Watcher with the wake word and software echo cancellation both
+# built in, loaded after both overlays:
+#   MUSE_WAKEWORD=1 MUSE_AEC=1 tools/muse/board.sh build|flash watcher
+
+# The wake word runner (14 KB of internal RAM) and ESP-SR's echo canceller
+# (about 3 KB at boot, 8 KB more during a call) together leave Link under the
+# 16 KB of DMA-capable RAM it waits for before it sends link.register. With
+# 5 Wi-Fi static TX buffers (the board's overlay has 8) the log showed
+# "link.register held for N s: DMA-capable RAM is short (14471 bytes free;
+# sending needs 16384)" from boot. Three buffers (1.6 KB each, resident)
+# return 3.2 KB: 17 KB of DMA RAM stay free at rest and link.register is
+# sent. During a call the AEC's 8 KB take it down to 9 KB, and Link's control
+# messages wait until the call ends.
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=3
