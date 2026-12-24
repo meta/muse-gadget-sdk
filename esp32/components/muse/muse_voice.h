@@ -98,6 +98,31 @@ float muse_voice_monitor_db(void);
 /* Plays a short chirp at the current volume (when idle). */
 void muse_voice_request_chirp(void);
 
+/* An app's tone (the speaker device, board_capabilities.c): hz for ms, at
+ * volume % of the speaker's volume. Any task; doesn't block. The voice task
+ * plays it while idle, and a new tone replaces one still playing. False while
+ * Muse listens, thinks or speaks, while its own sound (sound.play) waits or
+ * plays, in a call or while a client's audio plays. */
+bool muse_voice_request_tone(int hz, int ms, int volume);
+/* Ends the app's tone, playing or not yet: its app has stopped. Any task. */
+void muse_voice_stop_tone(void);
+
+/* An app's samples (snd_play, components/muse_apps): frames of 16 kHz mono at
+ * pcm, which the caller keeps until done(ctx, played, left) says the voice task
+ * is through with them (played false: cut short or not written; left: buffers
+ * still queued after them). Two at a time, one playing and
+ * one next, with no gap between them. Returns how many are queued, these
+ * and one still finishing included; 0 while Muse listens, thinks or speaks, while its own
+ * sound (sound.play) waits or plays, in a call, while a client's audio plays, or with two
+ * waiting. Any task; doesn't block.
+ * done() runs on the voice task, or in muse_voice_stop_sound() on its
+ * caller's, one at a time; it mustn't block. */
+typedef void (*muse_voice_sound_done_t)(void *ctx, bool played, int left);
+int muse_voice_play_sound(const int16_t *pcm, size_t frames, muse_voice_sound_done_t done, void *ctx);
+/* Cuts the samples playing short and drops the next: their done() has run
+ * when it returns, and the voice task won't read them again. Any task. */
+void muse_voice_stop_sound(void);
+
 /* Runs muse_audio_loopback_test() at the current volume (when idle); results go to the log. */
 void muse_voice_request_loopback(void);
 
@@ -182,7 +207,7 @@ void muse_voice_talk_released(void);
  * decides the press (a tap resumes it, a hold claims the turn): the
  * barge-in echo rule (mg_proto_barge_pause). */
 void muse_voice_talk_pressed(void);
-/* A talk press that starts nothing (the passcode keypad's): Muse's sound still stops. Input task. */
+/* A talk press that starts nothing (the passcode keypad's): Muse's sound and an app's still stop. Input task. */
 void muse_voice_clip_pressed(void);
 /* Where the voice task is (a static string) and for how long, *ms: the
  * input task's stuck-task report (muse_input.c) and the console's voice?. */

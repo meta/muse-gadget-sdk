@@ -97,6 +97,7 @@ int xSemaphoreTake(SemaphoreHandle_t, TickType_t);
 int xSemaphoreGive(SemaphoreHandle_t);
 /* The input task's poll lock (muse_input.c): one task here, never held elsewhere. */
 typedef struct { int unused; } StaticSemaphore_t;
+SemaphoreHandle_t xSemaphoreCreateMutexStatic(StaticSemaphore_t *);   /* apps' sounds (muse_voice.c) */
 static inline SemaphoreHandle_t xSemaphoreCreateRecursiveMutexStatic(StaticSemaphore_t *b) { return b; }
 static inline int xSemaphoreTakeRecursive(SemaphoreHandle_t s, TickType_t t) { (void)s; (void)t; return 1; }
 static inline int xSemaphoreGiveRecursive(SemaphoreHandle_t s) { (void)s; return 1; }

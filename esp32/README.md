@@ -484,7 +484,7 @@ To let Muse run a small app of its own on a board's screen,
 build it with `MUSE_APPS=1 tools/muse/board.sh build <board>`: Muse writes a
 WebAssembly app on its VM, and the board's `app.run` command loads it and runs
 it in place of the face, with LVGL widgets, the buttons and touch, the chat
-and the board's sensors (apps API 1.4, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md),
+and the board's sensors (apps API 1.5, [`components/muse_apps/sdk/api/`](components/muse_apps/sdk/api/README.md),
 or LVGL 9.6's own API, [`LVGL.md`](components/muse_apps/sdk/LVGL.md)).
 `app.install` keeps an app on the board, for its launcher (Apps, in Settings).
 [`components/muse_apps/sdk/README.md`](components/muse_apps/sdk/README.md) shows how to write one and how to ask Muse
@@ -816,7 +816,7 @@ their upstream licenses:
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
   the font embedding exception; see
   [`LICENSE-unifont.txt`](components/muse/fonts/LICENSE-unifont.txt)), Noto
-  Sans SC (SIL OFL 1.1; see
+  Sans SC and Noto Sans KR (SIL OFL 1.1; see
   [`LICENSE-noto-cjk.txt`](components/muse/fonts/LICENSE-noto-cjk.txt)) and
   Montserrat Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat
   Medium and SemiBold (SIL OFL 1.1; see

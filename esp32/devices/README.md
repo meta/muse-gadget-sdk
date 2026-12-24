@@ -918,6 +918,13 @@ edge (`no_ring`): the panel is square.
   pins for the board, `7b9cc1ac79f865983f59bb8ff3ff43eb74ff1dbe`, installed
   for `esp32s31`; `tools/muse/board.sh` looks for it in
   `~/.espressif/esp-idf-s31` (or set `IDF_EXPORT_S31` to its `export.sh`).
+- **Korean captions:** with the CJK font on ([CJK captions](#cjk-captions)),
+  `CONFIG_MUSE_CJK_FONT_24=y` (**Draw Korean captions at 24 px with Noto
+  Sans KR** under **Muse** in `menuconfig`, offered on this board only)
+  draws them in Noto Sans KR instead of Unifont: ASCII, Hangul, kana and
+  punctuation at 24 px on 28 px lines, with the caption band, reply pages and
+  option buttons sized for it, and no Chinese or Japanese ideographs
+  (`components/muse/fonts/README.md`).
 - **Espressif's tools:** they come in two generations, one per Vibe Mode
   version, and each talks only to boards of its own (0.2's refuse 0.1 boards:
   `esp-mosaico-vibe-mode/docs/migration-0.2.md` in their utils). Clone
@@ -1239,7 +1246,10 @@ Japanese and Korean in captions** under **Muse** in the build's `menuconfig`,
 and rebuild. That's GNU Unifont, about 1.2 MB of flash.
 [`devices/sdkconfig.muse-cjk-noto`](sdkconfig.muse-cjk-noto) in its place
 draws anti-aliased Noto Sans SC instead, about 910 KB: kana and GB2312's
-hanzi, no Hangul. The reTerminal Sticky builds with `tools/board.sh`, which
+hanzi, no Hangul. On the ESP-Mosaico, `CONFIG_MUSE_CJK_FONT_24=y` with
+Unifont's overlay draws Korean at 24 px in its place, about 1.5 MB with no
+ideographs ([ESP-Mosaico](#espressif-esp-mosaico-experimental)). The
+reTerminal Sticky builds with `tools/board.sh`, which
 has no `MUSE_CJK`: add the overlay to its `idf.py` command or use
 `menuconfig`. Its e-paper UI draws Unifont only, even with the Noto overlay.
 Without the font, those characters show as boxes and call subtitles ask for
