@@ -29,6 +29,7 @@ import asyncio
 import base64
 import concurrent.futures
 import enum
+import fcntl
 import json
 import logging
 import os
@@ -189,6 +190,13 @@ def rotate_tokens(pairing: dict, node_id: str, api: str, sdk_token: str | None) 
             try:
                 config.save_json(config.PAIRING_FILE, rotated)
             except OSError as exc:
+                if _saved_is(rotated):
+                    # In place, and only the directory's sync failed: the device's pairing now, as save_pairing()
+                    # takes one. The journal stays: should a power cut bring back the pair before, its token is
+                    # known to have been presented.
+                    log.warning("rotated device token saved, but its directory couldn't be synced (%s)",
+                                type(exc).__name__)
+                    return Rotation.SAVED, rotated
                 # The journal stays: the token this pairing still has may now be one behind.
                 log.error("rotated device token not saved (%s); the saved pair is the one before",
                           type(exc).__name__)
@@ -230,6 +238,50 @@ def _rotation_thread(pairing: dict, node_id: str, api: str, sdk_token: str | Non
 
     threading.Thread(target=run, name="musegadget-token-rotation", daemon=True).start()
     return future
+
+
+class _OwnerRead(threading.Thread):
+    """One read of the saved pairing for a write's owner check, under the shared owner lock, in a thread of its own:
+    a stalled mount holds up only this thread. Whoever waits for it gives it up at its deadline (give_up()), which
+    lets go of the lock at once, while the read may still be out: a read that never comes back holds off no
+    pairing, unpair or record of the service's (error_report.py's, as it stops) past that deadline."""
+
+    def __init__(self, read) -> None:
+        super().__init__(name="musegadget-owner-check", daemon=True)
+        self._read = read
+        self._mutex = threading.Lock()
+        self._locked: int | None = None   # the descriptor that holds the lock, while this thread holds it
+        self._given_up = False
+        self._snapshot = None
+
+    def run(self) -> None:
+        try:
+            with config.owner_lock(blocking=False, shared=True) as fd:   # one snapshot, classified as it is
+                with self._mutex:
+                    if self._given_up:
+                        return
+                    self._locked = fd
+                try:
+                    snapshot = self._read()
+                finally:
+                    with self._mutex:   # before the descriptor closes: give_up() never touches a closed one
+                        self._locked = None
+                with self._mutex:
+                    if not self._given_up:
+                        self._snapshot = snapshot
+        except OSError:   # held elsewhere, or not to be read: can't tell now
+            pass
+
+    def give_up(self):
+        """The snapshot, if the read finished; from now on, none, and the lock is let go of if still held."""
+        with self._mutex:
+            self._given_up = True
+            if self._locked is not None:
+                # The same open file the lock is on, still open (the thread closes it only once it has cleared
+                # this): unlocked here, whatever the read is waiting on.
+                fcntl.flock(self._locked, fcntl.LOCK_UN)
+                self._locked = None
+            return self._snapshot
 
 
 @dataclass
@@ -337,9 +389,11 @@ class Service:
         while not self._stop.is_set():
             state, pairing = _pairing_state()
             # Another owner only when the pairing is gone or a valid one names
-            # another: an unclear read changes nothing.
-            if state in (GONE, VALID) and pairing != self._pairing_seen:
-                if self._pairing_seen is not _UNSEEN:
+            # another (config.pairing_owner(): a token rotation keeps it, even
+            # one this loop didn't see saved): an unclear read changes nothing.
+            if state in (GONE, VALID):
+                if self._pairing_seen is not _UNSEEN and (
+                        config.pairing_owner(pairing) != config.pairing_owner(self._pairing_seen)):
                     # Paired after being unpaired too: a write an old command
                     # started meanwhile goes to nobody.
                     await self._owner_changed()
@@ -491,24 +545,19 @@ class Service:
         reader = self._owner_reader
         if reader is not None and reader.is_alive():   # the last one is still out (a stalled mount): no other
             return False
-        snapshot = []
-
-        def read():   # in a thread of its own: a stalled mount holds up only that thread
-            try:
-                with config.owner_lock(blocking=False, shared=True):   # one snapshot, classified as it is
-                    snapshot.append((*_pairing_state(), self._pairing_seen))
-            except OSError:   # held elsewhere: can't tell now
-                pass
-        reader = threading.Thread(target=read, name="musegadget-owner-check", daemon=True)
+        reader = _OwnerRead(lambda: (*_pairing_state(), self._pairing_seen))
         try:
             reader.start()
         except RuntimeError:
             return False
         self._owner_reader = reader
         reader.join(OWNER_CHECK_S)
-        if not snapshot:   # stalled, or the lock held: refused, to be sent again
+        # Past its deadline it is given up: it lets go of the owner lock now, whatever its read is waiting on, and
+        # an answer it gets later counts for nothing.
+        snapshot = reader.give_up()
+        if snapshot is None:   # stalled, or the lock held: refused, to be sent again
             return False
-        state, pairing, seen = snapshot[0]
+        state, pairing, seen = snapshot
         if state in (UNCLEAR, INVALID):   # refused for now, the write kept
             return False
         # The same owner (config.pairing_owner()): a token rotation keeps it, and its thread saves the rotated
@@ -849,8 +898,13 @@ class Service:
             await self._finish_rotation(result)
             raise
         finally:
+            stopping.add_done_callback(_retrieve)   # a failed wait is raised below, or has nothing left to say
             stopping.cancel()
         if not result.done():
+            if not self._stop.is_set():
+                # The stop's own wait failed (its Event is another event loop's): no stop to give the rotation up
+                # for. Raised, as any other wait on the stop raises it; the rotation saves its own pair.
+                stopping.result()
             if not await self._finish_rotation(result):
                 return None
         return result.result()
