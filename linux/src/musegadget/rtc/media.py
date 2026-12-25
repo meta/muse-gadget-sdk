@@ -167,6 +167,10 @@ class MediaSession:
             for task in (dns, connected, checks):
                 task.cancel()
             await asyncio.gather(dns, connected, checks, return_exceptions=True)
+        # The winning TCP path can close while we finish cancelling DNS.
+        if self._selected is None or self.lost.is_set():
+            await self.close()
+            raise ConnectionError("media connection lost during ICE setup")
         for path in self._paths:
             if path is not self._selected:
                 path.close()

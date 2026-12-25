@@ -16,11 +16,13 @@
 
 import asyncio
 import socket
+import struct
 
 import pytest
 
 from musegadget.rtc.join import JoinAnswer, JoinOffer
 from musegadget.rtc.media import MediaSession, _Path
+from rtc_fake_edge import _success
 
 
 @pytest.mark.parametrize("ipv4,ipv6,family,expected", [
@@ -142,3 +144,37 @@ def test_dns_and_advertised_address_are_deduplicated(monkeypatch):
             await session.close()
 
     asyncio.run(scenario())
+
+
+def test_tcp_eof_after_ice_response_during_dns_cleanup(monkeypatch):
+    async def scenario():
+        offer = JoinOffer(b"", "client", "server", "clientpwd", "serverpwd", bytes(30), "1", 1)
+        answer = JoinAnswer("server", 200, "192.0.2.1", "")
+        session = MediaSession(offer, answer, "media.example", 3478, udp=False)
+        reader = asyncio.StreamReader()
+        closed = asyncio.Event()
+
+        class Writer:
+            def write(self, packet):
+                # Read the successful check and EOF in the same event loop turn.
+                reply = _success(packet[2:], offer.server_pwd)
+                reader.feed_data(struct.pack("!H", len(reply)) + reply)
+                reader.feed_eof()
+
+            def close(self):
+                closed.set()
+
+        async def open_connection(host, port):
+            return reader, Writer()
+
+        async def slow_dns(*args, **kwargs):
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(asyncio, "open_connection", open_connection)
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", slow_dns)
+        with pytest.raises(ConnectionError):
+            await session.connect(timeout=2)
+        assert session.lost.is_set() and closed.is_set()
+        await session.close()  # VideoCall also closes media during cleanup.
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
