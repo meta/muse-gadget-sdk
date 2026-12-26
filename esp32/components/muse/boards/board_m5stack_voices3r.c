@@ -25,8 +25,11 @@
  * (ESPHome needs channel: left on this board).
  *
  * There is no panel: the UI draws into a dummy 128x128 LVGL display in
- * PSRAM (as board_virtual_display.c does), so the full-UI voice session
- * and live calls run headless. There is no visual status indicator.
+ * PSRAM (as components/muse_mirror/board_virtual_display.c does), so the
+ * full-UI voice session and live calls run headless. There is no visual
+ * status indicator. CONFIG_MUSE_HEADLESS (components/muse/Kconfig, set for
+ * this board) never sleeps the screen nobody sees, leaves out the display.*
+ * commands and the wake word, and tells Muse its calls have no screen.
  */
 #include "driver/i2c_master.h"
 #include "driver/i2s_std.h"

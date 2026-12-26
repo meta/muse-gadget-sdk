@@ -385,6 +385,17 @@ menu "Muse"
             The StopWatch and the TriviaPOD: one board file
             (board_m5stack_stopwatch.c) and the StopWatch's controls.
 
+    config MUSE_HEADLESS
+        bool
+        default y if MUSE_BOARD_M5STACK_VOICES3R
+        help
+            The full UI on a board with no screen anyone sees (the Atom
+            VoiceS3R): the UI draws into memory nothing shows. Its screen
+            never sleeps (a sleep would only make the next talk press a
+            wake that starts nothing), it registers no display.* commands,
+            its calls tell Muse it has no screen ("screen": false), and it
+            has no wake word: nothing on it shows that it's listening.
+
     config MUSE_SCREEN_ROTATION
         bool "Rotate the display using the motion sensor"
         depends on MUSE_MOTION_GESTURES && !MUSE_VIDEO

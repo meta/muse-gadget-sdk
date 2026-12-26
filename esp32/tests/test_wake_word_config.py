@@ -54,12 +54,15 @@ class WakeWordConfigTest(unittest.TestCase):
 
     def test_only_link_boards_whose_light_shows_listening(self):
         # The ring (or the reSpeaker Lite's LED) shows that it listens; an
-        # e-paper Link board such as the Waveshare 1.54G has no such light.
+        # e-paper Link board such as the Waveshare 1.54G has no such light,
+        # nor does a full-UI board whose screen nobody sees (MUSE_HEADLESS:
+        # test_m5stack_voices3r composes it through ESP-IDF's Kconfig).
         kconfig = read("components", "muse_wakeword", "Kconfig")
         block = kconfig[kconfig.index("config MUSE_WAKEWORD_ENABLE") :]
         block = block[: block.index("help")]
         self.assertIn(
-            "depends on MUSE_ENABLED || HOMEHUB_LED_BACKEND_VOICE_RING || HOMEHUB_LED_BACKEND_RESPEAKER_LITE"
+            "depends on (MUSE_ENABLED && !MUSE_HEADLESS) || HOMEHUB_LED_BACKEND_VOICE_RING"
+            " || HOMEHUB_LED_BACKEND_RESPEAKER_LITE"
             " || HOMEHUB_LED_BACKEND_XVF3800",
             block,
         )

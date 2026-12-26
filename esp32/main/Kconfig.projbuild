@@ -1079,12 +1079,14 @@ menu "ESP32 Device SDK"
         bool
         default y if HOMEHUB_DISPLAY
         default y if HOMEHUB_LED_MATRIX
-        default y if HOMEHUB_LED_BACKEND_MUSE && SPIRAM && (ESP_ROM_HAS_JPEG_DECODE || SOC_JPEG_DECODE_SUPPORTED)
+        default y if HOMEHUB_LED_BACKEND_MUSE && SPIRAM && !MUSE_HEADLESS && (ESP_ROM_HAS_JPEG_DECODE || SOC_JPEG_DECODE_SUPPORTED)
         select HOMEHUB_DAEMON_REQUESTS   # display.draw_file reads from the VM
         help
             Set when display.draw_url and display.draw_file can draw an
             image: the display backends, the LED matrix, and boards with the
             full UI, PSRAM for the image and a JPEG decoder in ROM or hardware.
+            Not on a full-UI board whose screen nobody sees (MUSE_HEADLESS):
+            an image drawn there would show nowhere.
 
     config MUSE_AVATAR_FACE
         bool "The avatar face: the user's Muse avatar as the home's background"

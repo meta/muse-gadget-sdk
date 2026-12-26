@@ -32,11 +32,6 @@ it through the commands it lists.
 
 - Front button: tap to start or end a voice call, hold to record a voice
   note. A short press also confirms pairing when the app asks.
-- On firmware built with the wake word, saying "Hey Muse" can start a
-  call hands-free, but only after someone at the device turns listening
-  on (`>wake.on` on the USB console; it is off by default and
-  persisted). Muse can only turn it off remotely. The standard build
-  has no wake word.
 - There is no display, dial or volume control, and no visual status
   indicator; connection and error status are in the Muse app or on the
   USB console. The speaker starts at full volume until a volume is
@@ -48,3 +43,4 @@ it through the commands it lists.
 - One microphone, no echo cancellation: in a call the mic is shut while
   Muse is talking, so people take turns.
 - Replies to voice notes are text in the Muse app, not spoken.
+- No wake word: nothing on it could show that it's listening.

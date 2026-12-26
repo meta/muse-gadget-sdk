@@ -27,9 +27,11 @@ menu "Muse wake word"
         bool "Compile in hands-free wake word support"
         depends on SPIRAM && !MUSE_UI_FREEINK
         depends on MUSE_ENABLED || !MUSE_GADGET_BLE_AUDIO
-        # Screenless Link voice boards: only those whose status light shows
-        # that it's listening (an LED ring or the reSpeaker Lite's LED).
-        depends on MUSE_ENABLED || HOMEHUB_LED_BACKEND_VOICE_RING || HOMEHUB_LED_BACKEND_RESPEAKER_LITE || HOMEHUB_LED_BACKEND_XVF3800 || HOMEHUB_LED_BACKEND_SATELLITE1
+        # Screenless boards: only those whose status light shows that it's
+        # listening (an LED ring or the reSpeaker Lite's LED). The full UI
+        # shows it on its screen, which a headless board's (MUSE_HEADLESS:
+        # a UI drawn into memory nothing shows) doesn't.
+        depends on (MUSE_ENABLED && !MUSE_HEADLESS) || HOMEHUB_LED_BACKEND_VOICE_RING || HOMEHUB_LED_BACKEND_RESPEAKER_LITE || HOMEHUB_LED_BACKEND_XVF3800 || HOMEHUB_LED_BACKEND_SATELLITE1
         default n
         help
             Saying "Hey Muse" starts the same voice note as holding the
@@ -42,6 +44,8 @@ menu "Muse wake word"
             compile it in, still off until that opt-in. On Link voice boards it isn't
             offered with the musegadgets BLE audio server (hands-free turns
             go to Muse over Wi-Fi), and only on boards with a status light.
+            Not on a full-UI board with no screen to see (MUSE_HEADLESS, the
+            Atom VoiceS3R), which has no such light either.
 
             While listening is on, the microphone and codecs stay
             powered, so a battery board doesn't rest them when its

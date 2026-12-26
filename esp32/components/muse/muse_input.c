@@ -743,9 +743,23 @@ static bool mic_live(void)
     return NOTE_TOGGLED() || muse_voice_in_call() || muse_mic_ring_on();
 }
 
+/* A board whose screen nobody sees (CONFIG_MUSE_HEADLESS: the UI drawn into memory nothing shows) never sleeps it: a
+ * sleep there darkens nothing, and the next talk press would only wake it, a tap starting no call. */
+#if CONFIG_MUSE_HEADLESS
+#define HEADLESS true
+#else
+#define HEADLESS false
+#endif
+
+/* No sleep, whoever asks (muse_state_set_sleep_veto, from muse_input_start): a headless board, or a live mic. */
+static bool sleep_refused(void)
+{
+    return HEADLESS || mic_live();
+}
+
 static void set_asleep(bool asleep, const char *why)
 {
-    if (asleep && mic_live()) {
+    if (asleep && sleep_refused()) {
         return;   /* muse_state refuses it too: no "sleeping" line, nor a review closed for it */
     }
     if (asleep != muse_state_asleep()) {
@@ -4050,7 +4064,7 @@ void muse_input_set_console_hook(bool (*hook)(const char *line))
 
 esp_err_t muse_input_start(QueueHandle_t queue)
 {
-    muse_state_set_sleep_veto(mic_live);   /* before any call or capture can start */
+    muse_state_set_sleep_veto(sleep_refused);   /* before any call or capture can start */
     s_queue = queue;
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
     s_post = xQueueCreateStatic(CONSOLE_POST_LINES, CONSOLE_POST_LEN, s_post_buf, &s_post_q);
