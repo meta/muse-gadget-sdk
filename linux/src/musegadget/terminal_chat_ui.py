@@ -144,6 +144,7 @@ class TerminalDisplay:
         self.draft = ""
         self.cursor = 0
         self.scroll = 0
+        self._anchor = None
         self.mouse_mask = None
         self.wheel_up = getattr(curses, "BUTTON4_PRESSED", 0)
         self.wheel_down = getattr(curses, "BUTTON5_PRESSED", 0)
@@ -205,7 +206,7 @@ class TerminalDisplay:
         else:
             self.entries.append((reply.message_id, "Muse: " + reply.text))
         self.dirty = True
-        self.draw()
+        self.draw(preserve_history=True)
 
     def clear(self):
         self.entries.clear()
@@ -213,7 +214,7 @@ class TerminalDisplay:
         self.dirty = True
         self.draw()
 
-    def draw(self):
+    def draw(self, *, preserve_history=False):
         rows, columns = self.screen.getmaxyx()
         if not self.dirty and self.size == (rows, columns):
             return
@@ -243,18 +244,33 @@ class TerminalDisplay:
         height = input_row
         self.transcript_height = height
         lines = deque(maxlen=8192)
-        for _, text in self.entries:
+        for entry in self.entries:
+            _, text = entry
             label = text[:6] if text.startswith(('User: ', 'Muse: ')) else ''
             style = self.user_style if label == 'User: ' else self.muse_style
             if label and width > len(label):
                 for i, line in enumerate(_wrap(text[6:], width - 6)):
                     lines.append((label + line if i == 0 else ' ' * 6 + line,
-                                  style if i == 0 else 0))
+                                  style if i == 0 else 0, entry, i))
             else:
-                lines.extend((line, 0) for line in _wrap(text, width))
+                lines.extend((line, 0, entry, i) for i, line in enumerate(_wrap(text, width)))
+
+        # While reading history, keep the same entry and wrapped row at the top.
+        # Resize and navigation still use the usual distance from the bottom.
+        lines = list(lines)
+        if preserve_history and self._anchor and self.scroll:
+            previous, row = self._anchor
+            top = 0  # If history evicted it, show the oldest retained row.
+            for index, (_, _, entry, i) in enumerate(lines):
+                if entry is previous or (previous[0] is not None and entry[0] == previous[0]):
+                    top = index
+                    if i >= row:
+                        break
+            self.scroll = max(0, len(lines) - top - height)
         self.scroll = min(self.scroll, max(0, len(lines) - height))
         end = len(lines) - self.scroll
-        visible = list(lines)[max(0, end - height):end]
+        visible = lines[max(0, end - height):end]
+        self._anchor = visible[0][2:] if self.scroll and visible else None
         self.screen.erase()
 
         def put(row, text, style=0, column=0):
@@ -264,7 +280,7 @@ class TerminalDisplay:
                 except curses.error:
                     pass  # Resize may race a draw.
 
-        for row, (line, style) in enumerate(visible):
+        for row, (line, style, _, _) in enumerate(visible):
             if style:
                 put(row, line[:6], style)
                 put(row, line[6:], column=6)
