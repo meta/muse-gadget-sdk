@@ -1140,7 +1140,7 @@ board's overlays, in order:
 | ESP32-C5 DevKitC-1 | `esp32c5` | none | `idf.py build` |
 | ESP32-C6 devkit without PSRAM | `esp32c6` | [`devices/sdkconfig.c6-nopsram`](sdkconfig.c6-nopsram) | `tools/board.sh c6-nopsram build` |
 | ESP32-S3-DevKitC-1 | `esp32s3` | [`devices/sdkconfig.espressif-s3-devkitc-1`](sdkconfig.espressif-s3-devkitc-1) | `tools/board.sh espressif-s3-devkitc-1 build` |
-| ESP32-S3 N16R8 + INMP441 | `esp32s3` | [`devices/sdkconfig.s3-n16r8-inmp441`](sdkconfig.s3-n16r8-inmp441) | `tools/board.sh s3-n16r8-inmp441 build` |
+| ESP32-S3 N16R8 + INMP441 | `esp32s3` | [`devices/sdkconfig.esp32-s3-n16r8-inmp441`](sdkconfig.esp32-s3-n16r8-inmp441) | `tools/board.sh esp32-s3-n16r8-inmp441 build` |
 | ideaspark ESP32 | `esp32` | [`devices/sdkconfig.ideaspark`](sdkconfig.ideaspark) | `tools/board.sh ideaspark build` |
 | Waveshare C6 LCD 1.47 | `esp32c6` | [`devices/sdkconfig.waveshare-c6-lcd-147`](sdkconfig.waveshare-c6-lcd-147) | `tools/board.sh waveshare-c6-lcd-147 build` |
 | [OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE](olighker-esp32-aio-01-epd420-4c-muse.md) | `esp32` | [`devices/sdkconfig.olighker-esp32-aio-01-epd420-4c-muse`](sdkconfig.olighker-esp32-aio-01-epd420-4c-muse) | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse build` |

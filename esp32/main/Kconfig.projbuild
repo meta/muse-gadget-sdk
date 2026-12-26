@@ -994,27 +994,27 @@ menu "ESP32 Device SDK"
             bool "Waveshare ESP32-S3-ePaper-1.54G"
             depends on IDF_TARGET_ESP32S3
 
-        config HOMEHUB_VOICE_BOARD_S3_N16R8_INMP441
+        config HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
             bool "ESP32-S3 N16R8 dev board + INMP441 (no speaker)"
             depends on IDF_TARGET_ESP32S3
 
     endchoice
 
-    config HOMEHUB_S3_N16R8_INMP441_BCLK_GPIO
+    config HOMEHUB_ESP32_S3_N16R8_INMP441_BCLK_GPIO
         int "INMP441 SCK (bit clock) GPIO"
-        depends on HOMEHUB_VOICE_BOARD_S3_N16R8_INMP441
+        depends on HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
         range 0 48
         default 4
 
-    config HOMEHUB_S3_N16R8_INMP441_WS_GPIO
+    config HOMEHUB_ESP32_S3_N16R8_INMP441_WS_GPIO
         int "INMP441 WS (word select) GPIO"
-        depends on HOMEHUB_VOICE_BOARD_S3_N16R8_INMP441
+        depends on HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
         range 0 48
         default 5
 
-    config HOMEHUB_S3_N16R8_INMP441_SD_GPIO
+    config HOMEHUB_ESP32_S3_N16R8_INMP441_SD_GPIO
         int "INMP441 SD (data) GPIO"
-        depends on HOMEHUB_VOICE_BOARD_S3_N16R8_INMP441
+        depends on HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
         range 0 48
         default 6
         help

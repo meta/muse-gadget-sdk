@@ -325,7 +325,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | ESP32-C5 DevKitC-1 | Status light and button | `idf.py build` |
 | ESP32-C6 devkit without PSRAM | Status light and button | `tools/board.sh c6-nopsram build` |
 | Espressif ESP32-S3-DevKitC-1 | Status light and button | `tools/board.sh espressif-s3-devkitc-1 build` |
-| ESP32-S3 N16R8 dev board + INMP441 | Status light, push-to-talk voice notes (no speaker) | `tools/board.sh s3-n16r8-inmp441 build` |
+| ESP32-S3 N16R8 dev board + INMP441 | Status light, push-to-talk voice notes (no speaker) | `tools/board.sh esp32-s3-n16r8-inmp441 build` |
 | ideaspark ESP32 with 1.9" display | Status on screen, images | `tools/board.sh ideaspark build` |
 | [OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE](devices/olighker-esp32-aio-01-epd420-4c-muse.md) | Four-color e-paper status and images | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse build` |
 | Waveshare ESP32-C6-LCD-1.47 | Status on screen, images | `tools/board.sh waveshare-c6-lcd-147 build` |

@@ -21,9 +21,9 @@
 # Load last, after sdkconfig.defaults (see README.md in this directory).
 # Based on devices/sdkconfig.espressif-s3-devkitc-1 (the N8R8 board).
 CONFIG_IDF_TARGET="esp32s3"
-CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-s3-n16r8-inmp441"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-esp32-s3-n16r8-inmp441"
 CONFIG_MUSE_DEVICE_MODEL_NAME="ESP32-S3 N16R8 dev board + INMP441"
-CONFIG_MUSE_DEVICE_GUIDE="devices/guides/s3-n16r8-inmp441.md"
+CONFIG_MUSE_DEVICE_GUIDE="devices/guides/esp32-s3-n16r8-inmp441.md"
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
 # The onboard addressable LED, as on the genuine Espressif
@@ -42,10 +42,10 @@ CONFIG_HOMEHUB_BUTTON_GPIO=0
 # Push-to-talk voice notes from the wired-on INMP441. No speaker, so a
 # spoken reply is dropped; the answer still appears in the Muse app.
 CONFIG_HOMEHUB_VOICE=y
-CONFIG_HOMEHUB_VOICE_BOARD_S3_N16R8_INMP441=y
-CONFIG_HOMEHUB_S3_N16R8_INMP441_BCLK_GPIO=4
-CONFIG_HOMEHUB_S3_N16R8_INMP441_WS_GPIO=5
-CONFIG_HOMEHUB_S3_N16R8_INMP441_SD_GPIO=6
+CONFIG_HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441=y
+CONFIG_HOMEHUB_ESP32_S3_N16R8_INMP441_BCLK_GPIO=4
+CONFIG_HOMEHUB_ESP32_S3_N16R8_INMP441_WS_GPIO=5
+CONFIG_HOMEHUB_ESP32_S3_N16R8_INMP441_SD_GPIO=6
 
 # 16 MB quad flash, as listed for the N16R8 module. DIO is the safe mode
 # for a clone board whose flash part is unverified.
