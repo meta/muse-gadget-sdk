@@ -1527,25 +1527,19 @@ void mg_ble_video_keyframe(void)
     mg_unlock();
 }
 
-void mg_ble_video_freed(uint16_t shown, uint16_t dropped, uint8_t decode_ms)
+void mg_ble_video_freed(uint16_t shown, uint16_t dropped, uint8_t decode_ms, uint16_t number, uint16_t age_ms)
 {
     if (!s_ready) {
         return;
     }
+    /* The count and the picture it counts in one update: a worker tick between the two would send the new count with
+     * the last picture's number, and then, the count already sent, no update for the new one's (a still UI picture's
+     * echo never came, and the phones hold their next frame for it). */
     mg_lock();
+    if (age_ms != 0xffff) {
+        mg_proto_video_shown(&s_proto, number, mg_now_ms() - age_ms);
+    }
     mg_proto_video_stats(&s_proto, shown, dropped, decode_ms);
-    mg_unlock();
-    kick();
-}
-
-void mg_ble_video_shown(uint16_t number, uint32_t age_ms, uint16_t shown)
-{
-    if (!s_ready) {
-        return;
-    }
-    mg_lock();
-    mg_proto_video_shown(&s_proto, number, mg_now_ms() - age_ms);
-    s_proto.video.shown = shown;
     mg_unlock();
     kick();
 }
@@ -2612,10 +2606,6 @@ static bool op_notify(void *ctx, mg_ch_t ch, const uint8_t *data, size_t len)
  * it, and given back once everything has gone.
  */
 #define CAPQ_INTERNAL_KEEP (32 * 1024)
-/* Held audio leaves the stack this many msys blocks for control messages
- * (stop_mic, buffer_update, the session): audio waits in the hold buffer, not
- * in the stack's pool. */
-#define CAPQ_MSYS_KEEP 4
 
 static void *op_capq_alloc(void *ctx, size_t want, size_t *got)
 {
@@ -2669,10 +2659,75 @@ static void op_capq_free(void *ctx, void *buf)
     free(buf);
 }
 
+/*
+ * The stack's buffers for notifications. NimBLE builds every notification from one msys pool: the value's first mbuf
+ * (ble_hs_mbuf_from_flat) and the ATT header's (ble_att_clt_tx_notify) are packet headers asked for with no payload,
+ * os_msys_get_pkthdr(0, ...), so _os_msys_find_pool takes the pool with the smallest blocks (msys_1) and os_mbuf_get
+ * never falls back to another when it's empty; a value longer than its first block takes whole blocks of the same
+ * pool (os_mbuf_append). os_msys_num_free() adds every pool: with msys_1 empty it still says 12 to 48 (msys_2's
+ * blocks, 48 on the Watcher video profile), so the floors below count this pool alone. A notification holds its blocks
+ * until the controller takes it (a C5's or C6's until the peer has it). Each floor finds the pool and its sizes with a
+ * probe mbuf and reads it only while the probe holds its block: a stack that stops frees its pools (nimble_port_deinit,
+ * before ble_server tells mg_ble the link is gone) and one that starts makes new ones, so none is kept from an earlier
+ * call; a stopped stack has none, and no room. Under mg_lock.
+ */
+typedef struct {
+    int free_blocks;   /* the pool's */
+    uint16_t first;    /* value bytes a notification's first block holds, after the headroom NimBLE keeps there */
+    uint16_t block;    /* ...and each block after it */
+} msys_t;
+
+static bool msys_probe(msys_t *m)
+{
+    static const uint8_t none;
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(&none, 0);
+    if (!om) {
+        return false;   /* not one block free, or no pool at all */
+    }
+    m->first = OS_MBUF_TRAILINGSPACE(om);
+    m->block = om->om_omp->omp_databuf_len;
+    m->free_blocks = om->om_omp->omp_pool->mp_num_free + 1;   /* the probe's own block back */
+    os_mbuf_free_chain(om);
+    return true;
+}
+
+/* The blocks a notification of n value bytes holds: the ATT header's, its value's first, and whole ones after. */
+static int msys_cost(const msys_t *m, size_t n)
+{
+    size_t more = n > m->first ? n - m->first : 0;
+    return 2 + (int)((more + m->block - 1) / m->block);
+}
+
+/* Room in that pool for a notification of n value bytes, then a credit (credit), then a Control reply as long as the
+ * link carries (stop_mic, a touch, the proof's answer, a request's): on a slow link several wait in the stack at once. */
+static bool msys_room(size_t n, bool credit)
+{
+    msys_t m;
+    if (!msys_probe(&m)) {
+        return false;
+    }
+    size_t reply = s_proto.mtu > 3 ? (size_t)s_proto.mtu - 3 : 0;   /* mg_proto's link_max */
+    if (reply > MG_MAX_ATT_VALUE) {
+        reply = MG_MAX_ATT_VALUE;
+    }
+    int need = msys_cost(&m, n) + (credit ? msys_cost(&m, MG_CREDIT_BYTES) : 0) + msys_cost(&m, reply);
+    return m.free_blocks >= need;
+}
+
+/* Held audio (a Data payload's worth) leaves room for a credit and a reply after it, so credit still goes while held
+ * audio waits: audio waits in the hold buffer, not in the stack's pool. */
 static bool op_data_room(void *ctx)
 {
     (void)ctx;
-    return os_msys_num_free() >= CAPQ_MSYS_KEEP;
+    return msys_room(mg_proto_data_payload(&s_proto), true);
+}
+
+/* Credits (a reply's buffer_update every 10 ms of playout during a live reply, video's on every 1 KB) leave room for
+ * a Control reply after them. */
+static bool op_credit_room(void *ctx)
+{
+    (void)ctx;
+    return msys_room(MG_CREDIT_BYTES, false);
 }
 
 /* Logs an end of utterance the outbox delivered since the last call, on
@@ -4306,8 +4361,10 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
     }
     if (ev->type == BLE_GAP_EVENT_NOTIFY_TX && ev->notify_tx.status == 0 && !ev->notify_tx.indication &&
         ev->notify_tx.attr_handle == s_handle[MG_CH_CONTROL]) {
-        /* Reply audio's and video's buffer_updates wait for the last one to leave (mg_proto_stream_tick,
-         * mg_proto_video_tick): a held video credit goes at once, not at the worker's next 5 ms round. */
+        /* NimBLE reports this from inside ble_gatts_notify_custom(), as it queues the notification, not once
+         * it's on air (mg_proto counts each Control send before it). Reply audio's and video's buffer_updates
+         * wait for it (mg_proto_stream_tick, mg_proto_video_tick): a video credit held for it goes at once, not
+         * at the worker's next 5 ms round. */
         mg_lock();
         mg_proto_control_sent(&s_proto);
         bool video = s_proto.video.active;
@@ -5133,6 +5190,9 @@ static void worker(void *arg)
          * a Live call's depth is capped at 100 ms, and a pending notification keeps a ready link
          * listening at every event), so the worker looks every 5 ms while one plays. */
         bool video = mg_proto_video_active(&s_proto);
+#if CONFIG_MUSE_GADGET_BLE_VIDEO
+        bool video_credit_owed = mg_proto_video_credit_waiting(&s_proto);   /* no room for it at the last tick */
+#endif
         bool session = mg_proto_session_pump(&s_proto);   /* what a full stack held back */
         /* A capture's held audio and its end (mg_capq_t): sent as the link takes them, every 5 ms; a
          * token proof answer the stack refused goes ahead of it (busy after 1 s). */
@@ -5181,12 +5241,13 @@ static void worker(void *arg)
 #if CONFIG_MUSE_GADGET_BLE_VIDEO
         if (video) {
             int64_t t = esp_timer_get_time();
-            bool still = s_ui_stream && t - s_last_data_us > UI_FRAME_ACTIVE_US &&
+            bool still = s_ui_stream && !video_credit_owed && t - s_last_data_us > UI_FRAME_ACTIVE_US &&
                          t - s_last_touch_us > UI_TOUCH_FAST_US;
             if (!still && !busy) {
                 busy = s_ui_stream ? "UI stream" : "video stream";
             }
-            /* A still UI stream needs no 5 ms rounds: Data writes kick the worker. */
+            /* A still UI stream needs no 5 ms rounds: Data writes kick the worker. One whose credit found no room
+             * keeps them until it goes (the client waits for it before the next frame). */
             if (still) {
                 video = false;
             }
@@ -5256,8 +5317,8 @@ static void worker(void *arg)
                 ESP_LOGW(TAG, "throughput test: ended, the link took nothing for %u ms", (unsigned)MG_TP_STALL_MS);
             }
         }
-        /* Video credit first: when both are due in one pass it takes the one in-flight slot, and a
-         * whole-buffer reply's on-change update waits for it. */
+        /* Video credit first: when both are due in one pass it goes ahead of a whole-buffer reply's
+         * on-change update in the stack's queue. */
         if (video) {
             mg_lock();
             mg_proto_video_tick(&s_proto);    /* credits as the decoder frees room */
@@ -6274,6 +6335,7 @@ void mg_ble_init(const mg_ble_platform_t *platform)
     ops.capq_alloc = op_capq_alloc;   /* a capture's audio held for a slow link (mg_capq_t) */
     ops.capq_free = op_capq_free;
     ops.data_room = op_data_room;
+    ops.credit_room = op_credit_room;
 #if CONFIG_MUSE_GADGET_BLE_VIDEO
     ops.video_begin = op_video_begin;
     ops.video_end = op_video_end;

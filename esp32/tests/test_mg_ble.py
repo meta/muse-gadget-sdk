@@ -247,6 +247,362 @@ int main(void) {
         self.assertEqual(n, "8")
 
 
+class CreditFloorLeavesRoomForAReply(unittest.TestCase):
+    """mg_ble.c's msys floors (op_data_room for held audio, op_credit_room for credits), compiled from the glue itself
+    against NimBLE's msys pools as ESP-IDF 6.0.3 builds them for each BLE gadget profile: a credit they let go leaves
+    room for a Control reply as long as the link carries (stop_mic, a touch, the proof's answer) after it, held audio
+    they let go leaves room for a credit and a reply after it, and neither waits while that room is there. NimBLE
+    builds every notification from msys_1 alone (os_msys_get_pkthdr(0, ...) takes the smallest blocks, with no other
+    pool when it's empty): its value's chain (ble_hs_mbuf_from_flat: a packet header block past the headroom for the
+    ACL, L2CAP and ATT headers, then whole blocks) and the ATT header's block (ble_att_clt_tx_notify), while
+    os_msys_num_free() counts msys_2 too. Before, the floors read that sum and two blocks a notification: with msys_1
+    empty and the Watcher video profile's 48 msys_2 blocks free a credit went and the reply after it found nothing,
+    and a full notification takes 3 blocks on an S3, 4 on a C5 or C6. A stack that stops frees its pools (an S3's
+    os_msys_buf_free, a C5's or C6's os_msys_deinit, from nimble_port_deinit, before ble_server tells mg_ble the link
+    is gone) and one that starts again makes new ones: the floors count only the pools there are now."""
+
+    # (name, msys_1 block size and count, msys_2 block size and count, headroom, ATT MTU), from sdkconfig.defaults and
+    # devices/sdkconfig.* over ESP-IDF's defaults (msys_1 256 B x 12 on an S3, 128 B x 24 on a C5 or C6; msys_2
+    # 320 B x 24; MTU 256). Headroom: the packet header (8 B, and on a C5 or C6 its 20 B ble_mbuf_hdr) and
+    # ble_hs_mbuf_att_pkt's leading space (ACL 4 + L2CAP 4 + prepare write 5 + 1, and on a C5 or C6 the 4 B
+    # controller header).
+    PROFILES = (
+        ("W175 bench gadget (S3)", 256, 12, 320, 24, 8 + 14, 247),
+        ("Watcher video (S3)", 252, 24, 320, 48, 8 + 14, 247),
+        ("Waveshare C6 BLE gadget", 128, 24, 320, 24, 8 + 20 + 18, 247),
+        ("default C5", 128, 24, 320, 24, 8 + 20 + 18, 256),
+    )
+    CREDIT = 19   # the longest credit: video's buffer_update
+
+    DRIVER = r"""
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+@CONSTS@
+/* NimBLE's msys pools (os_mempool.h, os_mbuf.h): the fields the glue reads. */
+struct os_mempool { uint32_t mp_block_size; uint16_t mp_num_blocks; uint16_t mp_num_free; };
+struct os_mbuf_pool { uint16_t omp_databuf_len; struct os_mempool *omp_pool; };
+struct os_mbuf {
+    uint8_t *om_data;
+    uint8_t om_flags, om_pkthdr_len;
+    uint16_t om_len;
+    struct os_mbuf_pool *om_omp;
+    struct os_mbuf *om_next;
+    uint8_t om_databuf[];
+};
+#define OS_MBUF_HDR 16   /* sizeof(struct os_mbuf) on the 32-bit targets: a block's data is its size less this */
+#define OS_MBUF_TRAILINGSPACE(om) \
+    ((uint16_t)(&(om)->om_databuf[0] + (om)->om_omp->omp_databuf_len - ((om)->om_data + (om)->om_len)))
+/* The pools msys has, as os_msys_init makes them on the heap (an S3's os_msys_ctx): NULL while the stack is stopped,
+ * once it has freed them (os_msys_buf_free, then os_msys_reset). */
+struct msys { struct os_mbuf_pool omp; struct os_mempool mp; };
+static struct msys *msys_1, *msys_2;
+static struct msys *msys_new(int size, int count, int free_blocks)
+{
+    struct msys *m = calloc(1, sizeof(*m));
+    if (!m) {
+        abort();
+    }
+    m->omp.omp_databuf_len = (uint16_t)(size - OS_MBUF_HDR);
+    m->omp.omp_pool = &m->mp;
+    m->mp.mp_block_size = (uint32_t)size;
+    m->mp.mp_num_blocks = (uint16_t)count;
+    m->mp.mp_num_free = (uint16_t)free_blocks;
+    return m;
+}
+static int headroom;
+static int os_msys_num_free(void)
+{
+    return (msys_1 ? msys_1->mp.mp_num_free : 0) + (msys_2 ? msys_2->mp.mp_num_free : 0);
+}
+static struct os_mbuf *block(int lead)
+{
+    if (!msys_1 || !msys_1->mp.mp_num_free) {
+        return NULL;
+    }
+    struct os_mbuf *om = calloc(1, sizeof(*om) + msys_1->omp.omp_databuf_len);
+    if (!om) {
+        abort();
+    }
+    msys_1->mp.mp_num_free--;
+    om->om_omp = &msys_1->omp;
+    om->om_data = om->om_databuf + lead;
+    return om;
+}
+static void os_mbuf_free_chain(struct os_mbuf *om)
+{
+    while (om) {
+        struct os_mbuf *next = om->om_next;
+        om->om_omp->omp_pool->mp_num_free++;
+        free(om);
+        om = next;
+    }
+}
+/* ble_hs_mbuf_from_flat: a packet header block of msys_1 past its headroom, then whole blocks of the same pool
+ * (os_mbuf_append); NULL, nothing kept, once the pool runs out. */
+static struct os_mbuf *ble_hs_mbuf_from_flat(const void *buf, uint16_t len)
+{
+    (void)buf;
+    struct os_mbuf *head = block(headroom), *last = head;
+    size_t left = len;
+    while (last) {
+        size_t room = OS_MBUF_TRAILINGSPACE(last), n = left < room ? left : room;
+        last->om_len = (uint16_t)(last->om_len + n);
+        left -= n;
+        if (!left) {
+            return head;
+        }
+        last = last->om_next = block(0);
+    }
+    os_mbuf_free_chain(head);
+    return NULL;
+}
+/* A notification of n bytes as NimBLE builds it, held until release(): its value's chain, then the ATT header's
+ * block (ble_att_cmd_get); false, nothing kept, when msys_1 can't give both. */
+static struct os_mbuf *held[8];
+static int nheld;
+static bool notify(size_t n)
+{
+    struct os_mbuf *v = ble_hs_mbuf_from_flat("", (uint16_t)n), *h = v ? block(headroom) : NULL;
+    if (!h) {
+        os_mbuf_free_chain(v);
+        return false;
+    }
+    h->om_len = 3;
+    h->om_next = v;
+    held[nheld++] = h;
+    return true;
+}
+static void release(void)
+{
+    while (nheld) {
+        os_mbuf_free_chain(held[--nheld]);
+    }
+}
+typedef struct { uint16_t mtu; } mg_proto_t;
+static mg_proto_t s_proto;
+@PAYLOAD@
+@FLOORS@
+static size_t reply, payload;
+static int credit_len;
+/* The floors with f of msys_1's blocks free (-1: no pools, a stopped stack), and what really fits there. */
+static void row(int f)
+{
+    if (msys_1) {
+        msys_1->mp.mp_num_free = (uint16_t)f;
+    }
+    int data = op_data_room(NULL), credit = op_credit_room(NULL), after = msys_1 ? msys_1->mp.mp_num_free : -1;
+    int credit_fits = notify((size_t)credit_len) && notify(reply);
+    release();
+    int data_fits = notify(payload) && notify((size_t)credit_len) && notify(reply);
+    release();
+    printf("%d %d %d %d %d %d\n", f, after, credit, credit_fits, data, data_fits);
+}
+int main(int argc, char **argv)
+{
+    if (argc != 10) {
+        return 2;
+    }
+    int b1 = atoi(argv[1]), n1 = atoi(argv[2]), b2 = atoi(argv[3]), n2 = atoi(argv[4]);
+    headroom = atoi(argv[5]);
+    s_proto.mtu = (uint16_t)atoi(argv[6]);
+    int free2 = atoi(argv[7]), restart = atoi(argv[9]);
+    credit_len = atoi(argv[8]);
+    msys_1 = msys_new(b1, n1, n1);
+    msys_2 = msys_new(b2, n2, free2);
+    reply = (size_t)s_proto.mtu - 3;   /* the longest Control reply: mg_proto's link_max */
+    if (reply > MG_MAX_ATT_VALUE) {
+        reply = MG_MAX_ATT_VALUE;
+    }
+    payload = mg_proto_data_payload(&s_proto);
+    struct msys *old_1 = NULL, *old_2 = NULL;
+    if (restart) {
+        /* A connection on these pools, then the stack stops while it's open: they're freed, and their heap goes to
+         * something else (here their counts are scribbled and their memory kept, so any build sees a read of them). */
+        row(n1);
+        old_1 = msys_1;
+        old_2 = msys_2;
+        old_1->mp.mp_num_free = old_2->mp.mp_num_free = UINT16_MAX;
+        msys_1 = msys_2 = NULL;
+        row(-1);
+        /* Started again, and a new connection: new pools, elsewhere. */
+        msys_1 = msys_new(b1, n1, n1);
+        msys_2 = msys_new(b2, n2, free2);
+    }
+    for (int f = 0; f <= n1; f++) {
+        row(f);
+    }
+    free(old_1);
+    free(old_2);
+    free(msys_1);
+    free(msys_2);
+    return 0;
+}
+"""
+
+    def driver(self, t: str) -> Path:
+        ble = (MG / "mg_ble.c").read_text()
+        proto = (MG / "mg_proto.c").read_text()
+
+        def fn(text: str, head: str) -> str:
+            i = text.index(head)
+            return text[i:text.index("\n}\n", i) + 3]
+        # The floors and what they use: everything between the hold buffer's free and the outbox's end log, and the
+        # defines they took from above it.
+        i = ble.index("static void op_capq_free(void *ctx, void *buf)\n{")
+        floors = ble[ble.index("\n}\n", i) + 3:ble.index("/* Logs an end of utterance the outbox delivered")]
+        consts = [l for l in ble.splitlines() if l.startswith(("#define CAPQ_MSYS_KEEP", "#define MG_MSYS_PER_NOTIFY"))]
+        consts += [l for l in (MG / "mg_proto.h").read_text().splitlines() if l.startswith("#define MG_CREDIT_BYTES")]
+        consts += [l for l in (PROTOCOLS / "mgcommands.h").read_text().splitlines()
+                   if l.startswith("#define MG_MAX_ATT_VALUE")]
+        consts += [l for l in proto.splitlines() if l.startswith("#define MG_DATA_PAYLOAD_MAX")]
+        src = (self.DRIVER.replace("@CONSTS@", "\n".join(consts))
+               .replace("@PAYLOAD@", fn(proto, "size_t mg_proto_data_payload(const mg_proto_t *p)\n{"))
+               .replace("@FLOORS@", floors))
+        Path(t, "d.c").write_text(src)
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                            *sanitizer_flags(), str(Path(t, "d.c")), "-o", str(Path(t, "d"))],
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return Path(t, "d")
+
+    def check(self, d: Path, restart: bool) -> None:
+        for name, b1, n1, b2, n2, headroom, mtu in self.PROFILES:
+            for free2 in (n2, 0):
+                with self.subTest(profile=name, msys_2_free=free2):
+                    r = subprocess.run([str(d), *(str(x) for x in (b1, n1, b2, n2, headroom, mtu, free2, self.CREDIT,
+                                                                   int(restart)))],
+                                       capture_output=True, text=True, timeout=60)
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    rows = [tuple(int(x) for x in line.split()) for line in r.stdout.splitlines()]
+                    # Restarted: a full pool on the first connection, the stack stopped under it (-1: no pools),
+                    # then every count of the new pools.
+                    frees = ([n1, -1] if restart else []) + list(range(n1 + 1))
+                    self.assertEqual([row[0] for row in rows], frees, r.stdout)
+                    for k, (free, after, credit, credit_fits, data, data_fits) in enumerate(rows):
+                        stage = ("first connection, " if k == 0 else "stopped: ") if restart and k < 2 else ""
+                        at = (f"{stage}no pools" if free < 0 else
+                              f"{stage}{free} of {n1} msys_1 blocks free, {free2} msys_2")
+                        self.assertEqual(after, free, f"{at}: the floors kept a block")
+                        self.assertEqual(bool(credit), bool(credit_fits),
+                                         f"{at}: credit {'sent' if credit else 'held'}, but a credit and a "
+                                         f"{mtu - 3} B reply {'do' if credit_fits else 'do not'} fit")
+                        self.assertEqual(bool(data), bool(data_fits),
+                                         f"{at}: held audio {'sent' if data else 'held'}, but it, a credit and a "
+                                         f"reply {'do' if data_fits else 'do not'} fit")
+
+    def test_room_for_a_reply_after_a_credit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="mg-credit-") as t:
+            self.check(self.driver(t), restart=False)
+
+    def test_a_stopped_and_restarted_stack(self) -> None:
+        """The stack stops under an open connection, freeing its pools (their memory reused), and starts again with
+        new ones: stopped, the floors find no room; on the next connection they count the new pools' blocks, never
+        the old ones'. Before, the pool found on a connection was kept for it: stopped, the floors read the freed
+        pool's count."""
+        with tempfile.TemporaryDirectory(prefix="mg-credit-") as t:
+            self.check(self.driver(t), restart=True)
+
+class VideoEchoWithItsCount(unittest.TestCase):
+    """The decoder's report of a UI stream's pictures (mg_glue.c's ble_video_freed, through mg_ble.c) into the protocol
+    under the BLE lock: the worker can tick (mg_proto_video_tick: a UI stream's buffer_update goes as the shown count
+    changes) at every release of it, so at each one the count and the echo (the last picture drawn, its number) are
+    the same picture's. Before, the count and the echo went in two updates: a tick between them sent the new count
+    with the last picture's number, and with the count already sent, no update came for the new one's: a still
+    picture's echo never reached the phone, which holds its next frame for it (protocols/UI.md)."""
+
+    DRIVER = r"""
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef struct {
+    uint16_t shown, dropped;
+    uint8_t decode_ms;
+    uint16_t last_number, last_age_ms;
+} muse_video_status_t;
+/* What buffer_update carries (mg_proto.c video_send_update): the count, and the last picture drawn if any. */
+typedef struct {
+    struct {
+        uint16_t shown, dropped, last_number;
+        uint8_t decode_ms;
+        bool have_shown;
+        uint32_t last_shown_ms;
+    } video;
+} mg_proto_t;
+static mg_proto_t s_proto;
+static bool s_ready = true;
+static uint32_t mg_now_ms(void) { return 50000; }
+static void kick(void) {}
+static void mg_proto_video_stats(mg_proto_t *p, uint16_t shown, uint16_t dropped, uint8_t decode_ms)
+{
+    p->video.shown = shown;
+    p->video.dropped = dropped;
+    p->video.decode_ms = decode_ms;
+}
+static void mg_proto_video_shown(mg_proto_t *p, uint16_t number, uint32_t at_ms)
+{
+    p->video.have_shown = true;
+    p->video.last_number = number;
+    p->video.last_shown_ms = at_ms;
+}
+/* The worker at each release of the lock: a UI stream's tick sends buffer_update once the count changed. */
+static int frame_number(uint16_t shown) { return 100 + shown; }
+static uint16_t sent_shown;
+static int sent_number = -1, mismatched;
+static void mg_lock(void) {}
+static void mg_unlock(void)
+{
+    int number = s_proto.video.have_shown ? s_proto.video.last_number : -1;
+    mismatched += s_proto.video.shown && number != frame_number(s_proto.video.shown);
+    if (s_proto.video.shown != sent_shown) {
+        sent_shown = s_proto.video.shown;
+        sent_number = number;
+    }
+}
+@BLE@
+@GLUE@
+int main(void)
+{
+    /* Five pictures drawn, each reported once; then the picture stays still. */
+    for (uint16_t k = 1; k <= 5; k++) {
+        muse_video_status_t st = { .shown = k, .dropped = 0, .decode_ms = 20, .last_number = (uint16_t)frame_number(k),
+                                   .last_age_ms = 3 };
+        ble_video_freed(&st);
+    }
+    for (int i = 0; i < 10; i++) {   /* the worker's later ticks: nothing changes */
+        mg_lock();
+        mg_unlock();
+    }
+    printf("%d %d %d\n", mismatched, sent_shown, sent_number);
+    return 0;
+}
+"""
+
+    def test_the_echo_goes_with_the_count_that_includes_it(self) -> None:
+        def fn(text: str, head: str) -> str:
+            i = text.index(head)
+            return text[i:text.index("\n}\n", i) + 3]
+        ble = (MG / "mg_ble.c").read_text()
+        glue = (ROOT / "main/mg_glue.c").read_text()
+        heads = [h for h in ("void mg_ble_video_freed(", "void mg_ble_video_shown(") if h in ble]
+        src = (self.DRIVER.replace("@BLE@", "".join("static " + fn(ble, h) for h in heads))
+               .replace("@GLUE@", fn(glue, "static void ble_video_freed(const muse_video_status_t *st) {")))
+        with tempfile.TemporaryDirectory(prefix="mg-echo-") as t:
+            Path(t, "d.c").write_text(src)
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            r = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
+                                str(Path(t, "d.c")), "-o", str(Path(t, "d"))], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            r = subprocess.run([str(Path(t, "d"))], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        mismatched, shown, number = (int(x) for x in r.stdout.split())
+        self.assertEqual(mismatched, 0, f"{mismatched} lock releases showed a count with another picture's echo")
+        self.assertEqual((shown, number), (5, 105), "the still picture's last buffer_update: its count and its echo")
+
+
 class OfflineClipsAfterAForget(unittest.TestCase):
     """mg_ble.c's clip_stale(), compiled from the glue itself with its clock (mg_now_ms) and the marks a setup's
     forget sets (mg_ble_queue_forget), esp_timer faked: a clip recorded before the forget is the last owner's and isn't

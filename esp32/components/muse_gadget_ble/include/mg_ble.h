@@ -416,8 +416,9 @@ bool mg_ble_av_clock(uint32_t *frame, int32_t *pos_us);
 void mg_ble_video_request(bool want);
 /* The decoder needs a keyframe. */
 void mg_ble_video_keyframe(void);
-/* The decoder took frames out: send credits soon. Also its numbers for buffer_update. */
-void mg_ble_video_freed(uint16_t shown, uint16_t dropped, uint8_t decode_ms);
+/* The decoder took frames out: send credits soon. Also its numbers for buffer_update, the echo with them: the
+ * last picture the display finished drawing, frame number age_ms ago (0xffff: none yet), which shown counts. */
+void mg_ble_video_freed(uint16_t shown, uint16_t dropped, uint8_t decode_ms, uint16_t number, uint16_t age_ms);
 /* Ends a stream from the device's side. */
 void mg_ble_video_stop(void);
 /* Bench tuning: the connection interval (1.25 ms units) and event length
@@ -425,8 +426,6 @@ void mg_ble_video_stop(void);
 void mg_ble_video_tune(uint16_t itvl, uint16_t ce);
 /* A client that can stream video is connected and ready. */
 bool mg_ble_video_client(void);
-/* The display finished drawing frame number, age_ms ago; shown pictures so far (buffer_update's echo). */
-void mg_ble_video_shown(uint16_t number, uint32_t age_ms, uint16_t shown);
 /* Bench tuning: the peripheral latency a still UI stream's link takes (0: never relaxed). */
 void mg_ble_ui_tune(uint16_t latency);
 

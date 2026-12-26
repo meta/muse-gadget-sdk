@@ -459,8 +459,7 @@ static int ble_bench_input(char *line) {
 // musegadgets BLE as a muse_video transport: mg_ble's ring and its
 // request_streaming, request_keyframe, buffer_update and stop_streaming.
 static void ble_video_freed(const muse_video_status_t *st) {
-    mg_ble_video_freed(st->shown, st->dropped, st->decode_ms);
-    if (st->last_age_ms != 0xffff) mg_ble_video_shown(st->last_number, st->last_age_ms, st->shown);
+    mg_ble_video_freed(st->shown, st->dropped, st->decode_ms, st->last_number, st->last_age_ms);
 }
 
 static muse_video_transport_t s_ble_video = {
