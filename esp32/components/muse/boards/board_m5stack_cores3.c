@@ -133,7 +133,11 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     /* Muse records two slots; the BSP's no-argument default is 22.05 kHz. */
     const i2s_std_config_t cfg = {
         .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(MUSE_AUDIO_RATE),
+#if CONFIG_MUSE_BOARD_M5STACK_CORES3LITE
+        .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
+#else
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO),
+#endif
         .gpio_cfg = {
             .mclk = BSP_I2S_MCLK,
             .bclk = BSP_I2S_SCLK,
@@ -241,6 +245,12 @@ static const muse_board_t s_board = {
     .set_brightness = set_brightness,
     .safe_display_off = safe_display_off,
     .audio_init = audio_init,
+#if CONFIG_MUSE_BOARD_M5STACK_CORES3LITE
+    .speaker_32bit_mono = true,
+    .speaker_boost_db10 = 120,
+    .speaker_pcm_gain_x10 = 10,
+    .speaker_equalizer = true,
+#endif
     .mic_slot = -1,
     .set_mic_gain = set_mic_gain,
     .poll_buttons = poll_buttons,

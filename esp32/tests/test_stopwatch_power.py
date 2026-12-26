@@ -378,8 +378,16 @@ static struct {
     bool i2s_ready_at_init;
     int (*mic_power)(bool);
     int (*mic_read)(int16_t *, size_t);
+    bool speaker_speech_chain;
+    bool speaker_equalizer;
+    float speaker_dsp_hpf_hz;
+    int speaker_boost_db10;
+    int speaker_pcm_gain_x10;
+    bool speaker_32bit_mono;
 } board = { .audio_init = board_audio_init, .audio_power = board_audio_power,
-            .codec_power = board_codec_power }, *muse_board = &board;
+            .codec_power = board_codec_power, .speaker_speech_chain = false,
+            .speaker_equalizer = false, .speaker_dsp_hpf_hz = 0.0f,
+            .speaker_boost_db10 = 0, .speaker_pcm_gain_x10 = 10 }, *muse_board = &board;
 #include <math.h>
 #define CHANNELS 2
 #define HPF_HZ 80.0f
@@ -405,6 +413,19 @@ typedef struct { size_t buf, need; } fake_dma_t;
 static fake_dma_t dma_budget(void) { fake_dma_t b = { 960, 12512 }; return b; }
 /* The speaker's speech chain (the ESP-Mosaico's, test_muse_spk_dsp.py): none on this board. */
 static void speech_chain_init(void) {}
+typedef struct { float hpf_hz, thr_db, ratio, makeup_db, attack_ms, release_ms, ceil_db, lim_release_ms, eq_db[5]; } muse_spk_dsp_cfg_t;
+typedef struct { int8_t band_db[5]; uint8_t boost_db; } muse_spk_eq_cfg_t;
+static void speaker_eq_init(void) {}
+void muse_spk_dsp_set_default_hpf(float hpf_hz) { (void)hpf_hz; }
+void muse_spk_dsp_config(muse_spk_dsp_cfg_t *out, bool *enabled, uint32_t *gen) {
+    if (out) memset(out, 0, sizeof(*out));
+    if (enabled) *enabled = false;
+    if (gen) *gen = 1;
+}
+void muse_spk_eq_config(muse_spk_eq_cfg_t *out, uint32_t *gen) {
+    if (out) memset(out, 0, sizeof(*out));
+    if (gen) *gen = 1;
+}
 ''' + "\n".join(function(audio, n) for n in (
             "lock", "unlock", "codec_power", "codecs_reachable", "apply_volume", "muse_audio_mic_gain", "apply_mic_gain", "open_codecs",
             "muse_audio_set_volume", "muse_audio_set_mic_gain", "muse_audio_mic_gain_override", "muse_audio_init", "open_locked",

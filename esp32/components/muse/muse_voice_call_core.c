@@ -905,7 +905,12 @@ void muse_vc_gate_set_converge(muse_vc_gate_t *g, int64_t converge_us)
 
 void muse_vc_gate_playout(muse_vc_gate_t *g, const int16_t *pcm, size_t n, int64_t now_us, int64_t queued_us)
 {
-    if (muse_vc_peak(pcm, n) < MUSE_VC_AUDIBLE_PEAK) {
+    muse_vc_gate_playout_peak(g, muse_vc_peak(pcm, n), n, now_us, queued_us);
+}
+
+void muse_vc_gate_playout_peak(muse_vc_gate_t *g, int peak, size_t n, int64_t now_us, int64_t queued_us)
+{
+    if (!n || peak < MUSE_VC_AUDIBLE_PEAK) {
         return;
     }
     int64_t until = now_us + queued_us + (int64_t)n * 1000000 / MUSE_VC_MIC_RATE + g->tail_us;

@@ -27,6 +27,8 @@ For optional software H.264 home-avatar playback on S3/P4, reusable pixel packs
 and white-background removal, see the [avatar rendering overview](docs/avatar-rendering.md).
 The [S3 2.06 fixes and validation](docs/avatar-validation-s3-206.md) explain the
 memory profile required on that board.
+For the speaker signal chain, five-band equalizer, and host/hardware validation,
+see the [speaker DSP guide](docs/speaker-dsp.md).
 
 > **Note:** Built by hackers, for hackers, just for fun. Flashing custom
 > firmware can brick boards and void warranties. Proceed at your own risk!

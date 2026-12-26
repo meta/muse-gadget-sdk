@@ -61,6 +61,7 @@ static SemaphoreHandle_t s_lock;
 static int16_t s_in_stereo[MUSE_AUDIO_CHUNK * CHANNELS];
 static int16_t s_in_mono[MUSE_AUDIO_CHUNK];
 static int16_t s_out_stereo[MUSE_AUDIO_CHUNK * CHANNELS];
+static int32_t s_out_mono_32[MUSE_AUDIO_CHUNK];
 
 /* One-pole high-pass on the mixed mic signal. */
 static float s_hpf_a;
@@ -126,6 +127,27 @@ static void apply_volume(int volume)
     }
 }
 
+static esp_err_t speaker_write(const int16_t *mono, size_t frames, bool mute)
+{
+    if (muse_board->speaker_32bit_mono) {
+        int gain_x10 = muse_board->speaker_pcm_gain_x10;
+        if (gain_x10 <= 0) gain_x10 = 10;
+        for (size_t i = 0; i < frames; i++) {
+            int64_t sample = mute ? 0 : ((int64_t)mono[i] * 65536 * gain_x10 / 10);
+            if (sample > INT32_MAX) sample = INT32_MAX;
+            if (sample < INT32_MIN) sample = INT32_MIN;
+            s_out_mono_32[i] = (int32_t)sample;
+        }
+        return esp_codec_dev_write(s_spk, s_out_mono_32, frames * sizeof(s_out_mono_32[0]));
+    }
+    for (size_t i = 0; i < frames; i++) {
+        int16_t sample = mute ? 0 : mono[i];
+        s_out_stereo[2 * i] = sample;
+        s_out_stereo[2 * i + 1] = sample;
+    }
+    return esp_codec_dev_write(s_spk, s_out_stereo, frames * CHANNELS * sizeof(s_out_stereo[0]));
+}
+
 /* set_mic_gain's per-connection gain (muse_audio_mic_gain_override), dB, or
  * -1: none, the user's Settings gain. Set from any task without the lock
  * (the BLE host at a disconnect); the next read applies it (dirty). */
@@ -162,7 +184,8 @@ static size_t s_held_buf;
 
 static muse_audio_dma_t dma_budget(void)
 {
-    return muse_audio_dma_budget(muse_board->i2s_dma_desc, muse_board->i2s_dma_frames, CHANNELS * sizeof(int16_t), 2);
+    size_t bytes_per_frame = CHANNELS * (muse_board->speaker_32bit_mono ? sizeof(int32_t) : sizeof(int16_t));
+    return muse_audio_dma_budget(muse_board->i2s_dma_desc, muse_board->i2s_dma_frames, bytes_per_frame, 2);
 }
 
 /*
@@ -198,7 +221,12 @@ static bool dma_fits(void)
 /* ESP_ERR_NO_MEM: not opened, their DMA buffers wouldn't fit (try again later). */
 static esp_err_t open_codecs(void)
 {
-    esp_codec_dev_sample_info_t fs = {
+    esp_codec_dev_sample_info_t speaker_fs = {
+        .sample_rate = MUSE_AUDIO_RATE,
+        .channel = muse_board->speaker_32bit_mono ? 1 : CHANNELS,
+        .bits_per_sample = muse_board->speaker_32bit_mono ? 32 : 16,
+    };
+    esp_codec_dev_sample_info_t mic_fs = {
         .sample_rate = MUSE_AUDIO_RATE,
         .channel = CHANNELS,
         .bits_per_sample = 16,
@@ -206,9 +234,9 @@ static esp_err_t open_codecs(void)
     if (!dma_fits()) {
         return ESP_ERR_NO_MEM;
     }
-    ESP_RETURN_ON_FALSE(esp_codec_dev_open(s_spk, &fs) == ESP_CODEC_DEV_OK, ESP_FAIL, TAG, "open speaker");
+    ESP_RETURN_ON_FALSE(esp_codec_dev_open(s_spk, &speaker_fs) == ESP_CODEC_DEV_OK, ESP_FAIL, TAG, "open speaker");
     if (s_mic) {
-        if (esp_codec_dev_open(s_mic, &fs) != ESP_CODEC_DEV_OK) {
+        if (esp_codec_dev_open(s_mic, &mic_fs) != ESP_CODEC_DEV_OK) {
             esp_codec_dev_close(s_spk);
             ESP_LOGE(TAG, "open mic");
             return ESP_FAIL;
@@ -226,6 +254,7 @@ static esp_err_t open_codecs(void)
 /* The device's own sounds' speech chain (muse_board_t.speaker_speech_chain; muse_audio_write's callers, all on
  * the voice task), and when the last of them ended: after a gap the speaker played out, it starts afresh. */
 static muse_spk_chain_t *s_chain;
+static muse_spk_eq_t *s_eq;
 static int64_t s_chain_us;
 #define CHAIN_IDLE_US 100000   /* longer than the DMA's 30 ms and a 20 ms piece: the speaker ran dry */
 
@@ -247,6 +276,19 @@ static void speech_chain_init(void)
     muse_spk_dsp_config(NULL, &on, NULL);
     ESP_LOGI(TAG, "speaker speech chain %s%s", on ? "on" : "off (>spk.dsp)",
              s_chain ? "" : " (no memory: the device's sounds unchained)");
+}
+
+static void speaker_eq_init(void)
+{
+    if (!muse_board->speaker_equalizer || s_eq) {
+        return;
+    }
+    s_eq = heap_caps_calloc(1, sizeof(*s_eq), MUSE_BIG_CAPS);
+    if (!s_eq) {
+        ESP_LOGE(TAG, "no memory for the speaker equalizer: device sounds play without EQ");
+        return;
+    }
+    muse_spk_eq_config(NULL, NULL);
 }
 
 static esp_err_t read_input(size_t frames)
@@ -316,6 +358,7 @@ esp_err_t muse_audio_init(int volume, int mic_gain_db)
     muse_audio_set_volume(volume);
     muse_audio_set_mic_gain(mic_gain_db);
     speech_chain_init();
+    speaker_eq_init();
 
     float rc = 1.0f / (2.0f * (float)M_PI * HPF_HZ);
     float dt = 1.0f / MUSE_AUDIO_RATE;
@@ -502,13 +545,13 @@ void muse_audio_selftest(void)
     double corr = (slr / MEASURE - ml * mr) / (sqrt(vl * vr) + 1e-9);
 
     /* Playback: fill the DMA queue with silence, then time more silence. */
-    memset(s_out_stereo, 0, sizeof(s_out_stereo));
+    static const int16_t silence[MUSE_AUDIO_CHUNK];
     for (int n = 0; n < FLUSH; n += MUSE_AUDIO_CHUNK) {
-        esp_codec_dev_write(s_spk, s_out_stereo, sizeof(s_out_stereo));
+        speaker_write(silence, MUSE_AUDIO_CHUNK, false);
     }
     t0 = esp_timer_get_time();
     for (int n = 0; n < MEASURE; n += MUSE_AUDIO_CHUNK) {
-        esp_codec_dev_write(s_spk, s_out_stereo, sizeof(s_out_stereo));
+        speaker_write(silence, MUSE_AUDIO_CHUNK, false);
     }
     float play_hz = MEASURE * 1e6f / (float)(esp_timer_get_time() - t0);
 
@@ -569,12 +612,13 @@ void muse_audio_loopback_test(int volume)
             float phase = 0;
             size_t got = 0;
             for (int n = 0; n < TONE + SKIP; n += MUSE_AUDIO_CHUNK) {
+                int16_t tone[MUSE_AUDIO_CHUNK];
                 for (int i = 0; i < MUSE_AUDIO_CHUNK; i++) {
                     int16_t v = f ? (int16_t)(amp * sinf(phase)) : 0;
                     phase += 2.0f * (float)M_PI * f / MUSE_AUDIO_RATE;
-                    s_out_stereo[2 * i] = s_out_stereo[2 * i + 1] = v;
+                    tone[i] = v;
                 }
-                esp_codec_dev_write(s_spk, s_out_stereo, sizeof(s_out_stereo));
+                speaker_write(tone, MUSE_AUDIO_CHUNK, false);
                 read_input(MUSE_AUDIO_CHUNK);
                 /* Skip the first SKIP*2 frames: DMA latency plus the previous tone's tail. */
                 if (n >= 2 * SKIP && got + MUSE_AUDIO_CHUNK <= MEAS) {
@@ -637,21 +681,53 @@ esp_err_t muse_audio_read(int16_t *mono, size_t frames)
     return ESP_OK;
 }
 
-esp_err_t muse_audio_write(const int16_t *mono, size_t frames)
+static int pcm_peak(const int16_t *mono, size_t frames)
 {
-    if (!s_chain || !frames) {
+    int peak = 0;
+    for (size_t i = 0; i < frames; i++) {
+        int sample = mono[i] < 0 ? -(int)mono[i] : mono[i];
+        if (sample > peak) {
+            peak = sample;
+        }
+    }
+    return peak;
+}
+
+esp_err_t muse_audio_write_with_peak(const int16_t *mono, size_t frames, int *peak)
+{
+    if (peak) {
+        *peak = 0;
+    }
+    if ((!s_chain && !s_eq) || !frames) {
+        if (peak) {
+            *peak = pcm_peak(mono, frames);
+        }
         return muse_audio_write_chained(mono, frames);
     }
     int64_t now = esp_timer_get_time();
     if (now - s_chain_us > CHAIN_IDLE_US) {
-        muse_spk_chain_reset(s_chain);   /* (a tail it still held was the end of a sound long gone) */
+        if (s_chain) {
+            muse_spk_chain_reset(s_chain);   /* (a tail it still held was the end of a sound long gone) */
+        }
+        muse_spk_eq_reset(s_eq);
     }
     esp_err_t err = ESP_OK;
     while (frames && err == ESP_OK) {
         int16_t piece[MUSE_AUDIO_CHUNK];
         size_t n = frames > MUSE_AUDIO_CHUNK ? MUSE_AUDIO_CHUNK : frames;
         memcpy(piece, mono, n * sizeof(int16_t));
-        muse_spk_chain_run(s_chain, piece, n, MUSE_AUDIO_RATE);
+        if (s_chain) {
+            muse_spk_chain_run(s_chain, piece, n, MUSE_AUDIO_RATE);
+        }
+        if (s_eq) {
+            muse_spk_eq_process(s_eq, piece, n, MUSE_AUDIO_RATE);
+        }
+        if (peak) {
+            int piece_peak = pcm_peak(piece, n);
+            if (piece_peak > *peak) {
+                *peak = piece_peak;
+            }
+        }
         err = muse_audio_write_chained(piece, n);
         mono += n;
         frames -= n;
@@ -660,11 +736,17 @@ esp_err_t muse_audio_write(const int16_t *mono, size_t frames)
     return err;
 }
 
+esp_err_t muse_audio_write(const int16_t *mono, size_t frames)
+{
+    return muse_audio_write_with_peak(mono, frames, NULL);
+}
+
 void muse_audio_write_end(void)
 {
-    if (s_chain) {
-        static const int16_t zeros[MUSE_SPK_DSP_LOOKAHEAD];
-        muse_audio_write(zeros, MUSE_SPK_DSP_LOOKAHEAD);   /* the look-ahead's last 2 ms out */
+    if (s_chain || s_eq) {
+        static const int16_t zeros[2 * MUSE_SPK_DSP_LOOKAHEAD];
+        size_t tail = MUSE_SPK_DSP_LOOKAHEAD * ((s_chain ? 1u : 0u) + (s_eq ? 1u : 0u));
+        muse_audio_write(zeros, tail);   /* flush each active look-ahead's last 2 ms */
     }
 }
 
@@ -672,6 +754,9 @@ void muse_audio_write_drop(void)
 {
     if (s_chain) {
         muse_spk_chain_reset(s_chain);
+    }
+    if (s_eq) {
+        muse_spk_eq_reset(s_eq);
     }
 }
 
@@ -692,11 +777,7 @@ esp_err_t muse_audio_write_chained(const int16_t *mono, size_t frames)
         bool mute = mirror_only || !muse_settings_speaker_on() || muse_motion_quiet();
         /* Pieces that stay in one DMA buffer, so a barge-in's clear knows where each went (muse_audio_tx.h). */
         size_t n = muse_audio_tx_note_begin(frames > MUSE_AUDIO_CHUNK ? MUSE_AUDIO_CHUNK : frames);
-        for (size_t i = 0; i < n; i++) {
-            s_out_stereo[2 * i] = mute ? 0 : mono[i];
-            s_out_stereo[2 * i + 1] = mute ? 0 : mono[i];
-        }
-        if (esp_codec_dev_write(s_spk, s_out_stereo, n * CHANNELS * sizeof(int16_t)) != ESP_CODEC_DEV_OK) {
+        if (speaker_write(mono, n, mute) != ESP_CODEC_DEV_OK) {
             return ESP_FAIL;
         }
         muse_audio_tx_note_write(mono, n, mute);   /* in the DMA now: what a clear can hand back */

@@ -599,7 +599,15 @@ static double tone_db(double dbfs, double gain_db_expect, int db10, double *peak
 static void test_boost(void)
 {
     double peak, g;
-    /* Quiet speech-level audio: the whole +6 dB, untouched by the limiter. */
+    /* Quiet speech-level audio gets the full +12 dB before it reaches the limiter. */
+    g = tone_db(-30, 12, 120, &peak);
+    CHECK(fabs(g - 12.0) < 0.1);
+    CHECK(peak < MG_BOOST_CEILING);
+    /* A loud signal still stays at the same peak ceiling with the stronger boost. */
+    g = tone_db(-4, 12, 120, &peak);
+    CHECK(peak <= MG_BOOST_CEILING && peak > MG_BOOST_CEILING - 600);
+    CHECK(g > -0.5 && g < 0.5);
+    /* The existing +6 dB profile remains valid for boards that use it. */
     g = tone_db(-30, 6, 60, &peak);
     CHECK(fabs(g - 6.0) < 0.1);
     /* Muse's loudest (-4 dBFS peaks): limited to the ceiling, never over it. */
@@ -613,6 +621,9 @@ static void test_boost(void)
     g = tone_db(0, 0, 0, &peak);
     CHECK(fabs(g) < 0.01 && peak >= 32766);
     /* The ramp: nothing up to half volume, then up to the board's maximum. */
+    CHECK(mg_boost_for_volume(120, 0) == 0 && mg_boost_for_volume(120, 50) == 0);
+    CHECK(mg_boost_for_volume(120, 75) == 60 && mg_boost_for_volume(120, 100) == 120);
+    CHECK(mg_boost_for_volume(120, 120) == 120);
     CHECK(mg_boost_for_volume(60, 0) == 0 && mg_boost_for_volume(60, 50) == 0);
     CHECK(mg_boost_for_volume(60, 75) == 30 && mg_boost_for_volume(60, 100) == 60);
     CHECK(mg_boost_for_volume(60, 120) == 60 && mg_boost_for_volume(0, 100) == 0);

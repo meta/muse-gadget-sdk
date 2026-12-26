@@ -60,6 +60,11 @@
 #include "muse_passcode.h"
 #include "muse_passcode_ui.h"
 #include "muse_settings.h"
+#include "muse_spk_dsp.h"
+#if CONFIG_MUSE_REALTIME_VOICE
+#include "muse_voice_call.h"
+#include "muse_voice.h"
+#endif
 #if CONFIG_MUSE_SCREEN_ROTATION
 #include "muse_motion.h"
 #include "muse_rotation.h"
@@ -264,7 +269,7 @@ static bool s_proxy_saving;
 #if CONFIG_MUSE_UI_THEME
 static lv_obj_t *s_appearance,*s_appearance_mode,*s_home_appearance,*s_appearance_status;
 #endif
-static lv_obj_t *s_home, *s_wifi, *s_muse, *s_ble, *s_sound, *s_sleep, *s_battery, *s_power, *s_text;
+static lv_obj_t *s_home, *s_wifi, *s_muse, *s_ble, *s_sound, *s_eq, *s_sleep, *s_battery, *s_power, *s_text;
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 static lv_obj_t *s_weather, *s_weatherxm;
 #endif
@@ -345,7 +350,17 @@ static lv_obj_t *s_notes_sw;
 #endif
 static lv_obj_t *s_spk_mute;   /* the muted-speaker icon on the Speaker row while speaker_volume is 0 */
 static lv_obj_t *s_spk_sw, *s_vol_val, *s_vol_sl, *s_gain_val, *s_gain_sl, *s_bright_val, *s_bright_sl, *s_mic_bar, *s_mic_val;
-static bool s_vol_live, s_gain_live;   /* a drag set it live and hasn't ended (saved or put back) */
+static lv_obj_t *s_eq_sl[MUSE_SPK_EQ_BANDS + 1], *s_eq_val[MUSE_SPK_EQ_BANDS + 1];
+static int s_eq_saved[MUSE_SPK_EQ_BANDS + 1];
+static lv_obj_t *s_eq_spk_sw, *s_eq_vol_sl, *s_eq_vol_val;
+static int s_eq_vol_saved;
+static const char *const EQ_BAND_LABELS[MUSE_SPK_EQ_BANDS] = {
+    "Bass (100 Hz)", "Low-mid (300 Hz)", "Mid (1 kHz)", "Presence (3 kHz)", "Treble (6 kHz)",
+};
+static const char *const EQ_BAND_NAMES[MUSE_SPK_EQ_BANDS + 1] = {
+    "bass", "lowmid", "mid", "presence", "treble", "boost",
+};
+static bool s_vol_live, s_gain_live, s_eq_vol_live;   /* a drag set it live and hasn't ended (saved or put back) */
 static lv_obj_t *s_text_val, *s_text_sl;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
 static lv_obj_t *s_wake_sw;
@@ -858,8 +873,8 @@ static lv_obj_t *button(lv_obj_t *list, const char *text, uint32_t color, lv_eve
 }
 
 /* Label + value on one line, slider below. */
-static lv_obj_t *slider(lv_obj_t *list, const char *text, int lo, int hi, int value, lv_obj_t **value_out,
-                        lv_event_cb_t cb)
+static lv_obj_t *slider_with_data(lv_obj_t *list, const char *text, int lo, int hi, int value, lv_obj_t **value_out,
+                                  lv_event_cb_t cb, void *user_data)
 {
     lv_obj_t *c = lv_obj_create(list);
     lv_obj_remove_style_all(c);
@@ -885,15 +900,22 @@ static lv_obj_t *slider(lv_obj_t *list, const char *text, int lo, int hi, int va
     muse_theme_set_style_bg_color(s, lv_color_hex(COLOR_TEXT), LV_PART_KNOB);
     lv_obj_set_style_pad_all(s, 6, LV_PART_KNOB);
     lv_obj_set_ext_click_area(s, 16);
-    lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_add_event_cb(s, cb, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(s, cb, LV_EVENT_PRESS_LOST, NULL);
+    lv_obj_add_event_cb(s, cb, LV_EVENT_PRESSED, user_data);
+    lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, user_data);
+    lv_obj_add_event_cb(s, cb, LV_EVENT_RELEASED, user_data);
+    lv_obj_add_event_cb(s, cb, LV_EVENT_PRESS_LOST, user_data);
 
     lv_obj_t *spacer = lv_obj_create(c);   /* room below the slider */
     lv_obj_remove_style_all(spacer);
     lv_obj_set_size(spacer, 1, 1);
     lv_obj_align(spacer, LV_ALIGN_TOP_LEFT, 0, 64);
     return s;
+}
+
+static lv_obj_t *slider(lv_obj_t *list, const char *text, int lo, int hi, int value, lv_obj_t **value_out,
+                        lv_event_cb_t cb)
+{
+    return slider_with_data(list, text, lo, hi, value, value_out, cb, NULL);
 }
 
 /* A column of rows inside the page's list, filled in later. */
@@ -1017,11 +1039,24 @@ static void drop(lv_obj_t *p)
     if (p == s_sound) {
         s_vol_live = s_gain_live = false;
     }
+    if (p == s_eq && s_eq_vol_live) {
+        muse_audio_set_volume(muse_settings_volume());
+        s_eq_vol_live = false;
+    }
+    if (p == s_eq) {
+        muse_spk_eq_restore();
+    }
 #if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_PIXEL_AVATAR
     if (p == s_avatar_sources) s_avatar_source_error = NULL;
 #endif
     forget_controls(p);   /* the bench's named controls never point into a freed page */
-    lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
+    if (p == s_eq) {
+        memset(s_eq_sl, 0, sizeof(s_eq_sl));
+        memset(s_eq_val, 0, sizeof(s_eq_val));
+        memset(s_eq_saved, 0, sizeof(s_eq_saved));
+        s_eq_spk_sw = s_eq_vol_sl = s_eq_vol_val = NULL;
+    }
+    lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_eq, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_chatp, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
                                  &s_facep, &s_proxy,
 #if CONFIG_MUSE_WIFI_PORTAL
@@ -1054,7 +1089,7 @@ static void vib_leave(void);
  * under Vibration), freed on the way back to Settings. */
 static void drop_all_but(lv_obj_t *keep)
 {
-    lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
+    lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_eq, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_chatp, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
                                  &s_facep, &s_proxy,
 #if CONFIG_MUSE_WIFI_PORTAL
@@ -2190,6 +2225,128 @@ static void on_gain(lv_event_t *e)
     }
 }
 
+static const page_t EQ;
+
+static void on_eq_volume(lv_event_t *e)
+{
+    lv_obj_t *target = lv_event_get_target(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        s_eq_vol_saved = muse_settings_volume();
+        s_eq_vol_live = true;
+        return;
+    }
+    int value = lv_slider_get_value(target);
+    if (code == LV_EVENT_PRESS_LOST) {
+        lv_slider_set_value(target, s_eq_vol_saved, LV_ANIM_OFF);
+        value = s_eq_vol_saved;
+        s_eq_vol_live = false;
+        muse_audio_set_volume(s_eq_vol_saved);
+    } else if (code == LV_EVENT_RELEASED) {
+        s_eq_vol_live = false;
+    } else {
+        s_eq_vol_live = true;
+    }
+    set_val(s_eq_vol_val, "%d%%", value);
+    if (code == LV_EVENT_RELEASED) {
+        muse_settings_set_volume(value);
+        muse_voice_request_chirp();
+    } else {
+        muse_audio_set_volume(value);
+    }
+}
+
+static void on_eq(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    muse_spk_eq_cfg_t cfg;
+    muse_spk_eq_config(&cfg, NULL);
+    lv_obj_t *target = lv_event_get_target(e);
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_PRESSED) {
+        s_eq_saved[i] = i == MUSE_SPK_EQ_BANDS ? cfg.boost_db : cfg.band_db[i];
+        return;
+    }
+    int value = lv_slider_get_value(target);
+    if (code == LV_EVENT_PRESS_LOST) {
+        int saved = s_eq_saved[i];
+        lv_slider_set_value(target, saved, LV_ANIM_OFF);
+        value = saved;
+        set_val(s_eq_val[i], "%+d dB", value);
+        if (i == MUSE_SPK_EQ_BANDS) {
+            cfg.boost_db = (uint8_t)value;
+        } else {
+            cfg.band_db[i] = (int8_t)value;
+        }
+        muse_spk_eq_preview(&cfg);
+        return;
+    }
+    if (i == MUSE_SPK_EQ_BANDS) {
+        cfg.boost_db = (uint8_t)value;
+    } else {
+        cfg.band_db[i] = (int8_t)value;
+    }
+    set_val(s_eq_val[i], "%+d dB", value);
+    bool ok = lv_event_get_code(e) == LV_EVENT_RELEASED ? muse_spk_eq_set(&cfg) : muse_spk_eq_preview(&cfg);
+    if (!ok) {
+        ESP_LOGE("muse_settings_ui", "equalizer setting %d could not be applied or saved", i);
+    }
+}
+
+static void on_eq_reset(lv_event_t *e)
+{
+    (void)e;
+    muse_spk_eq_cfg_t cfg;
+    muse_spk_eq_defaults(&cfg);
+    if (!muse_spk_eq_set(&cfg)) {
+        ESP_LOGE("muse_settings_ui", "equalizer reset could not be saved");
+    }
+}
+
+static void build_eq_page(lv_obj_t *tile)
+{
+    lv_obj_t *list;
+    muse_spk_eq_cfg_t cfg;
+    muse_spk_eq_config(&cfg, NULL);
+    s_eq = page(tile, "Equalizer", true, &list);
+    s_eq_spk_sw = switch_row(list, "Speaker", muse_settings_speaker_on(), on_speaker_sw);
+    s_eq_vol_sl = slider(list, "Volume", 0, 100, muse_settings_volume(), &s_eq_vol_val, on_eq_volume);
+    set_val(s_eq_vol_val, "%d%%", muse_settings_volume());
+    for (int i = 0; i < MUSE_SPK_EQ_BANDS; i++) {
+        s_eq_sl[i] = slider_with_data(list, EQ_BAND_LABELS[i], -6, 6, cfg.band_db[i], &s_eq_val[i], on_eq,
+                                       (void *)(intptr_t)i);
+        set_val(s_eq_val[i], "%+d dB", cfg.band_db[i]);
+    }
+    s_eq_sl[MUSE_SPK_EQ_BANDS] =
+        slider_with_data(list, "Extra boost", 0, MUSE_SPK_EQ_MAX_BOOST_DB, cfg.boost_db,
+                         &s_eq_val[MUSE_SPK_EQ_BANDS], on_eq, (void *)(intptr_t)MUSE_SPK_EQ_BANDS);
+    set_val(s_eq_val[MUSE_SPK_EQ_BANDS], "%+d dB", cfg.boost_db);
+    note(list, "Peak limiter prevents digital clipping, not speaker distortion. Start with low boost; settings save on release.");
+    button(list, "Reset EQ", COLOR_ACCENT, on_eq_reset, NULL);
+}
+
+static void tick_eq(void)
+{
+    muse_spk_eq_cfg_t cfg;
+    muse_spk_eq_config(&cfg, NULL);
+    bool speaker_on = muse_settings_speaker_on();
+    if (speaker_on != lv_obj_has_state(s_eq_spk_sw, LV_STATE_CHECKED)) {
+        lv_obj_set_state(s_eq_spk_sw, LV_STATE_CHECKED, speaker_on);
+    }
+    if (!lv_obj_has_state(s_eq_vol_sl, LV_STATE_PRESSED) &&
+        lv_slider_get_value(s_eq_vol_sl) != muse_settings_volume()) {
+        lv_slider_set_value(s_eq_vol_sl, muse_settings_volume(), LV_ANIM_OFF);
+        set_val(s_eq_vol_val, "%d%%", muse_settings_volume());
+    }
+    for (int i = 0; i <= MUSE_SPK_EQ_BANDS; i++) {
+        int value = i == MUSE_SPK_EQ_BANDS ? cfg.boost_db : cfg.band_db[i];
+        if (!lv_obj_has_state(s_eq_sl[i], LV_STATE_PRESSED) && lv_slider_get_value(s_eq_sl[i]) != value) {
+            lv_slider_set_value(s_eq_sl[i], value, LV_ANIM_OFF);
+        }
+        set_val(s_eq_val[i], "%+d dB", value);
+    }
+}
+
 static void on_bright(lv_event_t *e)
 {
     bool lost = drag_lost(e, s_bright_sl, muse_settings_brightness());
@@ -2271,6 +2428,9 @@ static void build_sound_page(lv_obj_t *tile)
         lv_obj_set_flag(s_spk_mute, LV_OBJ_FLAG_HIDDEN,
                         !muse_vol_muted(muse_settings_speaker_on(), muse_settings_volume()));
         s_vol_sl = slider(list, "Volume", 0, 100, muse_settings_volume(), &s_vol_val, on_volume);
+        if (muse_board->speaker_equalizer) {
+            icon_row(list, MUSE_ICON_VOLUME_UP, "Equalizer", NULL, on_nav, (void *)&EQ);
+        }
     }
     s_gain_sl = slider(list, "Mic gain", 0, MUSE_MIC_GAIN_MAX / 3, muse_settings_mic_gain() / 3, &s_gain_val, on_gain);
 
@@ -4080,6 +4240,7 @@ static const page_t WIFI = { &s_wifi, build_wifi_page, NULL };
 static const page_t MUSE = { &s_muse, build_muse_page, NULL };
 static const page_t BLE = { &s_ble, build_ble_page, NULL };
 static const page_t SOUND = { &s_sound, build_sound_page, NULL };
+static const page_t EQ = { &s_eq, build_eq_page, &SOUND };
 static const page_t SLEEP = { &s_sleep, build_sleep_page, NULL };
 static const page_t FACE = { &s_facep, build_face_page, NULL };
 static const page_t BATTERY = { &s_battery, build_battery_page, NULL };
@@ -4352,7 +4513,8 @@ void muse_settings_ui_build(lv_obj_t *tile)
  * Display. */
 static const char *const BENCH_PAGES[][2] = {
     { "home", NULL },          { "wifi", "wifi" },         { "muse", "muse" },   { "ble", "bluetooth" },
-    { "bluetooth", "bluetooth" }, { "sound", "sound" },    { "sleep", "display" }, { "display", "display" },
+    { "bluetooth", "bluetooth" }, { "sound", "sound" },    { "equalizer", "equalizer" },
+    { "sleep", "display" }, { "display", "display" },
     { "battery", "battery" },  { "talk", "talk" },         { "about", "about" }, { "developer", "developer" },
     { "passcode", "passcode" }, { "watchface", "watchface" }, { "tests", "tests" }, { "vibration", "vibration" },
 #if CONFIG_MUSE_UI_THEME
@@ -4460,6 +4622,8 @@ void muse_settings_ui_tick(bool visible)
         tick_ble();
     } else if (s_current == s_sound) {
         tick_sound();
+    } else if (s_current == s_eq) {
+        tick_eq();
     } else if (s_current == s_sleep) {
         tick_sleep();
     } else if (s_current == s_facep) {
@@ -4502,7 +4666,7 @@ void muse_settings_ui_open(const char *name)
         const char *name;
         const page_t *page;
     } pages[] = {
-        { "sound", &SOUND }, { "display", &SLEEP }, { "talk", &TALK }, { "battery", &BATTERY },
+        { "sound", &SOUND }, { "equalizer", &EQ }, { "display", &SLEEP }, { "talk", &TALK }, { "battery", &BATTERY },
         { "bluetooth", &BLE }, { "wifi", &WIFI }, { "muse", &MUSE }, { "about", &ABOUT }, { "developer", &DEV },
         { "passcode", &PASS }, { "watchface", &FACE },
 #if CONFIG_MUSE_UI_THEME
@@ -4516,6 +4680,7 @@ void muse_settings_ui_open(const char *name)
         if (!strcmp(name, pages[i].name)) {
             if (pages[i].page == &PASS && !muse_passcode_supported()) return;
             if (pages[i].page == &SOUND && screen_only()) return;
+            if (pages[i].page == &EQ && !muse_board->speaker_equalizer) return;
             if (pages[i].page == &FACE && !muse_link_face_available()) return;
             open_page(pages[i].page);
             return;
@@ -4562,6 +4727,11 @@ static lv_obj_t *named(const char *what)
         return i >= 0 && i < 4 && !what[5] && s_rot_checks[i] ? row_card(s_rot_checks[i]) : NULL;
     }
     if (!strcmp(what, "back")) return s_current ? lv_obj_get_user_data(s_current) : NULL;   /* the title's chevron */
+    if (!strncmp(what, "eq.", 3)) {
+        for (int i = 0; i <= MUSE_SPK_EQ_BANDS; i++) {
+            if (!strcmp(what + 3, EQ_BAND_NAMES[i])) return s_eq_sl[i];
+        }
+    }
     if (!strcmp(what, "link.reset")) return s_link_reset_lbl ? lv_obj_get_parent(s_link_reset_lbl) : NULL;
     if (!strcmp(what, "about.fw")) return s_about_fw ? lv_obj_get_parent(s_about_fw) : NULL;
     if (!strcmp(what, "developer")) return s_home_dev;
@@ -4623,6 +4793,24 @@ lv_obj_t *muse_settings_ui_find(const char *what)
 
 bool muse_settings_ui_bench_point(const char *what, muse_touch_gesture_t *g)
 {
+    const char *eq_value = strchr(what, '=');
+    if (eq_value && !strncmp(what, "eq.", 3) && s_eq && s_current == s_eq) {
+        size_t name_len = (size_t)(eq_value - (what + 3));
+        for (int i = 0; i <= MUSE_SPK_EQ_BANDS; i++) {
+            if (strlen(EQ_BAND_NAMES[i]) == name_len && !strncmp(what + 3, EQ_BAND_NAMES[i], name_len)) {
+                lv_obj_t *obj = s_eq_sl[i];
+                lv_obj_scroll_to_view_recursive(obj, LV_ANIM_OFF);
+                lv_obj_update_layout(obj);
+                int db = atoi(eq_value + 1);
+                int pct = i == MUSE_SPK_EQ_BANDS
+                              ? (db * 100) / MUSE_SPK_EQ_MAX_BOOST_DB
+                              : ((db + 6) * 100) / 12;
+                if (pct < 0) pct = 0;
+                if (pct > 100) pct = 100;
+                return muse_touch_slide_obj(obj, pct, g);
+            }
+        }
+    }
     lv_obj_t *found = muse_settings_ui_find(what);
     if (found) {
         return muse_touch_tap_obj(found, MUSE_TOUCH_TAP_MS, g);
@@ -4677,7 +4865,7 @@ const char *muse_settings_ui_page_name(void)
         const char *name;
     } names[] = {
         { s_home, "home" }, { s_wifi, "wifi" }, { s_muse, "muse" }, { s_ble, "bluetooth" },
-        { s_sound, "sound" }, { s_sleep, "sleep" }, { s_battery, "battery" }, { s_power, "power" },
+        { s_sound, "sound" }, { s_eq, "equalizer" }, { s_sleep, "sleep" }, { s_battery, "battery" }, { s_power, "power" },
         { s_text, "text" }, { s_talk, "talk" }, { s_aboutp, "about" }, { s_dev, "developer" },
         { s_tests, "tests" }, { s_vib, "vibration" }, { s_passp, "passcode" }, { s_pass_lockp, "passcode_lock" },
         { s_facep, "watchface" }, { s_proxy, "proxy" },

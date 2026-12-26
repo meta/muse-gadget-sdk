@@ -74,7 +74,8 @@ SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
 int xSemaphoreTake(SemaphoreHandle_t h, TickType_t t) { (void)h; (void)t; return 1; }   /* one thread here */
 int xSemaphoreGive(SemaphoreHandle_t h) { (void)h; return 1; }
 static void changed(muse_setting_t what) {
-    assert(what==MUSE_SETTING_VOICE_NOTES || what==MUSE_SETTING_DEVELOPER || what==MUSE_SETTING_SERVER);
+    assert(what==MUSE_SETTING_VOICE_NOTES
+           || what==MUSE_SETTING_DEVELOPER || what==MUSE_SETTING_SERVER);
     ++notices;
 }
 /* A boot's view: the RAM defaults again (a fresh process), the NVS as it was left. */
@@ -274,15 +275,18 @@ int main(int argc,char **argv) {
     assert(muse_settings_voice_notes()==(CONFIG_MUSE_BOARD_M5STACK_STOPWATCH && CONFIG_MUSE_REALTIME_VOICE));
     muse_settings_set_voice_notes(false);
     assert(!muse_settings_voice_notes() && !value && commits==2 && notices==2);
+    int base_commits = commits, base_notices = notices;
+    base_commits = commits;
+    base_notices = notices;
     /* Developer mode: off by default, kept across a restart, off again by
      * its switch (the key goes) or by a factory reset. */
     assert(!muse_settings_developer() && !dev_saved);
     muse_settings_set_developer(true);
-    assert(muse_settings_developer() && dev_saved && commits==3 && notices==3);
+    assert(muse_settings_developer() && dev_saved && commits==base_commits+1 && notices==base_notices+1);
     s.developer=false; /* a fresh boot */
     assert(muse_settings_init()==ESP_OK && muse_settings_developer());
     muse_settings_set_developer(false);
-    assert(!muse_settings_developer() && !dev_saved && commits==4 && notices==4);
+    assert(!muse_settings_developer() && !dev_saved && commits==base_commits+2 && notices==base_notices+2);
     s.developer=false;
     assert(muse_settings_init()==ESP_OK && !muse_settings_developer());
     muse_settings_set_developer(true);

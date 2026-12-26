@@ -139,6 +139,12 @@ typedef struct {
      * (muse_audio_write), e.g. ESP-Mosaico and OpenGND S1. false: audio
      * reaches the codec as it comes. */
     bool speaker_speech_chain;
+    /* A user-adjustable five-band EQ and extra gain through the speaker path. */
+    bool speaker_equalizer;
+    /* AW88298 boards that take mono PCM16 left-aligned in 32-bit I2S slots. */
+    bool speaker_32bit_mono;
+    /* PCM output gain in tenths: 10 is unity, 30 is 3.0x. */
+    int speaker_pcm_gain_x10;
     /* Optional in-memory high-pass default for speaker_speech_chain (Hz;
      * 0 uses muse_spk_dsp_defaults()'s 700 Hz). Applied before NVS loads and
      * never persisted at boot, so a saved >spk.dsp record still wins. */

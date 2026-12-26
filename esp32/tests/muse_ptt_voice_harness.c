@@ -794,6 +794,19 @@ esp_err_t muse_audio_write(const int16_t *p,size_t n) {
     if(on_write) on_write();
     return writes==fail_write_at?ESP_FAIL:ESP_OK;
 }
+esp_err_t muse_audio_write_with_peak(const int16_t *p, size_t n, int *peak)
+{
+    if (peak) {
+        *peak = 0;
+        for (size_t i = 0; i < n; i++) {
+            int sample = p[i] < 0 ? -(int)p[i] : p[i];
+            if (sample > *peak) {
+                *peak = sample;
+            }
+        }
+    }
+    return muse_audio_write(p, n);
+}
 
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 bool mg_ble_pair_auto_take(void) { return false; }   /* the bench auto-confirm: never armed here */

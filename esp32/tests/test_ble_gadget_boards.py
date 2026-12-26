@@ -97,6 +97,8 @@ class BleGadgetBoardTest(unittest.TestCase):
                 floor = player + desc * frames * 1_000_000 // rate
                 if ".speaker_speech_chain = true" in src:
                     floor += lookahead
+                if ".speaker_equalizer = true" in src:
+                    floor += lookahead
                 self.assertLessEqual(floor, APPS_LIVE_DEPTH_US, f"live floor {floor} us")
 
     def test_a_talk_press_clears_a_ble_gadget_boards_speaker(self) -> None:

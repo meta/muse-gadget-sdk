@@ -30,6 +30,22 @@ ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
 
 
+def extract_c_function(source, signature):
+    start = source.index(signature)
+    brace = source.index("{", start)
+    depth = 0
+    end = brace
+    for end in range(brace, len(source)):
+        if source[end] == "{":
+            depth += 1
+        elif source[end] == "}":
+            depth -= 1
+            if depth == 0:
+                end += 1
+                break
+    return source[start:end]
+
+
 class MotionTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -57,7 +73,9 @@ class MotionTests(unittest.TestCase):
         (tmp / "muse_board.h").write_text(
             '#pragma once\n#include "esp_err.h"\n#include "muse_motion_core.h"\n'
             'typedef struct { esp_err_t (*motion_enable)(bool); '
-            'esp_err_t (*motion_read)(muse_motion_sample_t *); void *mic_init; } muse_board_t;\n'
+            'esp_err_t (*motion_read)(muse_motion_sample_t *); void *mic_init; '
+            'bool speaker_speech_chain, speaker_equalizer; float speaker_dsp_hpf_hz; '
+            'int speaker_boost_db10, speaker_pcm_gain_x10; bool speaker_32bit_mono; } muse_board_t;\n'
             'extern const muse_board_t *muse_board;\nbool muse_state_asleep(void);\n')
         # Copy verbatim so quoted board/settings includes resolve to the test
         # interfaces; classifier and driver compile directly from the tree.
@@ -67,7 +85,9 @@ class MotionTests(unittest.TestCase):
         (tmp / "s3_18_motion.inc").write_text(board[start:board.index("#endif", start)])
         audio = (MUSE / "muse_audio.c").read_text()
         (tmp / "motion_audio_write.inc").write_text(
-            audio[audio.index("esp_err_t muse_audio_write_chained("):audio.index("float muse_audio_dbfs(")])
+            extract_c_function(audio, "static esp_err_t speaker_write(")
+            + "\n"
+            + extract_c_function(audio, "esp_err_t muse_audio_write_chained("))
         binary = tmp / "motion"
         built = subprocess.run([
             *shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",

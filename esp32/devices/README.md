@@ -642,7 +642,14 @@ everything Muse uses is the same part on the same pins, and M5Unified drives
 it as a CoreS3 too. Units after M5Stack's 2026-08 product change carry the
 ILI9342E panel, which the BSP detects as board version 2. Boot, display,
 touch and the battery gauge were checked on one unit; the rest is inherited
-from the CoreS3 and unverified: `tools/muse/board.sh flash cores3lite`.
+from the CoreS3 and unverified: `tools/muse/board.sh flash cores3lite`. Its
+streamed replies get up to +12 dB of makeup gain at full volume, followed by
+a peak limiter; the stronger boost raises average loudness but makes speech
+more compressed. The dedicated speech compressor remains off to avoid
+raising background noise between words. Sound settings include a five-band
+equalizer, a duplicated volume control, and up to +32 dB of adjustable extra
+gain. A -1 dBFS peak limiter protects the digital signal; it cannot increase
+the 1 W speaker's physical output or prevent distortion at high levels.
 
 The M5Stack Stack-Chan (K151) pairs the CoreS3 with a motorized pan/tilt robot
 body housing dual Feetech serial bus servos (UART1 on GPIO 6/7 at 1 Mbps), 12

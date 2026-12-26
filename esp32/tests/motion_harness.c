@@ -57,6 +57,7 @@ const muse_board_t *muse_board = &board;
 #define ESP_CODEC_DEV_OK 0
 static void *s_spk;
 static int16_t s_out_stereo[16];
+static int32_t s_out_mono_32[16];
 static int esp_codec_dev_write(void *dev, const void *data, int bytes)
 {
     (void)dev;

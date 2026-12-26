@@ -23,6 +23,7 @@
 
 #ifdef ESP_PLATFORM
 #include "freertos/FreeRTOS.h"
+#include "esp_log.h"
 #include "nvs.h"   /* the settings persist (>spk.dsp) */
 #elif defined(MUSE_SPK_DSP_TEST_NVS)
 #include "nvs.h"
@@ -31,6 +32,9 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
+
+#define MUSE_SPK_EQ_BLOB_VER 1
+static const double s_eq_hz[MUSE_SPK_EQ_BANDS] = { 100.0, 300.0, 1000.0, 3000.0, 6000.0 };
 
 void muse_spk_dsp_defaults(muse_spk_dsp_cfg_t *c)
 {
@@ -46,6 +50,7 @@ void muse_spk_dsp_defaults(muse_spk_dsp_cfg_t *c)
     c->release_ms = 120.0f;
     c->ceil_db = -1.0f;
     c->lim_release_ms = 50.0f;
+    memset(c->eq_db, 0, sizeof(c->eq_db));
 }
 
 static float coef(float ms, int rate)
@@ -62,6 +67,18 @@ static void hpf_biquad(float *b, double f0, double q, int rate)
     b[2] = b[0];
     b[3] = (float)(-2.0 * cw / a0);
     b[4] = (float)((1.0 - alpha) / a0);
+}
+
+static void peaking_biquad(float *b, double f0, double q, float gain_db, int rate)
+{
+    double a = pow(10.0, gain_db / 40.0);
+    double w0 = 2.0 * M_PI * f0 / rate, cw = cos(w0), alpha = sin(w0) / (2.0 * q);
+    double a0 = 1.0 + alpha / a;
+    b[0] = (float)((1.0 + alpha * a) / a0);
+    b[1] = (float)(-2.0 * cw / a0);
+    b[2] = (float)((1.0 - alpha * a) / a0);
+    b[3] = (float)(-2.0 * cw / a0);
+    b[4] = (float)((1.0 - alpha / a) / a0);
 }
 
 /* The limiter's required gain for a sample of magnitude av. */
@@ -95,6 +112,12 @@ static void tune(muse_spk_dsp_t *d, const muse_spk_dsp_cfg_t *c)
         hpf_biquad(d->b[0], c->hpf_hz, 0.54119610, d->rate);
         hpf_biquad(d->b[1], c->hpf_hz, 1.30656296, d->rate);
         d->nbq = 2;
+    }
+    for (int i = 0; i < MUSE_SPK_EQ_BANDS; i++) {
+        peaking_biquad(d->eq_b[i], s_eq_hz[i], 0.85, c->eq_db[i], d->rate);
+        if (c->eq_db[i] == 0) {
+            d->eq_z[i][0] = d->eq_z[i][1] = 0;
+        }
     }
     d->att = coef(c->attack_ms, d->rate);
     d->rel = coef(c->release_ms, d->rate);
@@ -197,6 +220,17 @@ void muse_spk_dsp_process(muse_spk_dsp_t *d, int16_t *pcm, size_t n)
             z[1] = b[2] * x - b[4] * y;
             x = y;
         }
+        for (int s = 0; s < MUSE_SPK_EQ_BANDS; s++) {
+            if (d->cfg.eq_db[s] == 0) {
+                continue;
+            }
+            const float *b = d->eq_b[s];
+            float *z = d->eq_z[s];
+            float y = b[0] * x + z[0];
+            z[0] = b[1] * x - b[3] * y + z[1];
+            z[1] = b[2] * x - b[4] * y;
+            x = y;
+        }
         /* 2. compressor: gain reduction (lvl - thr) x (1 - 1/ratio) dB over the threshold, in log2 */
         float ax = fabsf(x);
         d->env = ax > d->env ? d->att * d->env + (1.0f - d->att) * ax : d->rel * d->env + (1.0f - d->rel) * ax;
@@ -263,6 +297,13 @@ void muse_spk_dsp_process(muse_spk_dsp_t *d, int16_t *pcm, size_t n)
             }
         }
     }
+    for (int s = 0; s < MUSE_SPK_EQ_BANDS; s++) {
+        for (int j = 0; j < 2; j++) {
+            if (fabsf(d->eq_z[s][j]) < 1e-12f) {
+                d->eq_z[s][j] = 0.0f;
+            }
+        }
+    }
     if (d->env < 1e-12f) {
         d->env = 0.0f;
     }
@@ -289,8 +330,13 @@ void muse_spk_dsp_stats(muse_spk_dsp_t *d, muse_spk_dsp_stats_t *o, bool reset)
 static muse_spk_dsp_cfg_t s_cfg;
 static volatile bool s_cfg_init, s_enabled = true;
 static uint32_t s_gen = 2;
+static muse_spk_eq_cfg_t s_eq_cfg;
+static volatile bool s_eq_cfg_init;
+static uint32_t s_eq_gen = 2;
 static float s_default_hpf_hz;
+static muse_spk_eq_cfg_t s_eq_committed;
 #ifdef ESP_PLATFORM
+static const char *TAG = "muse_spk_dsp";
 static portMUX_TYPE s_cfg_mux = portMUX_INITIALIZER_UNLOCKED;
 #define CFG_LOCK() portENTER_CRITICAL(&s_cfg_mux)
 #define CFG_UNLOCK() portEXIT_CRITICAL(&s_cfg_mux)
@@ -390,6 +436,195 @@ static void save(void)
     }
     nvs_close(h);
 #endif
+}
+
+void muse_spk_eq_defaults(muse_spk_eq_cfg_t *c)
+{
+    memset(c, 0, sizeof(*c));
+}
+
+bool muse_spk_eq_settings_ok(const muse_spk_eq_cfg_t *c)
+{
+    if (!c || c->boost_db > MUSE_SPK_EQ_MAX_BOOST_DB) {
+        return false;
+    }
+    for (int i = 0; i < MUSE_SPK_EQ_BANDS; i++) {
+        if (c->band_db[i] < -6 || c->band_db[i] > 6) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void muse_spk_eq_blob_pack(const muse_spk_eq_cfg_t *c, uint8_t out[MUSE_SPK_EQ_BLOB_LEN])
+{
+    memset(out, 0, MUSE_SPK_EQ_BLOB_LEN);
+    out[0] = MUSE_SPK_EQ_BLOB_VER;
+    out[1] = c->boost_db;
+    for (int i = 0; i < MUSE_SPK_EQ_BANDS; i++) {
+        out[2 + i] = (uint8_t)c->band_db[i];
+    }
+}
+
+bool muse_spk_eq_blob_unpack(const uint8_t *blob, size_t len, muse_spk_eq_cfg_t *c)
+{
+    if (!blob || !c || len != MUSE_SPK_EQ_BLOB_LEN || blob[0] != MUSE_SPK_EQ_BLOB_VER || blob[7] != 0) {
+        return false;
+    }
+    muse_spk_eq_cfg_t got = { .boost_db = blob[1] };
+    for (int i = 0; i < MUSE_SPK_EQ_BANDS; i++) {
+        int value = blob[2 + i] < 128 ? blob[2 + i] : (int)blob[2 + i] - 256;
+        if (value < -6 || value > 6) {
+            return false;
+        }
+        got.band_db[i] = (int8_t)value;
+    }
+    if (!muse_spk_eq_settings_ok(&got)) {
+        return false;
+    }
+    *c = got;
+    return true;
+}
+
+static void eq_cfg_ready(void)
+{
+    if (s_eq_cfg_init) {
+        return;
+    }
+    muse_spk_eq_cfg_t cfg;
+    muse_spk_eq_defaults(&cfg);
+#ifdef ESP_PLATFORM
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("muse_spk", NVS_READONLY, &h);
+    if (err == ESP_OK) {
+        uint8_t blob[MUSE_SPK_EQ_BLOB_LEN];
+        size_t len = sizeof(blob);
+        err = nvs_get_blob(h, "eq", blob, &len);
+        if (err == ESP_OK && !muse_spk_eq_blob_unpack(blob, len, &cfg)) {
+            ESP_LOGW(TAG, "ignoring invalid equalizer settings");
+        } else if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+            ESP_LOGW(TAG, "could not read equalizer settings: %s", esp_err_to_name(err));
+        }
+        nvs_close(h);
+    } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGW(TAG, "could not open equalizer settings: %s", esp_err_to_name(err));
+    }
+#endif
+    CFG_LOCK();
+    if (!s_eq_cfg_init) {
+        s_eq_cfg = cfg;
+        s_eq_committed = cfg;
+        s_eq_cfg_init = true;
+    }
+    CFG_UNLOCK();
+}
+
+void muse_spk_eq_config(muse_spk_eq_cfg_t *out, uint32_t *gen)
+{
+    eq_cfg_ready();
+    CFG_LOCK();
+    if (out) {
+        *out = s_eq_cfg;
+    }
+    if (gen) {
+        *gen = s_eq_gen;
+    }
+    CFG_UNLOCK();
+}
+
+bool muse_spk_eq_preview(const muse_spk_eq_cfg_t *c)
+{
+    if (!muse_spk_eq_settings_ok(c)) {
+        return false;
+    }
+    eq_cfg_ready();
+    CFG_LOCK();
+    bool changed = memcmp(&s_eq_cfg, c, sizeof(s_eq_cfg)) != 0;
+    if (changed) {
+        s_eq_cfg = *c;
+        s_eq_gen += 2;
+    }
+    CFG_UNLOCK();
+    return true;
+}
+
+bool muse_spk_eq_set(const muse_spk_eq_cfg_t *c)
+{
+    eq_cfg_ready();
+    CFG_LOCK();
+    muse_spk_eq_cfg_t old = s_eq_committed;
+    CFG_UNLOCK();
+    (void)old;
+    if (!muse_spk_eq_preview(c)) {
+        return false;
+    }
+#ifdef ESP_PLATFORM
+    uint8_t blob[MUSE_SPK_EQ_BLOB_LEN];
+    muse_spk_eq_blob_pack(c, blob);
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("muse_spk", NVS_READWRITE, &h);
+    if (err == ESP_OK) {
+        err = nvs_set_blob(h, "eq", blob, sizeof(blob));
+        if (err == ESP_OK) {
+            err = nvs_commit(h);
+        }
+        nvs_close(h);
+    }
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "equalizer settings not saved: %s", esp_err_to_name(err));
+        muse_spk_eq_preview(&old);
+        return false;
+    }
+#endif
+    CFG_LOCK();
+    s_eq_committed = *c;
+    CFG_UNLOCK();
+    return true;
+}
+
+void muse_spk_eq_restore(void)
+{
+    eq_cfg_ready();
+    CFG_LOCK();
+    if (memcmp(&s_eq_cfg, &s_eq_committed, sizeof(s_eq_cfg)) != 0) {
+        s_eq_cfg = s_eq_committed;
+        s_eq_gen += 2;
+    }
+    CFG_UNLOCK();
+}
+
+void muse_spk_eq_process(muse_spk_eq_t *eq, int16_t *pcm, size_t n, int rate)
+{
+    if (!eq || !pcm || !n) {
+        return;
+    }
+    muse_spk_eq_cfg_t cfg;
+    uint32_t gen;
+    muse_spk_eq_config(&cfg, &gen);
+    muse_spk_dsp_cfg_t limiter;
+    muse_spk_dsp_defaults(&limiter);
+    limiter.hpf_hz = 0;
+    limiter.thr_db = 0;
+    limiter.ratio = 1;
+    limiter.makeup_db = cfg.boost_db;
+    for (int i = 0; i < MUSE_SPK_EQ_BANDS; i++) {
+        limiter.eq_db[i] = (float)cfg.band_db[i];
+    }
+    if (!eq->made) {
+        muse_spk_dsp_init(&eq->limiter, &limiter, rate);
+        eq->made = true;
+    } else if (eq->gen != gen) {
+        muse_spk_dsp_retune(&eq->limiter, &limiter);
+    }
+    eq->gen = gen;
+    muse_spk_dsp_process(&eq->limiter, pcm, n);
+}
+
+void muse_spk_eq_reset(muse_spk_eq_t *eq)
+{
+    if (eq && eq->made) {
+        muse_spk_dsp_reset(&eq->limiter);
+    }
 }
 
 void muse_spk_dsp_set_default_hpf(float hpf_hz)

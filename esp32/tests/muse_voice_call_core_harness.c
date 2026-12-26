@@ -782,6 +782,14 @@ static void unit_gate(void)
     muse_vc_gate_playout(&g, loud, 320, 30000000, 100000);
     assert(!muse_vc_gate_mic_open(&g, 30000000 + 100000 + 20000 + 300000 - 1));
     assert(muse_vc_gate_mic_open(&g, 30000000 + 100000 + 20000 + 300000));
+    muse_vc_gate_init(&g, false, 300000);
+    muse_vc_gate_playout_peak(&g, 257, 320, 30000000, 100000);
+    assert(!muse_vc_gate_mic_open(&g, 30419999));
+    assert(muse_vc_gate_mic_open(&g, 30420000));
+    muse_vc_gate_playout_peak(&g, 257, 0, 40000000, 100000);
+    assert(muse_vc_gate_mic_open(&g, 40000000));
+    muse_vc_gate_playout_peak(&g, 255, 320, 40000000, 100000);
+    assert(muse_vc_gate_mic_open(&g, 40000000));
     /* A barge-in flush leaves only the tail. */
     muse_vc_gate_playout(&g, loud, 320, 40000000, 2000000);
     muse_vc_gate_flush(&g, 40000000);

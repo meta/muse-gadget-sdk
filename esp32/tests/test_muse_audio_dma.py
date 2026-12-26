@@ -65,6 +65,7 @@ static inline void esp_log_level_set(const char *t, esp_log_level_t l) { (void)t
 size_t heap_caps_get_free_size(unsigned caps);
 size_t heap_caps_get_largest_free_block(unsigned caps);
 void *heap_caps_malloc(size_t n, unsigned caps);
+void *heap_caps_calloc(size_t n, size_t size, unsigned caps);
 int64_t esp_timer_get_time(void);
 typedef uint32_t TickType_t;
 typedef void *SemaphoreHandle_t;
@@ -109,6 +110,7 @@ static int s_dev_spk = 1, s_dev_mic = 2;
 size_t heap_caps_get_free_size(unsigned caps) { assert(caps & MALLOC_CAP_DMA); return s_free; }
 size_t heap_caps_get_largest_free_block(unsigned caps) { assert(caps & MALLOC_CAP_DMA); return s_largest; }
 void *heap_caps_malloc(size_t n, unsigned caps) { (void)caps; return malloc(n); }
+void *heap_caps_calloc(size_t n, size_t size, unsigned caps) { (void)caps; return calloc(n, size); }
 int64_t esp_timer_get_time(void) { return s_now; }
 SemaphoreHandle_t xSemaphoreCreateMutex(void) { return (void *)1; }
 /* s_lock_held: another task holds the audio lock and never gives it back (the
@@ -153,7 +155,10 @@ static esp_err_t audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t 
     return ESP_OK;
 }
 static void codec_power(bool on) { if (on) s_power_on++; else s_power_off++; }
-static const muse_board_t s_board = { .audio_init = audio_init, .codec_power = codec_power, .mic_slot = 0 };
+static const muse_board_t s_board = { .audio_init = audio_init, .codec_power = codec_power, .mic_slot = 0,
+                                      .speaker_speech_chain = false, .speaker_equalizer = false,
+                                      .speaker_dsp_hpf_hz = 0.0f, .speaker_boost_db10 = 0,
+                                      .speaker_pcm_gain_x10 = 10 };
 const muse_board_t *muse_board = &s_board;
 
 int main(void)
@@ -173,6 +178,9 @@ int main(void)
     s_now += 1000 * 1000;
     assert(muse_audio_read(pcm, MUSE_AUDIO_CHUNK) == ESP_OK);
     assert(s_opens == 2 && s_spk_open && s_mic_open);
+    for (int i = 0; i < MUSE_AUDIO_CHUNK; i++) pcm[i] = i == 17 ? -4321 : 123;
+    int peak = 0;
+    assert(muse_audio_write_with_peak(pcm, MUSE_AUDIO_CHUNK, &peak) == ESP_OK && peak == 4321);
     assert(muse_audio_write(pcm, MUSE_AUDIO_CHUNK) == ESP_OK);
     printf("deferred, then opened by a read\n");
 
@@ -225,7 +233,9 @@ int main(void)
 # wakes it. Frames flow, and playback runs at real time (no closed_wait).
 STOPWATCH = HARNESS[:HARNESS.index("static const muse_board_t s_board")] + r"""
 static const muse_board_t s_board = { .audio_init = audio_init, .codec_power = codec_power, .mic_slot = 0,
-                                      .i2s_ready_at_init = true };
+                                      .i2s_ready_at_init = true, .speaker_speech_chain = false,
+                                      .speaker_equalizer = false, .speaker_dsp_hpf_hz = 0.0f,
+                                      .speaker_boost_db10 = 0, .speaker_pcm_gain_x10 = 10 };
 const muse_board_t *muse_board = &s_board;
 
 int main(void)

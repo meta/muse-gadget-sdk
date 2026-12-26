@@ -12,9 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""The ESP-Mosaico's speaker: its volume map (volume 100 = DAC -5 dB, the
-NS4150B's clip) and the speech loudness chain on every reply and sound it
-plays (components/muse/muse_spk_dsp.c).
+"""Speaker signal processing: the ESP-Mosaico's speech chain and volume map,
+plus the CoreS3 Lite's five-band equalizer and peak limiter.
 
 tests/muse_spk_dsp_harness.c runs the chain (its ceilings, a settings change
 mid-signal), its settings (the NVS blob, the range check)
@@ -58,6 +57,47 @@ class SpkDsp(unittest.TestCase):
 
     def run_h(self, *args):
         return subprocess.run([str(self.exe), *map(str, args)], capture_output=True, text=True, check=True).stdout
+
+    def test_cores3lite_boosts_streamed_speech_with_peak_limiter(self):
+        board = (MUSE / 'boards' / 'board_m5stack_cores3.c').read_text()
+        lite = board.split('#if CONFIG_MUSE_BOARD_M5STACK_CORES3LITE', 1)[1]
+        self.assertNotIn('.speaker_speech_chain = true,', lite)
+        self.assertIn('.speaker_boost_db10 = 120,', board)
+        self.assertIn('.speaker_pcm_gain_x10 = 10,', board)
+        self.assertIn('.speaker_pcm_gain_x10 = 10,', lite)
+        self.assertIn('.speaker_equalizer = true,', lite)
+
+    def test_disabling_the_hpf_preserves_low_tones_through_the_chain(self):
+        rms = [float(v) for v in self.run_h('bass').split()]
+        input_rms, full_range_rms, high_passed_rms = rms
+        self.assertGreater(full_range_rms, input_rms * 4)
+        self.assertLess(high_passed_rms, input_rms * 0.2)
+
+    def test_cores3lite_tuning_preserves_bass_and_raises_quiet_speech(self):
+        regular_rms, tuned_rms, peak = self.run_h('lite').split()
+        self.assertGreater(float(tuned_rms), float(regular_rms) * 5)
+        self.assertLessEqual(int(peak), CEIL)
+
+    def test_equalizer_boosts_selected_band_and_limits_peaks(self):
+        _, flat, boosted, peak, limited_peak, blob_ok, bad_blob, valid, invalid, invalid_boost, max_boost = \
+            self.run_h('eq').split()
+        self.assertGreater(float(boosted), float(flat) * 4.5)
+        self.assertLessEqual(int(peak), CEIL)
+        self.assertLessEqual(int(limited_peak), CEIL)
+        self.assertEqual(max_boost, 'max_boost=32')
+        self.assertEqual((blob_ok, bad_blob, valid, invalid, invalid_boost),
+                         ('blob=1', 'bad_blob=0', 'valid=1', 'invalid=0', 'invalid_boost=0'))
+
+    def test_equalizer_has_five_independent_tone_bands(self):
+        bands, *ratios = self.run_h('bands').split()
+        self.assertEqual(bands, 'bands')
+        self.assertEqual(len(ratios), 5)
+        for ratio in map(float, ratios):
+            self.assertGreater(ratio, 1.8)
+            self.assertLess(ratio, 2.2)
+
+    def test_leaving_equalizer_preview_restores_last_saved_settings(self):
+        self.assertEqual(self.run_h('eq_restore').split(), ['3', '2', '0'])
 
     # ---- the limiter and the final clamp ----
 

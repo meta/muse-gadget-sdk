@@ -236,6 +236,8 @@ void muse_vc_gate_set_converge(muse_vc_gate_t *g, int64_t converge_us);
 /* n samples (16 kHz) handed to the speaker at now_us with queued_us of audio
  * still ahead of them. */
 void muse_vc_gate_playout(muse_vc_gate_t *g, const int16_t *pcm, size_t n, int64_t now_us, int64_t queued_us);
+/* Same as above when the post-processing peak was measured during the speaker write. */
+void muse_vc_gate_playout_peak(muse_vc_gate_t *g, int peak, size_t n, int64_t now_us, int64_t queued_us);
 /* Playback was dropped (barge-in): only the tail of what already sounded remains. */
 void muse_vc_gate_flush(muse_vc_gate_t *g, int64_t now_us);
 bool muse_vc_gate_mic_open(const muse_vc_gate_t *g, int64_t now_us);

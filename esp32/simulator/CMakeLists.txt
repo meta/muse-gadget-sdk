@@ -257,6 +257,7 @@ target_sources(muse_simulator PRIVATE
     "${MUSE_COMPONENT_DIR}/muse_icons.c"
     "${MUSE_COMPONENT_DIR}/muse_type.c"
     "${MUSE_COMPONENT_DIR}/muse_settings_ui.c"
+    "${MUSE_COMPONENT_DIR}/muse_spk_dsp.c"
     "${MUSE_COMPONENT_DIR}/muse_keypad.c"
     "${MUSE_COMPONENT_DIR}/muse_passcode_core.c"
     "${MUSE_COMPONENT_DIR}/muse_passcode.c"
@@ -770,6 +771,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         "${MUSE_COMPONENT_DIR}/muse_lang.c"
         "${MUSE_COMPONENT_DIR}/muse_text.c"
         "${MUSE_COMPONENT_DIR}/muse_type.c"
+        "${MUSE_COMPONENT_DIR}/muse_spk_dsp.c"
         ${MUSE_TYPE_FONTS}
         "${MUSE_COMPONENT_DIR}/muse_icons.c"
         "${MUSE_COMPONENT_DIR}/muse_home.c"

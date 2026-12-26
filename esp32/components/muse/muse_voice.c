@@ -178,6 +178,16 @@ static esp_err_t voice_write(const int16_t *pcm, size_t frames)
     return err;
 }
 
+static esp_err_t voice_write_with_peak(const int16_t *pcm, size_t frames, int *peak)
+{
+    voice_fed();
+    int64_t t0 = esp_timer_get_time();
+    esp_err_t err = (muse_audio_write_with_peak)(pcm, frames, peak);
+    slow_audio("speaker write", t0, err);
+    voice_fed();
+    return err;
+}
+
 static void voice_delay(TickType_t ticks)
 {
     voice_fed();
@@ -2658,8 +2668,13 @@ static void run_call(bool ptt, size_t waking_chunks)
         /* Full duplex: a muted speaker leaves no echo to converge on, so it holds the mic shut for none (half duplex
          * keeps the mic shut while Muse talks, as it always has). */
         bool echo = !c.gate.full_duplex || (muse_settings_speaker_on() && !muse_motion_quiet());
-        if (n) muse_vc_gate_playout(&c.gate, echo ? out : silence, n, now, CALL_SPEAKER_LAG_US);
-        esp_err_t written = muse_audio_write(n ? out : silence, n ? n : MUSE_AUDIO_CHUNK);
+        int playback_peak = 0;
+        esp_err_t written = n && echo
+            ? voice_write_with_peak(out, n, &playback_peak)
+            : voice_write(n ? out : silence, n ? n : MUSE_AUDIO_CHUNK);
+        if (n && echo) {
+            muse_vc_gate_playout_peak(&c.gate, playback_peak, n, now, CALL_SPEAKER_LAG_US);
+        }
 #if CONFIG_LV_USE_SNAPSHOT
         int64_t write_at = esp_timer_get_time();
         if (last_write && n && write_at - last_write > longest_write_gap) longest_write_gap = write_at - last_write;
