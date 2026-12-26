@@ -48,6 +48,7 @@ before adding a feature to one.
 | ESP32-C5 DevKitC-1 (default) | `esp32c5` | none | `tools/board.sh devkit` |
 | ESP32-C6 devkit without PSRAM | `esp32c6` | `devices/sdkconfig.c6-nopsram` | `tools/board.sh c6-nopsram` |
 | Espressif ESP32-S3-DevKitC-1 v1.1 (N8R8) | `esp32s3` | `devices/sdkconfig.espressif-s3-devkitc-1` | `tools/board.sh espressif-s3-devkitc-1` |
+| ESP32-S3 N16R8 dev board + INMP441 mic (no speaker) | `esp32s3` | `devices/sdkconfig.esp32-s3-n16r8-inmp441` | `tools/board.sh esp32-s3-n16r8-inmp441` |
 | ideaspark ESP32 + 1.9" ST7789 | `esp32` | `devices/sdkconfig.ideaspark` | `tools/board.sh ideaspark` |
 | OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE | `esp32` | `devices/sdkconfig.olighker-esp32-aio-01-epd420-4c-muse` | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse` |
 | Waveshare ESP32-C6-LCD-1.47 | `esp32c6` | `devices/sdkconfig.waveshare-c6-lcd-147` | `tools/board.sh waveshare-c6-lcd-147` |
@@ -2988,7 +2989,9 @@ its constants.
   voice is up too, and take the same `vol=N` / `vol=saved` / `vol?` on their
   USB console (`voice_volume_word`, RAM only, the ring showing it; the dial
   or `voice.configure` ends it). `test_muse_ptt_ui`'s
-  `test_bench_volume_is_ram_only` runs the counting.
+  `test_bench_volume_is_ram_only` runs the counting. A microphone-only
+  board (the ESP32-S3 N16R8 + INMP441: `CONFIG_HOMEHUB_VOICE_SPEAKER` off)
+  offers neither.
 - **Advertising interval (`main/adv_pace.h`):** once set
   up, the musegadgets advertisement goes fast (30-50 ms, itvl 48-80) for 30 s
   after boot, after a disconnect (from the link's loss) and after a talk
