@@ -298,6 +298,10 @@ full phone interaction parity. The built-in source keeps its original renderer
 and reactions. Native volume gestures, captions, controls, and sleep/wake retain
 their owners.
 
+A pack may contain just the available poses. If idle is missing, the personal
+still is shown between poses. Any included idle must loop. Export and install
+a fresh pack once more clips become available for the same outfit.
+
 ### Prepare and install a pack
 
 Enable both options in a local build fragment:

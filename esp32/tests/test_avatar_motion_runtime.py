@@ -295,6 +295,19 @@ int main(int argc,char **argv) {
         portENTER_CRITICAL(&s_guard);unsigned epoch=s_epoch;portEXIT_CRITICAL(&s_guard);
         bool no_room;publish(make_frame(&pic,240,240,0,epoch,&no_room));
         const muse_avatar_image_t *shown=muse_avatar_motion_acquire();assert(shown && allocations==2);muse_avatar_release(shown);
+        /* The most recent working frame must not mask the still between poses. */
+        atomic_store(&s_coverage,1u<<MUSE_CLIP_WORKING);
+        muse_pose_t rest={.mode=MUSE_MODE_IDLE,.happy=1};
+        muse_avatar_motion_tick(&rest);
+        assert(atomic_load(&s_want)==-1 && !queued && !muse_avatar_motion_acquire());
+        atomic_store(&s_running,true);
+        muse_pose_t thinking={.mode=MUSE_MODE_THINKING,.working=1};
+        muse_avatar_motion_tick(&thinking);
+        assert(atomic_load(&s_want)==MUSE_CLIP_WORKING);
+        atomic_store(&s_finished,MUSE_CLIP_WORKING);
+        muse_avatar_motion_tick(&thinking);
+        assert(atomic_load(&s_want)==-1);
+        atomic_store(&s_running,false);
         muse_avatar_motion_clear();
         assert(!s_frame && !allocations && !muse_avatar_motion_acquire());
         puts("PASS a new pack lets the old frame go");return 0;
