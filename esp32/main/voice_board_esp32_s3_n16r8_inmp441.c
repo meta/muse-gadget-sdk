@@ -30,7 +30,7 @@
  * GPIO4-6 are plain header pins: not strapping pins (0, 3, 45, 46), not
  * native USB (19, 20), not the flash/PSRAM lines (26-37 on an R8 module),
  * not UART0 (43, 44, the USB-UART bridge console) and not the status LED
- * (GPIO38, or GPIO48 on some clones; see the overlay).
+ * (GPIO48; see the overlay).
  *
  * The I2S setup follows the Guition JC3248W535 board's added-INMP441 path
  * (components/muse/boards/board_guition_jc3248w535.c): the ESP32-S3 is the
@@ -47,6 +47,10 @@
 #include "esp_check.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+
+#if !CONFIG_HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
+#error "voice_board_esp32_s3_n16r8_inmp441.c requires CONFIG_HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441"
+#endif
 
 #define CHUNK 320               /* 20 ms at 16 kHz, one capture chunk */
 #define MIC_GAIN 32             /* about 30 dB, as on the JC3248W535 */
@@ -156,7 +160,13 @@ esp_err_t voice_board_init(void)
     /* 32-bit slots (64 clocks a frame), which an INMP441 needs. */
     cfg.slot_cfg.slot_bit_width = I2S_SLOT_BIT_WIDTH_32BIT;
     cfg.slot_cfg.ws_width = 32;
-    ESP_RETURN_ON_ERROR(i2s_channel_init_std_mode(s_rx, &cfg), TAG, "mic i2s");
+    esp_err_t err = i2s_channel_init_std_mode(s_rx, &cfg);
+    if (err != ESP_OK) {
+        i2s_del_channel(s_rx);
+        s_rx = NULL;
+        ESP_LOGE(TAG, "mic i2s: %s", esp_err_to_name(err));
+        return err;
+    }
     ESP_LOGI(TAG, "INMP441 ready (BCLK GPIO%d, WS GPIO%d, SD GPIO%d, L/R to GND); "
                   "BOOT is push-to-talk, no speaker",
              CONFIG_HOMEHUB_ESP32_S3_N16R8_INMP441_BCLK_GPIO,

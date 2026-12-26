@@ -20,15 +20,15 @@ speaker: an ESP32-S3-WROOM-1 N16R8 dev board with an INMP441 I2S
 microphone module wired on, running the Muse Gadget SDK firmware. Muse
 uses it through the commands it lists.
 
-It wakes on "Hey Muse" and replies as text only.
-
-
 ## What it can do
 
-- People talk to Muse from it: saying "Hey Muse" starts a voice note
-  that ends with the speech, or holding the BOOT button records one,
-  sent on release. Muse answers in the Muse app as text; the gadget
+- People talk to Muse from it: holding the BOOT button records a voice
+  note, sent on release. Muse answers in the Muse app as text; the gadget
   itself cannot play a spoken reply.
+- If it lists `wakeword.disable`, it can listen for "Hey Muse" hands-free;
+  a voice note then ends with the speech. Listening starts off: only
+  someone at the device turns it on, over USB (the web flasher's Device
+  settings). Muse can only turn it off, with `wakeword.disable`.
 - If it lists `device.discover`, it's a bridge to the home network. The
   scan runs from the gadget and takes up to about 90 seconds: work from
   the last result rather than starting another. Muse can reach the
@@ -42,21 +42,21 @@ The single onboard RGB LED.
 
 | Colour | Meaning |
 |---|---|
-| Orange, breathing | Waiting for setup in the Muse app |
-| Blue, breathing | Press BOOT to confirm pairing |
-| Blue | Joining Wi-Fi and connecting to Muse |
 | Green | Connected |
-| Blue, amber or purple, moving | A voice note and its reply |
+| Faint blue | Connected and listening for "Hey Muse" |
+| Blue, amber, purple or green, in turn | A voice note and its reply |
 | Yellow, blinking | Reconnecting |
 | Red, blinking | Error |
-| Purple | Not paired |
+| Orange, purple, or steady or breathing blue | It needs setup in the Muse app |
 
 ## Recovery
 
-- Holding BOOT for 5 seconds (when no voice turn can run) forgets its
-  pairing and Wi-Fi; set it up again in the Muse app.
+- Holding BOOT for 5 seconds while it isn't connected to Muse (a press
+  can't start a voice note then) forgets its pairing and Wi-Fi; set it up
+  again in the Muse app.
 
 ## Limits
 
 - It has no screen, no speaker and no shell or files Muse can reach: it
   does only what its listed commands say.
+- Commands work only while it's connected (green or faint blue).

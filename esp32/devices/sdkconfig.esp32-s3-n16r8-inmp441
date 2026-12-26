@@ -15,7 +15,7 @@
 # ESP32-S3-WROOM-1 N16R8 dev board (DevKitC-1 style): 16 MB quad flash,
 # 8 MB octal PSRAM, an addressable RGB LED, the BOOT button, and two USB
 # ports, the S3's own USB-Serial-JTAG and a USB-UART bridge. An INMP441 I2S
-# microphone module is wired on (see main/voice_board_s3_n16r8_inmp441.c
+# microphone module is wired on (see main/voice_board_esp32_s3_n16r8_inmp441.c
 # for the wiring); there is no display and no speaker, so this is the light
 # profile plus push-to-talk voice notes, answered as text in the Muse app.
 # Load last, after sdkconfig.defaults (see README.md in this directory).
@@ -26,11 +26,9 @@ CONFIG_MUSE_DEVICE_MODEL_NAME="ESP32-S3 N16R8 dev board + INMP441"
 CONFIG_MUSE_DEVICE_GUIDE="devices/guides/esp32-s3-n16r8-inmp441.md"
 CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
 
-# The onboard addressable LED, as on the genuine Espressif
-# ESP32-S3-DevKitC-1 v1.1. Some N16R8 clones put it on GPIO48 instead
-# (verified on an Aideepen clone; see README.md in this directory): if the
-# LED stays dark, set CONFIG_HOMEHUB_LED_STRIP_GPIO=48 in the build
-# directory's sdkconfig and rebuild.
+# The onboard addressable LED, on GPIO48 as on the Aideepen N16R8 clone
+# (see ESP32-S3-DevKitC-1 in README.md in this directory; the genuine
+# Espressif ESP32-S3-DevKitC-1 v1.1 has it on GPIO38).
 CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27=y
 CONFIG_HOMEHUB_LED_STRIP_GPIO=48
 # Green first, as WS2812s usually are; unlike the C5 DevKitC-1's LED.
@@ -40,7 +38,8 @@ CONFIG_HOMEHUB_LED_RGB_ORDER=n
 CONFIG_HOMEHUB_BUTTON_GPIO=0
 
 # Push-to-talk voice notes from the wired-on INMP441. No speaker, so a
-# spoken reply is dropped; the answer still appears in the Muse app.
+# spoken reply is dropped and Muse gets no volume to set
+# (HOMEHUB_VOICE_SPEAKER is off); the answer still appears in the Muse app.
 CONFIG_HOMEHUB_VOICE=y
 CONFIG_HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441=y
 CONFIG_HOMEHUB_ESP32_S3_N16R8_INMP441_BCLK_GPIO=4
@@ -65,8 +64,11 @@ CONFIG_SPIRAM_SPEED_80M=y
 # the NimBLE host's allocations in PSRAM so pairing has room.
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 
-# Hands-free "Hey Muse" wake word, compiled in but off until wake.on
-# over the USB console. ExecuTorch at -O2, logging off, weights in flash.
+# Hands-free "Hey Muse" wake word, compiled in but off until someone at the
+# board turns it on: ">wake.on" on the console of either USB port, which
+# the web flasher's Device settings sends. Muse can only turn it off
+# (wakeword.disable). The LED shows faint blue while it listens.
+# ExecuTorch at -O2, logging off, weights in flash.
 CONFIG_MUSE_WAKEWORD_ENABLE=y
 # CONFIG_ET_OPTIMIZE_SIZE is not set
 # CONFIG_ET_ENABLE_LOGGING is not set

@@ -1000,6 +1000,14 @@ menu "ESP32 Device SDK"
 
     endchoice
 
+    config HOMEHUB_VOICE_SPEAKER
+        bool
+        default y if HOMEHUB_VOICE && !HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441
+        help
+            The voice board plays replies on a speaker, so Muse can set its
+            volume (voice.configure, and vol= on the USB console). Not on a
+            microphone-only board.
+
     config HOMEHUB_ESP32_S3_N16R8_INMP441_BCLK_GPIO
         int "INMP441 SCK (bit clock) GPIO"
         depends on HOMEHUB_VOICE_BOARD_ESP32_S3_N16R8_INMP441

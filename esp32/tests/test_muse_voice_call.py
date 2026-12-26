@@ -1099,6 +1099,11 @@ class VoicePeCallLoop(unittest.TestCase):
         out = self.run_case(27, self.wake_binary)
         self.assertIn('@status {"board":"Test board","device":{"fw":"test"},"wake_word":true}\n', out)
 
+    def test_listening_is_off_until_turned_on_whatever_else_the_store_holds(self):
+        # Every Link voice board with the wake word shares main/wake_word.c: a flash, an owner reset's sweep or an
+        # off from older firmware leaves no entry, and none of them, nor a store it can't read, starts listening.
+        self.assertIn("ok off unless turned on", self.run_case(32, self.wake_binary))
+
     def test_ble_press_goes_to_the_phone_wifi_press_is_a_call(self):
         self.run_case(0, self.ble_binary)   # the call loop is unchanged with BLE built in
         self.run_case(2, self.ble_binary)   # a phone is up: BLE

@@ -16,7 +16,9 @@
 
 import os
 import re
+import shlex
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -71,6 +73,86 @@ class WakeWordConfigTest(unittest.TestCase):
         dark = c_function(status, "static inline rgb_t connected_dark(void)")
         self.assertIn("if (s_wake_listening) return COLOR_LISTENING;", dark)
         self.assertEqual(status.count("COLOR_GREEN : connected_dark()"), 2)   # the ring boards and the XVF3800
+
+    def test_a_devkit_light_shows_listening_and_stays_green_without_voice(self):
+        # The single addressable LED (DEVKIT_GPIO27) is in the gate above only with voice, the one way it can
+        # build the wake word: connected, it shows the listening colour while it listens and green otherwise.
+        # Without voice (the C5 DevKitC-1, the C6 devkit, the S3-DevKitC-1) connected stays the plain green, and
+        # every colour goes out as given.
+        source = read("main", "led_status.c")
+
+        def between(start, end):
+            i = source.index(start)
+            return source[i : source.index(end, i)]
+
+        colours = between("static const rgb_t COLOR_OFF", "// The bench switch on for the connected central")
+        head = "#elif CONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27\nstatic led_strip_handle_t s_strip = NULL;\n"
+        devkit = between(head, "\nstatic bool led_hw_init(void) {")[len(head):]
+        generic = between("#if !CONFIG_HOMEHUB_DISPLAY\n", "#if !CONFIG_HOMEHUB_LED_BACKEND_C3_SSD1306\n") + "#endif\n"
+        harness = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef int esp_err_t;
+#define ESP_OK 0
+typedef struct { uint8_t r, g, b; } rgb_t;
+typedef int *led_strip_handle_t;
+static int strip;
+static led_strip_handle_t s_strip = &strip;
+static rgb_t px;
+static int refreshes;
+static esp_err_t led_strip_set_pixel(led_strip_handle_t s, int i, uint8_t r, uint8_t g, uint8_t b) {
+    assert(s == &strip && i == 0);
+    px = (rgb_t){r, g, b};
+    return ESP_OK;
+}
+static esp_err_t led_strip_refresh(led_strip_handle_t s) { assert(s == &strip); refreshes++; return ESP_OK; }
+#if CONFIG_HOMEHUB_VOICE
+static volatile bool s_wake_listening;
+#endif
+@COLOURS@
+@DEVKIT@
+@GENERIC@
+static bool same(rgb_t a, rgb_t b) { return a.r == b.r && a.g == b.g && a.b == b.b; }
+int main(void) {
+#if CONFIG_HOMEHUB_VOICE
+    led_hw_set_connected();
+    rgb_t idle = px;
+    s_wake_listening = true;
+    led_hw_set_connected();
+    rgb_t listening = px;
+    assert(listening.r || listening.g || listening.b);   /* lit */
+    assert(!same(listening, idle));                        /* and not what it shows when it isn't listening */
+    assert(same(listening, COLOR_LISTENING));
+    s_wake_listening = false;
+#endif
+    led_hw_set_connected();
+    assert(same(px, COLOR_GREEN));                         /* not listening: green */
+    led_hw_set_color(COLOR_DIM_ORANGE);                    /* every colour as given: nothing scales or shifts it */
+    assert(same(px, COLOR_DIM_ORANGE));
+#if CONFIG_HOMEHUB_VOICE
+    rgb_t one[1] = {COLOR_PURPLE};                         /* voice_render()'s one-pixel ring */
+    ring_show(one);
+    assert(same(px, COLOR_PURPLE));
+#endif
+    puts("ok");
+    return 0;
+}
+"""
+        harness = harness.replace("@COLOURS@", colours).replace("@DEVKIT@", devkit).replace("@GENERIC@", generic)
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        for voice in (False, True):
+            with self.subTest(voice=voice), tempfile.TemporaryDirectory() as tmp:
+                src, exe = Path(tmp) / "devkit.c", Path(tmp) / "devkit"
+                src.write_text(harness)
+                flags = ["-DCONFIG_HOMEHUB_LED_BACKEND_DEVKIT_GPIO27=1"] + (["-DCONFIG_HOMEHUB_VOICE=1"] if voice else [])
+                # Nothing defined for a build that doesn't use it (an unused static function warns there).
+                built = subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-const-variable",
+                                        *flags, str(src), "-o", str(exe)], capture_output=True, text=True)
+                self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                run = subprocess.run([str(exe)], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_xvf3800_compiles_it_in_with_the_runner_settings(self):
         config = read("devices", "sdkconfig.seeed-respeaker-xvf3800")

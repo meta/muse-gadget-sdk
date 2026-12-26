@@ -2989,7 +2989,9 @@ its constants.
   voice is up too, and take the same `vol=N` / `vol=saved` / `vol?` on their
   USB console (`voice_volume_word`, RAM only, the ring showing it; the dial
   or `voice.configure` ends it). `test_muse_ptt_ui`'s
-  `test_bench_volume_is_ram_only` runs the counting.
+  `test_bench_volume_is_ram_only` runs the counting. A microphone-only
+  board (the ESP32-S3 N16R8 + INMP441: `CONFIG_HOMEHUB_VOICE_SPEAKER` off)
+  offers neither.
 - **Advertising interval (`main/adv_pace.h`):** once set
   up, the musegadgets advertisement goes fast (30-50 ms, itvl 48-80) for 30 s
   after boot, after a disconnect (from the link's loss) and after a talk

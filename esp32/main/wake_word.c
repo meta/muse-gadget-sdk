@@ -192,9 +192,9 @@ void wake_word_reset(void) {
 
 bool muse_settings_wakeword_on(void) {
     nvs_handle_t h;
-    uint8_t on = 1;   // this board: no working console input, so default on
+    uint8_t on = 0;
     if (nvs_open(MUSE_SETTINGS_NS, NVS_READONLY, &h) == ESP_OK) {
-        if (nvs_get_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, &on) != ESP_OK) on = 1;
+        if (nvs_get_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, &on) != ESP_OK) on = 0;
         nvs_close(h);
     }
     return on;
@@ -204,7 +204,7 @@ static bool store_wakeword(bool on) {
     nvs_handle_t h;
     esp_err_t err = nvs_open(MUSE_SETTINGS_NS, NVS_READWRITE, &h);
     if (err == ESP_OK) {
-        err = nvs_set_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, on ? 1 : 0);
+        err = on ? nvs_set_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, 1) : nvs_erase_key(h, MUSE_SETTINGS_KEY_WAKEWORD);
         if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;   // already off
         if (err == ESP_OK) err = nvs_commit(h);
         nvs_close(h);
