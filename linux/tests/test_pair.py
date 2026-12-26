@@ -511,6 +511,8 @@ class FakeAdapter:
     """One BlueZ adapter: setting Powered raises ``powered_error``; ``le`` is whether it can advertise LE, and
     ``slots`` how many advertisements it has room for (SupportedInstances)."""
 
+    adv_error = None   # the error BlueZ answers an advertisement with
+
     def __init__(self, powered_error=None, powered=False, le=True, slots=4, gone=None):
         self.powered_error, self.powered, self.le, self.slots, self.alias = powered_error, powered, le, slots, None
         self.gone = gone   # unplugged after BlueZ listed it: the error BlueZ answers with
@@ -535,6 +537,10 @@ class FakeAdapter:
             self.powered = value
         if key == "Alias" and value != "Alias":   # setup's name, not the one teardown puts back
             self.alias = value
+
+    def RegisterAdvertisement(self, path, options, reply_handler, error_handler):
+        if self.adv_error:
+            error_handler(DBusException(self.adv_error))
 
     def __getattr__(self, name):  # (un)registering the GATT app and advertisement
         return lambda *args, **kwargs: None
@@ -616,6 +622,16 @@ def test_an_adapter_that_wont_turn_on_says_why_before_setup_opens(state, monkeyp
                                                                  message):
     assert pair_over_bluez(state, monkeypatch, rfkill, powered_error=error)[0] == 1
     assert capsys.readouterr() == ("", message)
+
+
+@pytest.mark.parametrize("error, hinted", [
+    ("org.bluez.Error.Failed", True), ("org.bluez.Error.NotPermitted", False), (None, False)])
+def test_a_rejected_advertisement_says_which_kernels_do_that(state, monkeypatch, caplog, error, hinted):
+    adapter = FakeAdapter()
+    adapter.adv_error = error
+    assert pair_over_bluez(state, monkeypatch, adapters={"/org/bluez/hci0": adapter})[0] == 1
+    assert ("advertising failed" in caplog.text) == bool(error)
+    assert ("update the kernel or BlueZ" in caplog.text) == hinted
 
 
 @pytest.mark.parametrize("rfkill,message", [
