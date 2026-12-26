@@ -72,3 +72,15 @@ def test_h264_timestamp_change_requires_keyframe_and_keeps_same_timestamp_nals()
     assert decoder.push(RtpPacket(127, True, 5, 40, 201, b"\x65idr")) == (
         START_CODE + b"\x67sps" + START_CODE + b"\x65idr")
     assert not decoder.needs_keyframe
+
+
+def test_h264_padding_between_frames_keeps_the_next_frame():
+    from musegadget.rtc.rtp import H264Depacketizer, RtpPacket, START_CODE
+
+    decoder = H264Depacketizer()
+    assert decoder.push(RtpPacket(127, True, 1, 0, 201, b"\x65idr")) == START_CODE + b"\x65idr"
+    # Padding-only packets after the frame (and one with the next frame's timestamp).
+    assert decoder.push(RtpPacket(127, False, 2, 0, 201, b"")) is None
+    assert decoder.push(RtpPacket(127, False, 3, 3000, 201, b"")) is None
+    assert decoder.push(RtpPacket(127, True, 4, 6000, 201, b"\x41p")) == START_CODE + b"\x41p"
+    assert not decoder.needs_keyframe

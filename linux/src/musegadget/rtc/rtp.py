@@ -84,11 +84,14 @@ class H264Depacketizer:
         self.needs_keyframe = True
 
     def push(self, packet: RtpPacket) -> bytes | None:
-        if self._timestamp is not None and packet.timestamp != self._timestamp:
-            # A missing marker must not join NALs from different access units.
-            self._drop()
-            self._broken = False
-        self._timestamp = packet.timestamp
+        # Only packets that carry media mark an access unit: padding-only packets
+        # (empty payload, which senders put between frames) never start or end one.
+        if packet.payload:
+            if self._timestamp is not None and packet.timestamp != self._timestamp:
+                # A missing marker must not join NALs from different access units.
+                self._drop()
+                self._broken = False
+            self._timestamp = packet.timestamp
         if self._expected_seq is not None and packet.seq != self._expected_seq:
             self._drop()
         self._expected_seq = (packet.seq + 1) & 0xFFFF
