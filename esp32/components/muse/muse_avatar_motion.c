@@ -236,7 +236,7 @@ static size_t decoder_bytes(const muse_avatar_pack_t *pack,int clip,bool scratch
     const uint8_t *data;uint32_t size,cursor=0;size_t dec=0;
     if(muse_avatar_pack_frame(pack,(unsigned)clip,&cursor,&data,&size)) {
         muse_vdec_needs_t needs;
-        if(muse_vdec_sps_needs(data,size,&needs)==MUSE_VDEC_SPS_READ) dec=needs.bytes;
+        if(muse_vdec_sps_needs(data,size,0,&needs)==MUSE_VDEC_SPS_READ) dec=needs.bytes;
     }
     if(!dec) dec=muse_vdec_max_bytes(pack->width,pack->height,1);
     if(dec>SIZE_MAX/2) return SIZE_MAX; /* muse_vdec_max_bytes fails closed */

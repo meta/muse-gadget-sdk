@@ -124,8 +124,8 @@ size_t heap_caps_get_free_size(unsigned caps) {
     pthread_mutex_lock(&heap_lock);size_t used=heap_used;pthread_mutex_unlock(&heap_lock);
     return heap_total?heap_total-used:scenario==4 && phase==1?32*1024:scenario==9?1300*1024:64*1024*1024;
 }
-muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au,uint32_t len,muse_vdec_needs_t *out) {
-    (void)au;(void)len;*out=(muse_vdec_needs_t){1,fake_dec_bytes(240,240)};return MUSE_VDEC_SPS_READ;
+muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au,uint32_t len,size_t reserve,muse_vdec_needs_t *out) {
+    (void)au;(void)len;(void)reserve;*out=(muse_vdec_needs_t){1,fake_dec_bytes(240,240)};return MUSE_VDEC_SPS_READ;
 }
 size_t muse_vdec_max_bytes(int w,int h,unsigned refs) {(void)refs;return fake_dec_bytes(w,h);}
 void vTaskDeleteWithCaps(TaskHandle_t task) {assert(!task);}
@@ -470,7 +470,7 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t 
     *pic=(muse_pic_t){y_plane,uv_plane,uv_plane,d->width,d->width/2,d->width,d->height,0,NULL,0,0};return MUSE_VDEC_PICTURE;
 }
 void vTaskDelay(TickType_t ticks) {clock_us+=(int64_t)ticks*1000;atomic_store(&s_last_ui,clock_us);if(decoded>=6)selected=MUSE_AVATAR_BUILTIN;}
-muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au,uint32_t len,muse_vdec_needs_t *out) {(void)au;(void)len;*out=(muse_vdec_needs_t){1,0};return MUSE_VDEC_SPS_NONE;}
+muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au,uint32_t len,size_t reserve,muse_vdec_needs_t *out) {(void)au;(void)len;(void)reserve;*out=(muse_vdec_needs_t){1,0};return MUSE_VDEC_SPS_NONE;}
 size_t muse_vdec_max_bytes(int w,int h,unsigned refs) {(void)refs;return (size_t)w*h*3;}
 int main(int argc,char **argv) {
     assert(argc==2);bool valid=atoi(argv[1]);
