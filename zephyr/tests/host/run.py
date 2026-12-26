@@ -79,7 +79,12 @@ UBSan (HOST_SANITIZERS, as in esp32/tests; empty for none), and runs them:
                      so a press begun before the cue confirms nothing
   test_poweroff      System OFF (src/mg_poweroff.c) with the LED tick: the
                      boot's power gate goes off only once the LED's dark frame
-                     went out, a failed dark write written again first
+                     went out, a failed dark write written again first; a
+                     planned power off against the advertiser as src/mg_ble.c
+                     runs it: nothing advertises between the link's drop and
+                     System OFF, a held key's or the dark frame's wait
+                     included; a gadget that stays on advertises again, but
+                     not while an SMP reset's hold is in place
   test_bench         the bench console (src/mg_bench.c) on a release build:
                      its d and u reach the button in order, none lost with
                      the app work queue busy, and a d at a waiting setup is
@@ -212,7 +217,8 @@ def main():
                             str(SRC / "mg_button.c"), str(SRC / "mg_led.c"),
                             str(SRC / "mg_led_pattern.c")],
             # System OFF, the boot's power gate included, only once the LED's
-            # dark frame went out.
+            # dark frame went out; a planned power off against the advertiser
+            # as mg_ble.c runs it.
             "test_poweroff": [str(HERE / "test_poweroff.c"), str(HERE / "host_zephyr.c"),
                               str(SRC / "mg_poweroff.c"), str(SRC / "mg_led.c"),
                               str(SRC / "mg_led_pattern.c"), str(SRC / "mg_power.c")],
@@ -288,6 +294,8 @@ def main():
                  "test_button_update_unnamed": ["-DCONFIG_MG_UPDATE_KEY=1", "-DCONFIG_INPUT_GPIO_KEYS=1",
                                                 "-DHOST_UPDATE_UNNAMED=1",
                                                 "-Wno-unused-function"] + input_mode,
+                 # As the XIAO builds it: hwinfo (the reset cause is cleared
+                 # before System OFF) and the resume voltage's default.
                  "test_poweroff": ["-DCONFIG_HWINFO=1", "-DCONFIG_MG_BATTERY_RESUME_MV=3500"],
                  "test_smp_req_gen": ["-DCONFIG_MCUMGR_TRANSPORT_REASSEMBLY=1",
                                       "-DCONFIG_MCUMGR_TRANSPORT_NETBUF_USER_DATA_SIZE=24",
