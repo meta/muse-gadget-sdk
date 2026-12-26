@@ -1,0 +1,158 @@
+{
+  "repository": "https://github.com/meta/muse-gadget-sdk",
+  "revision": "4337328cb67130ab596993f13f1f3c133a823075",
+  "kind": "noise-core-source-snapshot",
+  "files": [
+    {
+      "path": "esp32/components/noise_core/CMakeLists.txt",
+      "git_blob": "45511247b38ee408e60d2dbdd3121e3efb48c39b",
+      "sha256": "37891eaed0424c5f327bce5147d0487e2a81fb85bb6ab5c3617fccb080e9ab4c"
+    },
+    {
+      "path": "esp32/components/noise_core/Kconfig",
+      "git_blob": "757ae3a2c20c35ea6744dee1d33adfde9fa22c8d",
+      "sha256": "65325ba1a7eaa75573d54733eccb1e3b05df8a5b0858095aadb226e3ca87d0a8"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/BufferWriter.h",
+      "git_blob": "b6ae5bb5adc4e6b2a13f9696c6fa624b6fae5321",
+      "sha256": "972feaf8559f9326786916376e82110aa2ca55bfa487c420b8da3a63e0907930"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/ClientSession.h",
+      "git_blob": "a11afed0f0895e41ef9c7874d387408d07cc0a90",
+      "sha256": "3a46fbb006e9d7151c7839bd2f10aa6194479e3cde0b6c76f87a39b5543428a9"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/CryptoBackend.h",
+      "git_blob": "62caf25ef2208d920f451b4ae84462293e1d6c36",
+      "sha256": "513ade53e4df3b9ec6b93ab5765754a32b534bd11bfc7d606a4bf9f01c63c1db"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/DeviceAuthInitiator.h",
+      "git_blob": "947d0f6fbba90b43cc0a2dd8c1d1b32c5b33648e",
+      "sha256": "4a20571e33066657ac10e05dbd7160d0c0a0c1cc77a6aeab53dc414d2f25bba7"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/InitiatorHandshake.h",
+      "git_blob": "1dc340e97ac77ebac005533c89fe300aad7c3c35",
+      "sha256": "de2f7fc5a9798222ada64737ed936b34b8f954912c7ef1801304f9482c8c262d"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/MbedtlsCryptoBackend.h",
+      "git_blob": "4db494c55693d445ae9d0e8be38741422cc6e0c3",
+      "sha256": "9a22eea603aa7ea5e1f785e49e54fa824d14358a47d0e6ba39b4c7d6a09cce77"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/PrivateAuth.h",
+      "git_blob": "cbe353f945dffc0b675ac086effdbd0de02295ff",
+      "sha256": "8bf26ca2f31e71146e9858c786e0dc22e28fdb1ba48adca17d3c0eeed8ff8a3c"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/PsaCryptoBackend.h",
+      "git_blob": "f13e8ecc08117b35dec59f5ea585e88ff36c0330",
+      "sha256": "b9713b2050481fdc3457ac57b4bf52db8df283fda59416b4a2be16cf3cfc21b0"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/Secret.h",
+      "git_blob": "8f468872772b04095d09b3a07eaee0738255c1f2",
+      "sha256": "b056e9ce05525c62db03d3d01c79d6548521a4e797e9fc8f9e036af668609022"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/ServiceCodec.h",
+      "git_blob": "0c19ce465d5b03d1c47a5a3339f2feee0201aab1",
+      "sha256": "80ab2717ae8999812efc5cfd052511d87faea441836cefde0a371b5caf6e54ab"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/Span.h",
+      "git_blob": "c67526ef0984482c8f2c597050d877e5d12ef9f9",
+      "sha256": "f5f6d856319a4ce62f2df4d648ff07215add04ea9c303e9b972cd13b27a814dc"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/Status.h",
+      "git_blob": "7f5c4b0083c87c142e89251b8f9e6733f93594a1",
+      "sha256": "a7395c45e10fe4cf0dfa04b53ae5802ab9a20dff9ada235d2a342405f46cbacb"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/StringView.h",
+      "git_blob": "d935a65da3565a810cd7a6f13bbc649ad168e6fa",
+      "sha256": "4670068ad88f4907f4f920613cb9f4fa22412305ebff2d72229cb3d997921bcd"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/Transport.h",
+      "git_blob": "079f79cbc866e99fd9802ecd4241d4d1ebd5e1be",
+      "sha256": "b87336afce047afbb9382231589ed8f30c6ba9bdff27ed7923e10fae0a3eeb9d"
+    },
+    {
+      "path": "esp32/components/noise_core/include/xplat/noise/core/TransportFrameCodec.h",
+      "git_blob": "9be0bd26abac748f46c4879e421a6250202bb2ad",
+      "sha256": "f781865686e673ee32aa1b871652401ee83ca29182d8a5705faf128a299b3fa2"
+    },
+    {
+      "path": "esp32/components/noise_core/src/ClientSession.cpp",
+      "git_blob": "5e80a2bf9c9505f8685de93a27a28ffe2a70bb9a",
+      "sha256": "fc6358881b154c5761adc7e92dfb63d4e9db00b1988c883d1c1bb116ffccaf41"
+    },
+    {
+      "path": "esp32/components/noise_core/src/DeviceAuthInitiator.cpp",
+      "git_blob": "a6756ecede8eb2e582fa59f96068c1451399dc9c",
+      "sha256": "6dd0f2a6c34213cd9eca42c1a641089e8ae22ec8cd8822e6b2b84fdc5fcba6f3"
+    },
+    {
+      "path": "esp32/components/noise_core/src/InitiatorHandshake.cpp",
+      "git_blob": "b70df8751d28ed468981711bcaa8d624e0c030e2",
+      "sha256": "06e61a35971e67508078129c15341002e8b3a76770480eea9ac2c6d4f0e11c4e"
+    },
+    {
+      "path": "esp32/components/noise_core/src/MbedtlsCryptoBackend.cpp",
+      "git_blob": "771765d488cac52c9ad600587f38f5ccc9dd44b7",
+      "sha256": "dde4eab27a0414b5a7717eea76c3bb8459670f5da80b64454e2957843138ec12"
+    },
+    {
+      "path": "esp32/components/noise_core/src/PrivateAuth.cpp",
+      "git_blob": "3398c883c914b3fa96bae9f2a74b865ee881882e",
+      "sha256": "64df124e1bdc6561c45f90db66e0006be60d9afde6825525ff53b003deb4c734"
+    },
+    {
+      "path": "esp32/components/noise_core/src/PsaCryptoBackend.cpp",
+      "git_blob": "54ab7bde1db9e0febeb61eee1ccd6c5ca2d25693",
+      "sha256": "09fa5f749b1f995a606dba0d29fdc6bbead90632b4a9abf92220dd309bef3359"
+    },
+    {
+      "path": "esp32/components/noise_core/src/ServiceCodec.cpp",
+      "git_blob": "d338bfdd84be045180f4e281f46c76d252120f9b",
+      "sha256": "a37630a3d6ed9501498609ce313b8513811f91f587b2422b21bd7a67b7239f14"
+    },
+    {
+      "path": "esp32/components/noise_core/src/Status.cpp",
+      "git_blob": "f59795472b2a6ab4b74a74fbf0ea811187b1153d",
+      "sha256": "f41b83599b6da82b12ee84ad74e1a7c7516251aed4ba198b4f1045e32b266988"
+    },
+    {
+      "path": "esp32/components/noise_core/src/Transport.cpp",
+      "git_blob": "9e076e0e70faf01b5a81ebc18d75d13038b0a825",
+      "sha256": "83a16b0ea55e21ed14d6a33e150f4717bbdb7f1a4fda48a43a0a375de414197c"
+    },
+    {
+      "path": "esp32/components/noise_core/src/TransportFrameCodec.cpp",
+      "git_blob": "c72d9779385a03c7534c9d3cf4c2359f0bd4e06e",
+      "sha256": "336a34d0d32c8e7503b40a5460ac4b7d473071e8e654e4307c92f44a4066d837"
+    },
+    {
+      "path": "esp32/components/noise_core/src/X25519Hacl.c",
+      "git_blob": "68e47b829e54ffd19fff84aafd85e29f165eefb7",
+      "sha256": "5b3b3e8784100e9bd0378cb3f9b7f41211b0f2757376b2919e1113cf05a13b2c"
+    },
+    {
+      "path": "esp32/components/noise_core/src/X25519Selftest.cpp",
+      "git_blob": "faffc14f4a205c275bd40bdf71335af21dab9103",
+      "sha256": "077d91f6b5d2fff9834d43fa110c1a7ac79c9d497bf1bada0a79a285dd2d7282"
+    },
+    {
+      "path": "esp32/main/net_discovery.c",
+      "git_blob": "bdc057296243b0fa0c8fee45cf37ba895383fca7",
+      "sha256": "53564500ff1688400361b165085fda0dd6ff223545aed9e0b1a062008b44b198"
+    }
+  ],
+  "license_sha256": "0353a8ae950232a70f0379a4b8a10b661b2f3e3a598e9411332fc0d4f98947fa"
+}

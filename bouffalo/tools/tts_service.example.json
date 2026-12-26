@@ -1,0 +1,17 @@
+{
+  "python": "local/tts-venv/bin/python",
+  "model_dir": "local/tts-model",
+  "state_dir": "local/tts-service",
+  "engine": "sherpa-onnx",
+  "threads": 2,
+  "neural_speed": 0.85,
+  "sentence_pause": 0.35,
+  "comma_pause": 0.2,
+  "port": 8765,
+  "relay": true,
+  "board_ip": "192.168.1.100",
+  "manage_device": true,
+  "serial_port": "/dev/ttyACM0",
+  "baudrate": 2000000,
+  "dash_pause": 0.28
+}

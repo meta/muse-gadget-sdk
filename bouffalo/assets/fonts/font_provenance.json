@@ -1,0 +1,22 @@
+{
+  "source": "NotoSansCJK-Regular.ttc",
+  "sha256": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a",
+  "family": "Noto Sans CJK SC",
+  "ttc_index": 2,
+  "pixel_size": 16,
+  "glyph_count": 7447,
+  "coverage": "GB2312 plus U+2013 EN DASH and U+2014 EM DASH",
+  "license": "SIL OFL 1.1; LICENSE_CJK",
+  "generator": "tools/generate_cjk_font.py",
+  "pillow_version": "12.2.0",
+  "baseline_source_row": 15,
+  "source_cell_height": 19,
+  "output_cell": "16x16; source rows mapped with OR to preserve narrow strokes",
+  "storage": "LZSS blocks of 64 glyphs; LSB literal flags, LE12-bit distance-minus-one/4-bit length-minus-three",
+  "raw_pixels_sha256": "ad12fd1b5eb9d9b5933ceaf3b5e8c4801711dc5b52c283838ae42af75362a750",
+  "raw_pixels_bytes": 238304,
+  "packed_pixels_bytes": 177745,
+  "block_offset_bytes": 472,
+  "glyph_hints": "U+3002: bridge isolated right-arc threshold gap; preserve hollow center",
+  "generated_source_sha256": "22eab2bec1887f53ae8b41da37499c691f771a5983e0453ad4ad2b9ca8bc6b51"
+}

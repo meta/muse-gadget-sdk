@@ -38,6 +38,7 @@ warranties, brownouts, or bankruptcies. Proceed at your own risk!
 | [**Linux Device SDK**](linux) | Turn that spare Raspberry Pi or Linux box into a Muse gadget. Hack in your own commands to let Muse handle sysadmin chores or your Home Assistant setup. |
 | [**Zephyr Device SDK**](zephyr) | A push-to-talk Bluetooth gadget for the Seeed XIAO nRF54L15 Sense: hold the button and talk to Muse, even offline. Built for that board; other Zephyr boards with a button and a microphone need a port. |
 | [**Beken Device SDK**](beken) | A Muse gadget on Beken's BK7258 AI Toy dev board: its two round screens are the avatar's eyes. Hold a key and talk to Muse over Bluetooth, have it take pictures, and give it its own Muse session over Wi-Fi. |
+| [**Bouffalo Device SDK**](bouffalo) | Connect a BL616CL AVE V10 or BL618DGDK over Wi-Fi, with optional display, audio, push-to-talk and Home Link profiles. |
 | [**Muse Gadgets Test**](android/musegadgetstest) ([iPhone](ios/musegadgetstest)) | Stream your phone's camera, or a clip, to an ESP32 gadget's screen over Wi-Fi: H.264 or VP8 decoded on the board, 30 fps on the round 466 px boards. [`protocols/VIDEO.md`](protocols/VIDEO.md) explains how. |
 
 Before you flash or pair a gadget, get an
@@ -49,7 +50,7 @@ To install supported prebuilt ESP32 firmware without setting up ESP-IDF, use
 the [Muse Gadget Web Flasher](https://meta.github.io/muse-gadget-sdk/)
 in Chrome or Edge on a desktop computer.
 
-ESP32, Beken and Linux gadgets pair with the Muse app on iOS and Android, via
+ESP32, Beken, Linux and Bouffalo gadgets pair with the Muse app on iOS and Android, via
 Settings > Devices. Turn on **Allow community devices** there first (under
 Developer mode), then look for devices prefixed with "MuseGadget".
 

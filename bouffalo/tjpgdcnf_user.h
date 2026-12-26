@@ -1,0 +1,9 @@
+#pragma once
+#define TJPGDEC_ATTRIBUTE_CODE
+#define TJPGDEC_ATTRIBUTE_DATA
+#define JD_SZBUF 1024
+#define JD_YUV444_MODE 0
+#define JD_FORMAT 0
+#define JD_USE_SCALE 1
+#define JD_TBLCLIP 1
+#define JD_FASTDECODE 1

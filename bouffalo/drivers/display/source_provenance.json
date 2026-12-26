@@ -1,0 +1,34 @@
+[
+  {
+    "source": "examples/solution/facedetect/display/mipi_dsi/mipi_dsi_v2.c",
+    "target": "drivers/display/mipi_dsi/mipi_dsi_v2.c",
+    "sha256": "88a537d3c1aef207167400a39704d6025a18195c61c0815c5277b43274e8a6cd",
+    "source_repository": "bouffalo_sdk (original imported baseline)",
+    "sha256_kind": "original imported file; current target may include documented adaptations",
+    "target_sha256": "4778c4891822bcd8db5a42b665f481e7482bb176b075b4eb946fbfc0e3b3edaf"
+  },
+  {
+    "source": "examples/solution/facedetect/display/mipi_dsi/mipi_dsi_v2.h",
+    "target": "drivers/display/mipi_dsi/mipi_dsi_v2.h",
+    "sha256": "029a54798c03cd65ddfe691fa04bbe3ec840147a18966c7a8df6e9a974a250e6",
+    "source_repository": "bouffalo_sdk (original imported baseline)",
+    "sha256_kind": "original imported file; current target may include documented adaptations",
+    "target_sha256": "4ebf7f4bc083749fc2d3c8df487550b3171b78ff9db3116d1912f255233011e2"
+  },
+  {
+    "source": "examples/solution/facedetect/display/mipi_dsi/ek79007_wks70wsv114_dsi.c",
+    "target": "drivers/display/mipi_dsi/ek79007_wks70wsv114_dsi.c",
+    "sha256": "7b5aa695b336b68df63f4fa47af79ecce32b8c859f1ffed36b17f4d38fc6fab0",
+    "source_repository": "bouffalo_sdk (original imported baseline)",
+    "sha256_kind": "original imported file; current target may include documented adaptations",
+    "target_sha256": "7b5aa695b336b68df63f4fa47af79ecce32b8c859f1ffed36b17f4d38fc6fab0"
+  },
+  {
+    "source": "examples/solution/facedetect/display/mipi_dsi/ek79007_wks70wsv114_dsi.h",
+    "target": "drivers/display/mipi_dsi/ek79007_wks70wsv114_dsi.h",
+    "sha256": "565993d2ca32e7efa682092f7e983aaeb12f000b3e81ceede4391bc98561dbe3",
+    "source_repository": "bouffalo_sdk (original imported baseline)",
+    "sha256_kind": "original imported file; current target may include documented adaptations",
+    "target_sha256": "565993d2ca32e7efa682092f7e983aaeb12f000b3e81ceede4391bc98561dbe3"
+  }
+]

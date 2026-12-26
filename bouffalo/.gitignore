@@ -1,0 +1,23 @@
+build/
+validation/*.bin
+validation/*.log
+private_config.h
+__pycache__/
+.venv/
+validation/*.pem
+validation/*.key
+validation/*
+private_ca.h
+# Isolated firmware builds (including build_local_audio_port).
+/build_*/
+# External dependencies may be placed locally but are never part of this port.
+/muse-gadget-sdk/
+/bouffalo_sdk/
+/bouffalo_sdk_public/
+/bouffalo_run_mcp/
+
+# Private local development files.
+/docs/
+/local/
+# Public empty configuration fixture for host tests (never device credentials).
+!tools/tests/core_fakes/private_config.h

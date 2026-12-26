@@ -1,0 +1,30 @@
+{
+  "format_version": 1,
+  "sdk_root_commit": "066374a557750d276d20e52b3188d4b2f8ca6ca0",
+  "sdk_source": "bsp/common/audio_player/wave_player.c",
+  "sdk_source_sha256": "bfa1ba465583839df10ef1e4f3096c7125ac2db1a079aaf8d917fdcaf6a1f60d",
+  "sdk_header": "bsp/common/audio_player/wave_player.h",
+  "sdk_header_sha256": "33c42eb071b529891d39bbb4e04ab60c2a1d5ef20df900be4d29948c8d2c48c9",
+  "local_source": "drivers/audio/player/wave_player.c",
+  "local_source_sha256": "ebc33b4de3d1cb5e7577680d4235eecd63838db6bd956dbf39f5df3b563bfc70",
+  "license": "Apache-2.0, copied from the SDK LICENSE",
+  "scope": "Project-local maintained source fork; no generated source or shared SDK audio/Kconfig patch",
+  "changes": [
+    "DMA priming and full descriptor reload before playback",
+    "Hardware-address-based inactive-buffer refill",
+    "RX LLI byte-capacity and actual-rate capture frame sizing",
+    "Cache-line-aligned capture rows",
+    "PSRAM storage including dynamic scratch PCM",
+    "Configurable playback/capture priority and diagnostics",
+    "Runtime mono/reference source selection",
+    "Quiet nonblocking ring backpressure",
+    "project-owned mono capture callback and local mono/loopback configuration mappings for the SDK raw multichannel callback API",
+    "retain one playback worker with a static PSRAM stack under the PSRAM buffer policy; wake for each stream, stop DMA and clear notifications before publishing idle",
+    "Use a static PSRAM capture task stack under the PSRAM buffer policy to avoid internal-heap fragmentation on BL616CL",
+    "Preserve the ES8388 differential microphone input policy when initializing a codec shared by playback and capture",
+    "Integrate SDK native channel controls, microphone gain in dB and runtime TX slot layout while retaining the project playback engine",
+    "Request DMA channels through the SDK DMA manager, use its peripheral request and FIFO information, and release resources on initialization failure"
+  ],
+  "local_extensions_header": "drivers/audio/player/muse_wave_player.h",
+  "local_extensions_header_sha256": "c1640841b5d4e5c071217727346c1d0884066d6610b7c7671670cbf785d106c6"
+}

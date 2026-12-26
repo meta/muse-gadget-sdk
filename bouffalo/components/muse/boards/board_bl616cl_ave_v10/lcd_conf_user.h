@@ -1,0 +1,20 @@
+#ifndef MUSE_BL616CL_AVE_LCD_CONF_H
+#define MUSE_BL616CL_AVE_LCD_CONF_H
+
+/* ST7796 settings from the Bouffalo SDK BL616CL LCD configuration. */
+#define LCD_DBI_ST7796
+#define LCD_DBI_INTERFACE_TYPE 1
+#define ST7796_DBI_PIXEL_FORMAT 1
+#define ST7796_DBI_W 320
+#define ST7796_DBI_H 480
+#define ST7796_DBI_OFFSET_X 0
+#define ST7796_DBI_OFFSET_Y 0
+#define ST7796_DBI_COLOR_ORDER 0
+#define ST7796_DBI_COLOR_REVERSAL 1
+#define ST7796_DBI_DIR_MIRROR 1
+#define LCD_DBI_WORK_MODE 3
+#define LCD_DBI_GPIO_INIT_FUNC board_lcd_dbi_type_b_gpio_init
+#define LCD_RGB_ORDER_MODE 0
+#define DBI_DBI_DATA_SIZE_MAX (320 * 480 * 2)
+
+#endif

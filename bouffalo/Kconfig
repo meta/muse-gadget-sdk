@@ -1,0 +1,68 @@
+mainmenu "Bouffalo Muse Gadget"
+source "$BL_SDK_BASE/Kconfig"
+
+config I2S_DSP_MODE
+    bool "JY6316 DSP/TDM audio"
+    default y
+config WAVE_PLAYER_I2S_DSP_LR_MERGE
+    bool "Merge DSP left/right slots"
+    depends on I2S_DSP_MODE
+    default y
+config WAVE_PLAYER_I2S_TX_SLOTS
+    int "I2S transmit slots"
+    range 2 8
+    default 4
+config WAVE_PLAYER_ENABLE_REC_LOOPBACK
+    bool "JY6311 DAC reference diagnostics"
+    default y
+config WAVE_PLAYER_REC_LOOPBACK_SOURCE
+    int "JY6311 DAC reference slot"
+    range 0 3
+    default 0
+
+config WAVE_PLAYER_DIAG
+    bool "Wave player DMA and FIFO diagnostics"
+    default n
+config WAVE_PLAYER_BUFFERS_IN_PSRAM
+    bool "Place wave player source and DMA buffers in PSRAM"
+    depends on PSRAM
+    default n
+config WAVE_PLAYER_TASK_PRIORITY
+    int "Wave player playback task priority"
+    range 1 31
+    default 3
+config WAVE_PLAYER_CAPTURE_TASK_PRIORITY
+    int "Wave player capture task priority"
+    range 1 31
+    default 2
+
+config MUSE_HOME_LINK
+    bool "Muse Home Link IPv4 tunnel and LAN discovery"
+    depends on PSRAM
+    default n
+    help
+      Opens the authenticated /api/gadget/tunnel stream after registration, routes
+      Muse's LAN traffic through an lwIP NAPT interface (10.42.0.1/24) and adds
+      the device.discover command. Requires the Muse SDK's esp32/main/net_discovery.c.
+
+
+config MUSE_PAIRING_BUTTON_ENABLED
+    bool "Enable physical pairing confirmation input"
+    default n if CHIP = "bl616cl"
+    default y
+    help
+      Enable only after the target board GPIO and polarity are verified.
+      Disabling this input does not bypass physical confirmation.
+
+config MUSE_PAIRING_BUTTON_GPIO
+    int "Muse physical pairing confirmation GPIO"
+    range 0 54
+    default 33
+    help
+      BL618DG BOOT is GPIO33. For other boards, verify the wiring first.
+      This input is polled after normal flash boot.
+config MUSE_PAIRING_BUTTON_ACTIVE_HIGH
+    bool "Pairing button active high"
+    default y
+
+source "components/muse/Kconfig"

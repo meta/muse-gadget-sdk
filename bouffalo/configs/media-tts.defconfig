@@ -1,0 +1,2 @@
+-include $(SDK_DEMO_PATH)/configs/media.defconfig
+CONFIG_MUSE_LOCAL_TTS =y
