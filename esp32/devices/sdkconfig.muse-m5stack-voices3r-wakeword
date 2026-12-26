@@ -1,0 +1,28 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# M5Stack Atom VoiceS3R: ESP32-S3-PICO-1-N8R8 (8 MB flash, 8 MB octal
+# PSRAM), ES8311 mic/speaker, one button, no display (the UI draws into a
+# dummy framebuffer), native USB Serial/JTAG. Load last, after sdkconfig.muse.
+# Pins are from M5Stack's Atom VoiceS3R pin map; see
+# components/muse/boards/board_m5stack_voices3r.c.
+# Atom VoiceS3R's settings for the wake word, loaded after
+# devices/sdkconfig.muse-wakeword by
+#   MUSE_WAKEWORD=1 MUSE_CALLS=1 tools/muse/board.sh build voices3r
+#
+# As on the SenseCAP Watcher: with the wake-word runner resident,
+# DMA-capable RAM is what Link waits for before link.register.
+# Wi-Fi's static TX buffers (1.6 KB each, resident) go from the
+# board's 8 to 5, returning 4.8 KB.
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=5

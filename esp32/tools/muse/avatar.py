@@ -120,6 +120,7 @@ BOARDS = {
     "M5Stack Cardputer ADV": "cardputer-adv",
     "M5Stack Cardputer v1.1": "cardputer-v11",
     "M5Stack AtomS3 + Atomic Voice Base": "atoms3",
+    "M5Stack Atom VoiceS3R": "voices3r",
     "M5Stack StickC Plus2": "plus2",
     "M5Stack StopWatch": "stopwatch",
     "M5Stack TriviaPOD": "triviapod",
