@@ -309,7 +309,11 @@ _Static_assert(PRE_CHUNKS * MUSE_AUDIO_CHUNK * 1000 / MUSE_AUDIO_RATE >= HOLD_MS
 /* Low-memory boards upload a note synchronously: the pre-roll goes up in
  * bursts this long between mic reads, not all at once, so capture doesn't
  * stall behind it (#311; 120 ms bursts don't stall the ADV or the C3). */
+#if CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV
+#define PRE_BURST_CHUNKS 3             /* 60 ms: bound the initial upload burst */
+#else
 #define PRE_BURST_CHUNKS 6
+#endif
 #define SETTLE_CHUNKS 10   /* after Muse makes a sound, 200 ms of capture is its own tail */
 #define REST_BACKSTOP_MS 60000
 

@@ -5816,7 +5816,12 @@ extern "C" bool noise_ctrl_req_send(int64_t id, const void *data, size_t len,
                                     bool end_body, int wait_ms) {
     if (!s_req_q || id < REQ_STREAM_BASE) return false;
     uint8_t *copy = static_cast<uint8_t *>(malloc(len ? len : 1));
-    if (!copy) return false;
+    if (!copy) {
+#if CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV
+        ESP_LOGW(TAG, "ADV request body allocation failed: %u bytes", (unsigned)len);
+#endif
+        return false;
+    }
     if (len) memcpy(copy, data, len);
     req_op op = {req_op_kind::Body, end_body, id, copy, len, nullptr, nullptr, 0, false, nullptr, false, false, 0};
     int64_t deadline = esp_timer_get_time() + (int64_t)wait_ms * 1000;
@@ -5824,6 +5829,13 @@ extern "C" bool noise_ctrl_req_send(int64_t id, const void *data, size_t len,
            && s_req_queued_bytes + (int32_t)len > REQ_QUEUE_BYTES) {
         int64_t left = deadline - esp_timer_get_time();
         if (left <= 0) {
+#if CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV
+            ESP_LOGW(TAG, "ADV request queue timeout: queued=%ld body=%u dma=%u largest_dma=%u largest_heap=%u",
+                     (long)s_req_queued_bytes.load(), (unsigned)len,
+                     (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
+                     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+#endif
             free(copy);
             return false;
         }

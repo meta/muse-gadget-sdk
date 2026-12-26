@@ -150,6 +150,7 @@ int main(int argc, char **argv)
 
 class LinkVoiceNote(NoteRequestAssertions, unittest.TestCase):
     PART_PCM, PART_CHARS = 1536, 2048   # STAGE_BYTES and CHUNK_BYTES
+    BOARD_FLAGS = []
 
     @classmethod
     def setUpClass(cls):
@@ -169,7 +170,7 @@ class LinkVoiceNote(NoteRequestAssertions, unittest.TestCase):
             [*cc, '-c', *cjson_source(cjson), '-o', str(out / 'cjson.o')],
             [*cc, *SANITIZE, *helpers, '-c', str(MUSE / 'muse_chat_text.c'), '-o', str(out / 'text.o')],
             [*cc, *SANITIZE, *helpers, '-c', str(MUSE / 'muse_text.c'), '-o', str(out / 'muse_text.o')],
-            [*cc, *SANITIZE, '-I', str(cjson), '-I', str(ROOT / 'tests'), '-I', str(MUSE),
+            [*cc, *SANITIZE, *cls.BOARD_FLAGS, '-I', str(cjson), '-I', str(ROOT / 'tests'), '-I', str(MUSE),
              str(out / 'link.c'), str(out / 'text.o'), str(out / 'muse_text.o'), str(out / 'cjson.o'),
              '-o', str(out / 'link')],
         ]
@@ -192,16 +193,22 @@ class LinkVoiceNote(NoteRequestAssertions, unittest.TestCase):
     def test_uneven_frames_across_several_stages(self):
         pcm = pcm_bytes(self.PART_PCM - 44 + 5 * self.PART_PCM + 700, 7)
         # The second schedule stops the first stage 2 bytes short of full.
-        for frames in ((1, 7, 160, 513, 2, 1000), (745, 1, 767, 1)):
+        for frames in ((1, 7, 160, 513, 2, 1000),
+                       ((self.PART_PCM - 44) // 2 - 1, 1, self.PART_PCM // 2 - 1, 1)):
             with self.subTest(frames=frames):
                 self.assert_request(self.talk(pcm, frames), pcm, self.PART_PCM, self.PART_CHARS)
 
     def test_stage_boundaries(self):
-        # The header shares the first stage: 1492 bytes of PCM fill it.
+        # The 44-byte WAV header shares the first stage.
         for n in (0, 2, self.PART_PCM - 44, 2 * self.PART_PCM - 44, 2 * self.PART_PCM - 42):
             pcm = pcm_bytes(n, n)
             with self.subTest(pcm=n):
                 self.assert_request(self.talk(pcm, (160,)), pcm, self.PART_PCM, self.PART_CHARS)
+
+
+class LinkVoiceNoteCardputerADV(LinkVoiceNote):
+    PART_PCM, PART_CHARS = 768, 1024
+    BOARD_FLAGS = ['-DCONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV=1']
 
 
 if __name__ == '__main__':

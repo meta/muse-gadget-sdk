@@ -50,7 +50,11 @@
 static const char *TAG = "muse_chat_link";
 
 #define MIC_RATE 16000
+#if CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV
+#define STAGE_BYTES 768                 /* 1 KiB base64: smaller allocations on the ADV */
+#else
 #define STAGE_BYTES 1536                /* PCM per body chunk: 2 KB of base64, 48 ms */
+#endif
 #define CHUNK_BYTES (STAGE_BYTES / 3 * 4)
 #define ACK_MAX 2048
 #define ROW_MAX 12288                   /* maximum subscription line gathered across frames */

@@ -28,6 +28,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -87,7 +90,13 @@ typedef struct {
 // at the result-queue boundary, before every control chunk, tunnel batch and
 // ping. Download admission also leaves this margin after its allocations.
 // It is not a contiguous-allocation requirement or a reservation.
+#if CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV && !CONFIG_HOMEHUB_TUNNEL
+// The ADV has no tunnel and sends at most 2 KiB body chunks. A 16 KiB
+// tunnel-burst budget can permanently stall its voice-note upload.
+#define NOISE_TX_DMA_RESERVE_BYTES (12 * 1024)
+#else
 #define NOISE_TX_DMA_RESERVE_BYTES (16 * 1024)
+#endif
 
 // Total-free burst margin for tunnel batches, result dequeue, every control
 // chunk and tunnel pings. Optionally return the same sample for diagnostics.
