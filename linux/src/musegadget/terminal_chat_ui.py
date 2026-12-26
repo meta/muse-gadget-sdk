@@ -23,10 +23,9 @@ import unicodedata
 
 
 def _width(char):
-    # Variation selectors modify the previous glyph, including Japanese IVS.
-    # They have combining class zero but occupy no terminal cell.
-    if (unicodedata.combining(char) or "\ufe00" <= char <= "\ufe0f"
-            or "\U000e0100" <= char <= "\U000e01ef"):
+    # Nonspacing and enclosing marks (including variation selectors) can
+    # have combining class zero while occupying no terminal cell.
+    if unicodedata.combining(char) or unicodedata.category(char) in ("Mn", "Me"):
         return 0
     return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
 
