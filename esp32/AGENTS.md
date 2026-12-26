@@ -92,6 +92,7 @@ before adding a feature to one.
 | M5Stack Cardputer ADV (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-adv` | `tools/muse/board.sh build cardputer-adv` |
 | M5Stack Cardputer v1.1 (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-cardputer-v11` | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-atoms3` | `tools/muse/board.sh build atoms3` |
+| M5Stack Atom VoiceS3R | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-voices3r` | `tools/muse/board.sh build voices3r` |
 | M5Stack StickS3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-sticks3` | manual |
 | Elecrow CrowPanel Advance 4.3 V1.3 | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-crowpanel-advance-43` | `tools/muse/board.sh build crowpanel-43` |
 | M5Stack StopWatch | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stopwatch` | manual |
@@ -965,8 +966,10 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   admission).
 - A build that draws on no screen (neither the full UI nor a Link display
   backend, `CONFIG_HOMEHUB_DISPLAY`), such as the Voice PE, reSpeaker Lite and
-  XVF3800, adds `"screen": false` to the admission record. A build with a
-  screen leaves the key out; nothing sends `true`.
+  XVF3800, adds `"screen": false` to the admission record, and so does the full
+  UI on a headless board (`CONFIG_MUSE_HEADLESS`, the Atom VoiceS3R: drawn into
+  memory nothing shows). A build with a screen leaves the key out; nothing
+  sends `true`.
 - Muse's greeting is off by default (`CONFIG_MUSE_REALTIME_VOICE_GREETING`).
   With `CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS` the firmware decides it, and
   the quiet and length limits below, for each call
@@ -4075,7 +4078,12 @@ For app authoring and the guide to send Muse, see
   Sleep when charged is hidden, and so is Sleep now while it holds (its
   click goes to sleep only through `muse_state_sleep_unless_usb()`, checked
   and set under the lock the USB readings take: `muse_state_usb_hold()`). Its timeout counts on battery, from the reading that
-  first shows the unplug (input scenario 41).
+  first shows the unplug (input scenario 41). A headless board
+  (`CONFIG_MUSE_HEADLESS`, the Atom VoiceS3R) never sleeps its screen, which
+  nobody sees, whoever asks, so a tap of its talk key after the timeout starts
+  a call as on a lit screen, never a wake alone (voice scenario 360). It has no
+  wake word and registers no `display.*` commands either
+  (`tests/test_m5stack_voices3r.py`).
 - The panel during a turn (`muse_input.c` `check_sleep`): a turn the
   gadget started (its talk press; `muse_state_own_turn()`) keeps the panel
   lit through thinking and responding until done, and the sleep timer starts

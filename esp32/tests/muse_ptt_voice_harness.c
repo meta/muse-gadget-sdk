@@ -1204,6 +1204,32 @@ static void toggle_off_level(float v) {
 }
 #endif
 
+#if HARNESS_SLEEP_TAP
+/* 360: the input task's own screen timeout (check_sleep, Sleep after 120 s as Settings has it by default) and talk key
+ * (talk_button), on a board with a speaker and mic, set up and online, with no prompt, lock or menu up. */
+int muse_settings_sleep_s(void) { return 120; }
+bool muse_settings_sleep_when_charged(void) { return true; }
+void muse_ble_status(muse_ble_status_t *p) { memset(p, 0, sizeof(*p)); }
+float muse_state_idle_secs(void) { return (float)(clock_us - poked_us) / 1e6f; }
+bool muse_state_usb_hold(void) { return false; }   /* no battery reading: nothing holds the screen on USB */
+muse_link_state_t muse_link_state(void) { return MUSE_LINK_ONLINE; }
+bool muse_link_confirm_press(uint32_t up_seq) { (void)up_seq; return false; }
+bool muse_link_touch_press(bool talk_key, uint32_t up_seq) { (void)talk_key; (void)up_seq; return false; }
+bool muse_menu_is_open(void) { return false; }
+void muse_menu_key(muse_menu_key_t key) { (void)key; }
+bool muse_passcode_locked_at_press(void) { return false; }
+static esp_err_t tap_audio_init(esp_codec_dev_handle_t *spk, esp_codec_dev_handle_t *mic) {
+    (void)spk; (void)mic; return ESP_OK;   /* a speaker and mic: its presses go to the voice task */
+}
+static int64_t talk_up_at_us;   /* the talk key let go at this time, through the input's own talk_button */
+static void talk_up_on_read(void) {
+    if (talk_up_at_us && talk_up_at_us <= clock_us) {
+        int64_t now = clock_us; clock_us = talk_up_at_us; talk_button(MUSE_BTN_TALK_RELEASE); clock_us = now;
+        talk_up_at_us = 0;
+    }
+}
+#endif
+
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
 /* The Watcher's wheel (55, 56), through the input task's own code: its ticks are the harness clock's, there's no
  * reply to review, and the talk press path it takes finds no pairing prompt, lock or menu. */
@@ -3586,6 +3612,44 @@ int main(int argc,char **argv) {
         assert(mic_at[50] && mic_p0[50]==150*8/256);   /* over Muse, no talker: attenuated */
         for(int f=61;f<=66;f++) assert(mic_at[f] && mic_p0[f]==100+f);   /* barged in: in full through the tail */
         assert(mic_at[90] && mic_p0[90]==190);
+        return 0;
+    }
+    if (scenario==360) {
+#if HARNESS_SLEEP_TAP
+        /* A tap of the talk key once the screen's timeout has passed (120 s with nothing going on). On a board with a
+         * screen the timeout darkens it, and the tap only wakes it (a waking press records only if it's held, 42). On a
+         * headless board (CONFIG_MUSE_HEADLESS: the Atom VoiceS3R, its UI drawn into memory nothing shows) nothing
+         * sleeps it, neither the timeout nor Settings' Sleep now or the menu's (muse_state's veto), so the same tap
+         * starts a call, as a tap on a lit screen does. Through the input's own timeout and talk key into the voice
+         * task. */
+#if CONFIG_MUSE_HEADLESS
+        const bool headless = true;
+#else
+        const bool headless = false;
+#endif
+        voice_board.audio_init = tap_audio_init;
+        assert(muse_input_start(&queue) == ESP_OK);   /* muse_state's sleep veto */
+        clock_us = 1000000;
+        muse_state_poke();
+        clock_us += 121 * 1000000LL;
+        check_sleep();
+        muse_state_set_asleep(true);   /* Sleep now, as Settings > Display and the button menu ask for it */
+        assert(sleep_state == !headless);
+        talk_button(MUSE_BTN_TALK_PRESS);
+        assert(queue.n == 1 && queue.items[0].type == MUSE_PTT_DOWN && queue.items[0].wake == !headless);
+        talk_up_at_us = clock_us + 100000;   /* let go 100 ms on: a tap */
+        on_read = talk_up_on_read;
+        terminate_task = true; terminate_after = 80;
+        int outcome = setjmp(finish);
+        if (!outcome) voice_task(NULL);
+        bool ok = headless ? outcome == 1 && starts == 1 && free_starts == 1 && !notes && !sleep_state && !wakes
+                           : outcome == 1 && !starts && !notes && !sleep_state && wakes == 1;
+        if (!ok) fprintf(stderr, "360 (headless %d): outcome %d, calls %d (hands-free %d), notes %d, asleep %d, wakes %d\n",
+                         headless, outcome, starts, free_starts, notes, sleep_state, wakes);
+        assert(ok);
+#else
+        assert(0);
+#endif
         return 0;
     }
     if (scenario>=350 && scenario<=356) {

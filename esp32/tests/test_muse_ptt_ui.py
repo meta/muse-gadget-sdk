@@ -167,9 +167,22 @@ class StopWatchPTT(unittest.TestCase):
                 if kind == 'voice':
                     command.append(str(MUSE / 'muse_adpcm.c'))
                     command.append(str(MUSE / 'muse_resend.c'))
+                if kind == 'voice' and (board, realtime, ble) == (0, 1, 0):
+                    # The input's screen timeout and talk key too (360), with what counts as charged.
+                    command += ['-DHARNESS_SLEEP_TAP=1', str(MUSE / 'muse_charged.c')]
                 result = subprocess.run([*command, *hook_lib, '-lm', '-o', str(out)], capture_output=True, text=True)
                 if result.returncode:
                     raise AssertionError(result.stdout + result.stderr)
+                if kind == 'voice' and (board, realtime, ble) == (0, 1, 0):
+                    # The same board headless (CONFIG_MUSE_HEADLESS: the Atom VoiceS3R, no screen anyone sees), which
+                    # has no wake word.
+                    headless = stage / 'voice_headless'
+                    result = subprocess.run([*(c for c in command if c != '-DCONFIG_MUSE_WAKEWORD_ENABLE=1'),
+                                             '-DCONFIG_MUSE_HEADLESS=1', '-lm', '-o', str(headless)],
+                                            capture_output=True, text=True)
+                    if result.returncode:
+                        raise AssertionError(result.stdout + result.stderr)
+                    cls.binaries[('voice_headless', board, realtime)] = headless
                 if kind == 'voice' and board == 6:
                     # With the camera (CONFIG_MUSE_WATCHER_CAMERA): a wheel click sleeps a moment later, a second
                     # click opening the camera instead.
@@ -1114,6 +1127,14 @@ int main(void)
                 self.run_case('voice', scenario, realtime=0)
                 self.run_case('voice', scenario, ble=1)
                 self.run_case('voice', scenario, realtime=0, ble=1)
+
+    def test_a_tap_after_the_screens_timeout_starts_a_call_on_a_headless_board(self):
+        # 120 s with nothing going on, then a tap of the talk key. A screen board's timeout darkens its screen, and the
+        # tap only wakes it. A headless board (CONFIG_MUSE_HEADLESS, the Atom VoiceS3R) never sleeps the screen nobody
+        # sees, neither at the timeout nor for Sleep now, and the tap starts a call. Through the input task's own
+        # timeout and talk key into the voice task (360).
+        self.run_case('voice', 360, board=0)
+        self.run_case('voice_headless', 360, board=0)
 
     def test_the_watchers_wheel_tap_starts_a_call(self):
         # The Watcher's wheel posts its press only once held 300 ms (a click sleeps). With live calls, letting go

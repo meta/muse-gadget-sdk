@@ -812,9 +812,13 @@ class VoiceCallSession(unittest.TestCase):
     def test_a_build_without_a_screen_says_so_at_admission(self):
         # The Voice PE's build draws on no screen. Link's voice build with a
         # display backend (the e-paper 1.54G's) has one, as the full UI does.
+        # The full UI on a headless board (CONFIG_MUSE_HEADLESS, the Atom
+        # VoiceS3R) draws only into memory nothing shows: no screen either.
         voice_pe = ['-I', str(FAKES / 'voice_pe')]
         for name, config, screen in (('call_voice_pe', voice_pe, {'screen': False}),
-                                     ('call_link_display', [*voice_pe, '-DCONFIG_HOMEHUB_DISPLAY=1'], {})):
+                                     ('call_link_display', [*voice_pe, '-DCONFIG_HOMEHUB_DISPLAY=1'], {}),
+                                     ('call_headless', ['-DCONFIG_MUSE_ENABLED=1', '-DCONFIG_MUSE_HEADLESS=1'],
+                                      {'screen': False})):
             with self.subTest(name):
                 media = self.run_case('happy', self.build_call(name, *config))[0]
                 call_id = media['path'].split('=', 1)[1]
