@@ -46,6 +46,8 @@ typedef struct {
     uint32_t revision; /* content only: Watcher paging never changes it */
     uint32_t epoch;    /* changes when the kept reply is forgotten (muse_review_forget()): a copy from before is gone */
     uint32_t withdrawn; /* changes when a reply stored is taken back (muse_review_drop()): a copy from before may hold it */
+    uint32_t turn;     /* identity of the turn owning the stored reply (muse_review_turn()), 0 when unavailable */
+    uint32_t length;   /* stored UTF-8 byte length (strlen) of the reply text, 0 when unavailable */
     bool available, failed, shortened;
 } muse_review_snapshot_t;
 /* Copy a stable snapshot without opening or changing Watcher review.

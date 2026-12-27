@@ -1630,8 +1630,17 @@ static const lv_font_t *latin_caption_font(void)
 }
 #endif
 
-/* unscii-16 for captions and replies; with CONFIG_MUSE_CJK_FONT, a copy that
- * falls back to Unifont's 16x16 CJK, the same cell, for what unscii lacks.
+/* Pam puck (Waveshare 1.75C with Latest Reply & Montserrat 18): unify the
+ * caption/reply overlay with Latest Reply's Montserrat 18 body font instead
+ * of unscii-16. Keep unscii-8/16 on all other boards and small bands. */
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_MUSE_LATEST_REPLY && CONFIG_LV_FONT_MONTSERRAT_18 && !CONFIG_MUSE_CJK_FONT_24
+#define MUSE_CAPTION_MONTSERRAT_18 1
+#else
+#define MUSE_CAPTION_MONTSERRAT_18 0
+#endif
+
+/* unscii-16 for captions and replies (Montserrat 18 when MUSE_CAPTION_MONTSERRAT_18);
+ * with CONFIG_MUSE_CJK_FONT, a copy that falls back to Unifont's 16x16 CJK.
  * With CONFIG_MUSE_CJK_FONT_24, Noto Sans KR at 24 px is the caption font
  * itself (it has ASCII and punctuation too, at a matching height).
  * With CONFIG_MUSE_EMOJI, the last fallback is the emoji, 16 px images two
@@ -1652,10 +1661,16 @@ static const lv_font_t *caption_font(void)
 #endif
     }
     return &font;
+#elif MUSE_CAPTION_MONTSERRAT_18 && !CONFIG_MUSE_CJK_FONT && !CONFIG_MUSE_EMOJI
+    return &lv_font_montserrat_18;
 #elif CONFIG_MUSE_CJK_FONT || CONFIG_MUSE_EMOJI
     static lv_font_t font;
     if (!font.get_glyph_dsc) {
+#if MUSE_CAPTION_MONTSERRAT_18
+        font = lv_font_montserrat_18;
+#else
         font = lv_font_unscii_16;
+#endif
 #if CONFIG_MUSE_EMOJI
         font.fallback = &muse_font_emoji_16;
 #endif
@@ -2516,9 +2531,8 @@ static void layout_read(int size)
         l->scale = 1;
     } else {
         l->font = caption_font();
-#if CONFIG_MUSE_CJK_FONT_24
-        /* The 24 px caption font is already large; doubling it would leave
-         * only a line or two on the panel. */
+#if CONFIG_MUSE_CJK_FONT_24 || MUSE_CAPTION_MONTSERRAT_18
+        /* Already sized for the panel; doubling would leave oversized glyphs. */
         l->scale = 1;
 #else
         /* Rim hints fix a narrow reading column; doubled letters wouldn't fit it. */
@@ -5433,7 +5447,35 @@ static void frame_tick_body(void)
     }
 #endif
 #if CONFIG_MUSE_LATEST_REPLY
-    muse_latest_reply_tick();
+    {
+        bool in_call = muse_voice_in_call();
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+        in_call = in_call || muse_call_active();
+#endif
+        bool holding = muse_home_holding() || s_touch_talk_down;
+#if CONFIG_MUSE_VOICE_NOTE_TOGGLE
+        holding = holding || s_note_listening;
+#endif
+        holding = holding || muse_state_mode(NULL) == MUSE_MODE_LISTENING;
+        bool on_home = s_tv && lv_tileview_get_tile_active(s_tv) == s_face &&
+                       lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face) &&
+                       !muse_menu_is_open() && !muse_options_ui_open() &&
+                       !(s_image_dsc.data && !image_held_off()) &&
+                       (!s_pair || lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
+        muse_reply_pop_guards_t guards = {
+            .locked = muse_passcode_ui_locked_face() || muse_passcode_ui_covering(),
+            .in_call = in_call,
+            .holding = holding,
+            .on_home = on_home,
+            .asleep = s_dark || muse_state_asleep(),
+        };
+        lv_obj_t *before = s_tv ? lv_tileview_get_tile_active(s_tv) : NULL;
+        muse_latest_reply_tick_with_guards(&guards);
+        if (s_tv && lv_tileview_get_tile_active(s_tv) != before) {
+            s_shown_page = -1;
+            s_next_settings_tick = 0;
+        }
+    }
 #endif
     update_control_hints(muse_state_mode(NULL));
     if (s_snapshot) {
@@ -6018,6 +6060,18 @@ void muse_ui_show_face(void)
     s_swipe_enabled = true;
     update_tileview_swipe();   /* still locked while the screen mic is held */
     lv_tileview_set_tile(s_tv, s_face, muse_board->epaper ? LV_ANIM_OFF : LV_ANIM_ON);
+}
+
+void muse_ui_jump_face(void)
+{
+    if (!s_tv) {
+        return;
+    }
+    s_swipe_enabled = true;
+    update_tileview_swipe();   /* still locked while the screen mic is held */
+    lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
+    s_shown_page = -1;
+    s_next_settings_tick = 0;
 }
 
 void muse_ui_set_swipe_enabled(bool enabled)

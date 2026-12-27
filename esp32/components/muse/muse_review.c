@@ -30,6 +30,7 @@
 
 static SemaphoreHandle_t s_lock;
 static char *s_text;
+static size_t s_text_len;
 static uint32_t s_turn, s_next_turn, s_version;
 static uint32_t s_first_turn;   /* the first turn whose reply may still be stored (muse_review_forget()) */
 static bool s_have_turn, s_active, s_shortened, s_failed;
@@ -126,8 +127,12 @@ void muse_review_store_reply(uint32_t turn, const char *message, const char *tex
             while (at && ((unsigned char)s_text[at] & 0xc0) == 0x80) at--;
             unsigned char lead = (unsigned char)s_text[at];
             size_t need = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
-            if (len - at < need) s_text[at] = '\0';
+            if (len - at < need) {
+                s_text[at] = '\0';
+                len = at;
+            }
         }
+        s_text_len = len;
         if (message && message[0] && s_nparts < REVIEW_PARTS) {
             part_t *part = &s_parts[s_nparts++];
             strlcpy(part->message, message, sizeof(part->message));
@@ -165,6 +170,7 @@ void muse_review_drop(const char *message)
         if (!from && i + 1 < s_nparts && !strncmp(s_text + to, "\n\n", 2)) to += 2;   /* first: the next one's break goes */
         memmove(s_text + from, s_text + to, len - to + 1);
         size_t cut = to - from;
+        s_text_len = len - cut;
         for (int j = i + 1; j < s_nparts; j++) {
             s_parts[j - 1] = s_parts[j];
             s_parts[j - 1].from = s_parts[j].from >= cut ? s_parts[j].from - cut : 0;
@@ -191,6 +197,7 @@ void muse_review_forget(void)
     if (!s_lock) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_text) memset(s_text, 0, REVIEW_CAP);
+    s_text_len = 0;
     s_have_turn = s_active = s_shortened = s_failed = false;
     s_page = s_pages = s_ncopied = 0;
     s_content_version++;
@@ -217,6 +224,8 @@ void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snapsho
     snapshot->epoch = s_first_turn;
     snapshot->withdrawn = s_withdrawn;
     snapshot->available = s_text && s_text[0];
+    snapshot->turn = snapshot->available && s_have_turn ? s_turn : 0;
+    snapshot->length = snapshot->available ? (uint32_t)s_text_len : 0;
     snapshot->failed = s_failed;
     snapshot->shortened = s_shortened;
     if (out && cap && snapshot->available) {

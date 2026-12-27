@@ -76,6 +76,8 @@ bool muse_ui_run_in_lvgl(void (*fn)(const char *arg), const char *arg);
 
 /* Slide back to the face (e.g. when a talk starts). */
 void muse_ui_show_face(void);
+/* Jump straight to the face without animating across intermediate tiles. */
+void muse_ui_jump_face(void);
 /* The passcode keypad came up or went (its own module, LVGL's task): a touch already down then presses nothing on
  * what's shown now, and one that goes down after does (the frame's own check would come a frame late). */
 void muse_ui_cards_changed(void);

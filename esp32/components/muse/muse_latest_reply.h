@@ -18,6 +18,7 @@
 
 #include <stdbool.h>
 #include "lvgl.h"
+#include "muse_reply_pop.h"
 
 /* LVGL-task-only view of the latest locally received answer. */
 typedef const lv_font_t *(*muse_latest_reply_font_t)(const char *text);
@@ -25,6 +26,8 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
 lv_obj_t *muse_latest_reply_tile(void);
 void muse_latest_reply_set_visible(bool visible);
 void muse_latest_reply_tick(void);
+/* Poll from the UI tick with Home/guard state so >90-byte replies auto-pop once per turn. */
+void muse_latest_reply_tick_with_guards(const muse_reply_pop_guards_t *guards);
 
 #if LV_USE_SNAPSHOT
 /* Serial bench requests, queued for the LVGL task; false for unknown keys. */

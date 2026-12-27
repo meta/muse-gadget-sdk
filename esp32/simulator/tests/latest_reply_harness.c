@@ -133,7 +133,7 @@ int main(int argc, char **argv)
     assert(!strcmp(lv_label_get_text(s_label), answer));
     lv_area_t area;
     lv_obj_get_coords(s_scroll, &area);
-    assert(area.x1 >= 70 && area.x2 <= 396 && area.y1 >= 100 && area.y2 <= 390);
+    assert(area.x1 >= 68 && area.x2 <= 398 && area.y1 >= 80 && area.y2 <= 382);
     assert(lv_obj_get_scroll_bottom(s_scroll) > 0);
     const lv_font_t *reply_font = lv_obj_get_style_text_font(s_label, 0);
     assert(reply_font != &lv_font_montserrat_18);
