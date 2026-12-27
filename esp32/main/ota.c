@@ -39,9 +39,18 @@ static const char *TAG __attribute__((unused)) = "link.ota";   // a build may co
 #else
 #define OTA_SAME_BOARD 0
 #endif
+// Shared engine is compiled for Home Link OTA or Pam puck fork-hosted OTA.
+// External entry points (ota_is_enabled, ota_start) remain strictly gated by
+// CONFIG_HOMEHUB_OTA_ENABLED so stock/Link OTA stays disabled on pam-puck.
+#if CONFIG_HOMEHUB_OTA_ENABLED || CONFIG_MUSE_PAM_OTA
+#define OTA_ENGINE_ENABLED 1
+#else
+#define OTA_ENGINE_ENABLED 0
+#endif
+
 // A Home Link build (no musegadgets BLE audio) checks the device model only: an image for another
 // model with the same chip (another Home Link board) is refused before anything is written.
-#if !CONFIG_MUSE_GADGET_BLE_AUDIO && CONFIG_HOMEHUB_OTA_ENABLED
+#if !CONFIG_MUSE_GADGET_BLE_AUDIO && OTA_ENGINE_ENABLED
 #define OTA_MODEL_CHECK 1
 #else
 #define OTA_MODEL_CHECK 0
@@ -217,7 +226,7 @@ bool ota_installed_by_vibe_mode(void) {
 #endif
 }
 
-#if CONFIG_HOMEHUB_OTA_ENABLED
+#if OTA_ENGINE_ENABLED
 #include "stack_monitor.h"
 #include "config_store.h"
 #include "esp_ota_ops.h"
@@ -234,6 +243,9 @@ bool ota_installed_by_vibe_mode(void) {
 #include "freertos/task.h"
 #include "muse_image_id.h"
 #include "bootloader_common.h"
+#if CONFIG_MUSE_PAM_OTA
+#include "mbedtls/md.h"
+#endif
 
 // A server that stops sending, or trickles, doesn't hold the update slot (and
 // the setup operation waiting on its result): one socket read of the body
@@ -283,6 +295,12 @@ typedef struct {
     int64_t deadline_us;    // the whole download's
     bool in_body;           // the final response's body is being read
     int64_t progress_us;    // when the last body bytes came (HTTP_EVENT_ON_DATA)
+#if CONFIG_MUSE_PAM_OTA
+    bool has_pin;
+    uint8_t pin_sha256[32];
+    size_t pin_size;
+    ota_progress_cb progress_cb;
+#endif
 } ota_ctx_t;
 
 // Parse a leading "[v]MAJOR.MINOR.PATCH" into three components. Non-numeric
@@ -585,6 +603,12 @@ static void ota_task(void *arg) {
     const esp_partition_t *target = NULL;
     esp_ota_handle_t update = 0;
     bool writing = false;
+#if CONFIG_MUSE_PAM_OTA
+    bool sha_active = false;
+    mbedtls_md_context_t sha_ctx;
+    size_t bytes_done = 0;
+    int last_pct = -1;
+#endif
     ota_result_t result = OTA_RESULT_FAILED;
     char msg[96] = "out of memory";
     char new_version[33] = "";   // printable, for logs and the report
@@ -690,18 +714,74 @@ static void ota_task(void *arg) {
         goto done;
     }
     writing = true;
+#if CONFIG_MUSE_PAM_OTA
+    if (ctx->has_pin) {
+        mbedtls_md_init(&sha_ctx);
+        const mbedtls_md_info_t *md = mbedtls_md_info_from_type(MBEDTLS_MD_SHA256);
+        if (!md || mbedtls_md_setup(&sha_ctx, md, 0) != 0 || mbedtls_md_starts(&sha_ctx) != 0) {
+            mbedtls_md_free(&sha_ctx);
+            snprintf(msg, sizeof(msg), "could not initialize sha256");
+            goto done;
+        }
+        sha_active = true;
+    }
+#endif
     for (int n = head; n > 0; n = read_body(ctx, client, buf, OTA_CHUNK_BYTES)) {
+#if CONFIG_MUSE_PAM_OTA
+        if (ctx->has_pin && ctx->pin_size > 0 && (size_t)n > ctx->pin_size - bytes_done) {
+            snprintf(msg, sizeof(msg), "image larger than manifest size");
+            goto done;
+        }
+#endif
         err = esp_ota_write(update, buf, (size_t)n);
         if (err != ESP_OK) {
             snprintf(msg, sizeof(msg), "write failed: %s", esp_err_to_name(err));
             goto done;
         }
+#if CONFIG_MUSE_PAM_OTA
+        if (sha_active && mbedtls_md_update(&sha_ctx, (const unsigned char *)buf, (size_t)n) != 0) {
+            snprintf(msg, sizeof(msg), "sha256 update failed");
+            goto done;
+        }
+        bytes_done += (size_t)n;
+        if (ctx->progress_cb && ctx->pin_size > 0) {
+            int pct = (int)(((uint64_t)bytes_done * 100u) / (uint64_t)ctx->pin_size);
+            if (pct > 100) pct = 100;
+            if (pct != last_pct) {
+                last_pct = pct;
+                ctx->progress_cb(bytes_done, ctx->pin_size, ctx->user);
+            }
+        }
+#endif
         vTaskDelay(pdMS_TO_TICKS(1));   // yield between chunks
     }
     if (ctx->stop != OTA_STOP_NONE || !esp_http_client_is_complete_data_received(client)) {
         stop_reason(ctx, msg, sizeof(msg), "incomplete image received");
         goto done;
     }
+#if CONFIG_MUSE_PAM_OTA
+    if (ctx->has_pin) {
+        if (ctx->pin_size > 0 && bytes_done != ctx->pin_size) {
+            snprintf(msg, sizeof(msg), "image size mismatch");
+            goto done;
+        }
+        uint8_t digest[32];
+        if (!sha_active || mbedtls_md_finish(&sha_ctx, digest) != 0) {
+            snprintf(msg, sizeof(msg), "sha256 finish failed");
+            goto done;
+        }
+        mbedtls_md_free(&sha_ctx);
+        sha_active = false;
+        uint8_t diff = 0;
+        for (size_t i = 0; i < 32; i++) diff |= (uint8_t)(digest[i] ^ ctx->pin_sha256[i]);
+        if (diff != 0) {
+            ESP_LOGE(TAG, "SHA-256 mismatch against manifest; aborting before commit");
+            snprintf(msg, sizeof(msg), "checksum mismatch");
+            goto done;
+        }
+        ESP_LOGI(TAG, "SHA-256 matches manifest");
+    }
+#endif
 
     // The next boot holds this image to the health check (app.c), so record it
     // before the boot partition is switched.
@@ -724,6 +804,9 @@ static void ota_task(void *arg) {
     snprintf(msg, sizeof(msg), "applied");
 
 done:
+#if CONFIG_MUSE_PAM_OTA
+    if (sha_active) mbedtls_md_free(&sha_ctx);
+#endif
     if (writing) esp_ota_abort(update);
     if (client) esp_http_client_cleanup(client);
     free(buf);
@@ -761,6 +844,7 @@ static bool refuse_unless_https(const char *url, ota_status_cb cb, void *user) {
     return true;
 }
 
+#if CONFIG_HOMEHUB_OTA_ENABLED
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
     if (refuse_by_policy(url, cb, user)) return;
     if (refuse_unless_https(url, cb, user)) return;
@@ -808,6 +892,93 @@ void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
         }
     }
 }
+#else
+void ota_start(const char *url, bool force, ota_status_cb cb, void *user) {
+    (void)force;
+    if (refuse_by_policy(url, cb, user)) return;
+    if (cb) {
+        ota_event_t ev = {
+            .result = OTA_RESULT_SKIPPED,
+            .detail = "OTA disabled in this build",
+            .new_version = NULL,
+            .running_version = esp_app_get_description()->version,
+        };
+        cb(&ev, user);
+    }
+}
+#endif
+
+#if CONFIG_MUSE_PAM_OTA
+void ota_start_pinned(const char *url, const uint8_t expected_sha256[32],
+                      size_t expected_size, ota_status_cb cb,
+                      ota_progress_cb progress_cb, void *user) {
+    if (refuse_by_policy(url, cb, user)) return;
+    if (refuse_unless_https(url, cb, user)) return;
+    if (!url || !*url || !expected_sha256 || expected_size < 256u ||
+        expected_size > (4u * 1024u * 1024u)) {
+        if (cb) {
+            ota_event_t ev = {
+                .result = OTA_RESULT_FAILED,
+                .detail = "invalid pinned OTA parameters",
+                .running_version = esp_app_get_description()->version,
+            };
+            cb(&ev, user);
+        }
+        return;
+    }
+    ota_ctx_t *ctx = calloc(1, sizeof(*ctx));
+    if (ctx) {
+        ctx->url = strdup(url);
+        ctx->force = false;
+        ctx->cb = cb;
+        ctx->user = user;
+        ctx->has_pin = true;
+        memcpy(ctx->pin_sha256, expected_sha256, 32);
+        ctx->pin_size = expected_size;
+        ctx->progress_cb = progress_cb;
+    }
+    if (!ctx || !ctx->url) {
+        if (ctx) free(ctx);
+        if (cb) {
+            ota_event_t ev = {
+                .result = OTA_RESULT_FAILED,
+                .detail = "out of memory",
+                .running_version = esp_app_get_description()->version,
+            };
+            cb(&ev, user);
+        }
+        return;
+    }
+    if (!ota_claim(OTA_OWNER_WIFI)) {
+        bool wifi = ota_owner() == OTA_OWNER_WIFI;
+        free(ctx->url);
+        free(ctx);
+        if (cb) {
+            ota_event_t ev = {
+                .result = OTA_RESULT_FAILED,
+                .detail = wifi ? "busy: a Wi-Fi update is running"
+                               : "busy: a Bluetooth update is running",
+                .running_version = esp_app_get_description()->version,
+            };
+            cb(&ev, user);
+        }
+        return;
+    }
+    if (xTaskCreate(ota_task, "ota", 16384, ctx, 5, NULL) != pdPASS) {
+        ota_release(OTA_OWNER_WIFI);
+        free(ctx->url);
+        free(ctx);
+        if (cb) {
+            ota_event_t ev = {
+                .result = OTA_RESULT_FAILED,
+                .detail = "could not start ota task",
+                .running_version = esp_app_get_description()->version,
+            };
+            cb(&ev, user);
+        }
+    }
+}
+#endif
 
 #if CONFIG_HOMEHUB_OTA_BOOT
 // The OTA boot (ota.h): a remote update restarts and runs first thing in the

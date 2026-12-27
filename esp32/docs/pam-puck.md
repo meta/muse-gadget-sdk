@@ -76,9 +76,117 @@ python tools/muse/monitor.py PORT 30
 
 Confirm the boot log, audio and connection, then test tap-to-call, hold-to-note,
 side chat, Wi-Fi and Settings. To roll back, write the backed-up app to the
-same confirmed slot, again without erasing NVS. A future fork-hosted OTA needs
-its own authenticated distribution and compatibility/rollback design; this
-profile provides no OTA hosting or update path.
+same confirmed slot, again without erasing NVS.
+
+## Fork-hosted OTA updates
+
+The `pam-puck` profile keeps `CONFIG_HOMEHUB_OTA_ENABLED` disabled so Link
+setup `ota_url`, Link BLE `device.ota`, and `app_start_remote_ota` stay
+refused/skipped and a stock image cannot overwrite this build. Instead,
+`CONFIG_MUSE_PAM_OTA=y` compiles the shared `main/ota.c` engine with a
+separate pinned entry point (`ota_start_pinned`) that fetches firmware only
+from the fork's GitHub Releases manifest:
+
+- Manifest URL (hardcoded):
+  `https://github.com/utsavdotpro/muse-gadget-sdk/releases/latest/download/pam-puck-manifest.json`
+- Allowed binary URL prefix:
+  `https://github.com/utsavdotpro/muse-gadget-sdk/releases/`
+- HTTPS only, including redirects (max 5; any downgrade off HTTPS is refused).
+- Manifest size capped at 4 KiB; strict schema v1 validation (`schema == 1`,
+  `board == muse-gadget-waveshare-s3-175c`, valid 64-hex `sha256`, `size` within
+  the 4 MiB OTA slot, `url` ends with `/<file>`).
+- Streaming SHA-256 and exact byte size are verified **before**
+  `esp_ota_set_boot_partition()` commits the update; existing `esp_ota_end()`
+  and image header/model checks stay active.
+
+### Bootstrap once over USB
+
+A puck running an older build with OTA disabled cannot check for updates yet.
+Flash the first `CONFIG_MUSE_PAM_OTA=y` build once over USB (app-only, into
+the confirmed boot slot, without erasing NVS/files/`mg_queue`). Every release
+after that can be installed in one click from the puck.
+
+### Publish steps (Mac, no GitHub Actions)
+
+1. Merge the PR to `main` on `utsavdotpro/muse-gadget-sdk`.
+2. Activate ESP-IDF **v6.0.3** in a shell on the Mac.
+3. Run a local dry-run first (builds without any SDK-token fragment, checks
+   no token/Wi-Fi secrets are embedded, runs host tests, writes manifest and
+   renamed binary locally, uploads nothing):
+
+```sh
+python3 esp32/tools/publish_pam_puck.py
+```
+
+4. When ready to publish for real:
+
+```sh
+python3 esp32/tools/publish_pam_puck.py --publish
+```
+
+`--publish` refuses a dirty tree, refuses `HEAD != origin/main` (and refuses
+`--allow-non-main`), refuses any non-empty `CONFIG_GADGET_SDK_TOKEN`,
+`CONFIG_HOMEHUB_WIFI_SSID`, or `CONFIG_HOMEHUB_WIFI_PASSWORD`, refuses
+`CONFIG_HOMEHUB_OTA_ENABLED=y`, and refuses to overwrite an existing tag or
+release. Non-`--skip-build` runs cleanly wipe the dedicated
+`esp32/build-pam-puck-release` directory (guarded to stay inside `esp32/` with
+a `build-pam-puck` prefix and reject symlinks) so CMake never reuses a cached
+`PROJECT_VER`; the script also asserts the embedded binary version is not
+`.dirty` and ends with `+g<HEAD[:8]>` before writing any manifest or creating a
+release. Only the **latest** firmware release is kept in GitHub Releases so
+storage does not fill up: after the new release is created **and** both
+uploaded assets (`pam-puck-<sanitized-version>.bin` with matching size and
+non-empty `pam-puck-manifest.json`) are verified present, `--publish` deletes
+all older `pam-puck-*` releases and their tags (`--cleanup-tag`). Older
+releases are never deleted before the new upload is verified, and any cleanup
+failure is reported loudly as an error. Dry-run prints which older
+`pam-puck-*` releases would be deleted without deleting anything. Because
+GitHub Releases rewrites `+` to `.` in uploaded asset names, the tag and `.bin`
+filename sanitize `+` to `-` (for example `1.0.0+g7c00e7ea` ->
+`pam-puck-1.0.0-g7c00e7ea.bin`), while `manifest.version` keeps the exact
+embedded `esp_app_desc_t.version`.
+
+Because no older release archive is kept, rolling back to an older firmware
+build means checking out and republishing that commit (or flashing it over
+USB). No backend or Railway service is used; GitHub Releases alone serves the
+manifest and firmware binary.
+
+### One-click update on the puck
+
+1. Open **Settings > About**. The **FW** row shows the running version
+   (5 taps on **FW** still enables developer mode).
+2. Tap **Check for update** right below **FW** (no auto-check or auto-install).
+3. States: `Checking...` -> `Up to date <version>` or
+   `Update <version> - tap to install`.
+4. Tap again to install (`Downloading... <pct>%` -> `Rebooting...`). On battery
+   below 30% without USB power, the puck refuses to start the install with a
+   plain message. Any error shows a plain reason with `tap to retry`.
+
+### Interrupted updates, rollback, and preserved data
+
+- OTA writes only the inactive app slot (`ota_0` or `ota_1` in
+  `partitions_muse.csv`). `nvs`, `files`, and `mg_queue` are untouched, so
+  Wi-Fi, token, settings, avatar pack, and offline voice-note queue persist.
+- Power loss or network interruption during download leaves the boot partition
+  unchanged, so the old firmware still boots.
+- After a committed update, the new image boots `PENDING_VERIFY`.
+  `ota_verify_task` in `main/app.c` waits up to 300 s for the control
+  WebSocket (`noise_ctrl_is_connected()`): if healthy, it marks the image valid
+  and cancels rollback; otherwise it calls
+  `esp_ota_mark_app_invalid_rollback_and_reboot()` to revert automatically.
+
+### Security warning and trust anchor
+
+- **Public assets / no embedded tokens:** GitHub Releases on the public fork
+  are world-readable. Never build a published release with a token fragment;
+  `publish_pam_puck.py` refuses any build with a non-empty SDK token or Wi-Fi
+  credentials. The device token lives in NVS and takes precedence.
+- **Trust anchor:** TLS certificate verification (`esp_crt_bundle_attach`) +
+  hardcoded repository URL + manifest SHA-256 pinning. Note that the
+  repository's `dev_signing_key.pem` is **public** (`CONFIG_HOMEHUB_DEV_BUILD=y`),
+  so the RSA app signature alone is **not** a trust anchor. Private-key
+  signing is a future owner decision; no private key is generated or committed
+  here.
 
 ## Pam work status
 

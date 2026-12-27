@@ -702,3 +702,28 @@ bool muse_link_wifi_proxy_set(const char *ssid, const network_proxy_config_t *pr
 {
     return s_ops && s_ops->wifi_proxy_set && s_ops->wifi_proxy_set(ssid, proxy);
 }
+
+#if CONFIG_MUSE_PAM_OTA
+void muse_link_pam_ota_status(muse_pam_ota_status_t *out)
+{
+    if (!out) {
+        return;
+    }
+    if (s_ops && s_ops->pam_ota_status) {
+        s_ops->pam_ota_status(out);
+    } else {
+        memset(out, 0, sizeof(*out));
+        out->progress_pct = -1;
+    }
+}
+
+bool muse_link_pam_ota_check(void)
+{
+    return s_ops && s_ops->pam_ota_check && s_ops->pam_ota_check();
+}
+
+bool muse_link_pam_ota_install(void)
+{
+    return s_ops && s_ops->pam_ota_install && s_ops->pam_ota_install();
+}
+#endif

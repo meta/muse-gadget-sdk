@@ -18,6 +18,11 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
+
+#if defined(__has_include) && __has_include("sdkconfig.h")
+#include "sdkconfig.h"
+#endif
 
 typedef enum {
     OTA_RESULT_APPLIED,   // written + verified; device will reboot shortly
@@ -41,6 +46,7 @@ typedef struct {
 // task before reboot on success. No more work/retries follow FAILED or SKIPPED.
 // `user` is the pointer passed to ota_start (caller-owned).
 typedef void (*ota_status_cb)(const ota_event_t *ev, void *user);
+typedef void (*ota_progress_cb)(size_t done, size_t total, void *user);
 
 // Whether this build accepts OTA updates (CONFIG_HOMEHUB_OTA_ENABLED).
 bool ota_is_enabled(void);
@@ -90,6 +96,15 @@ ota_owner_t ota_owner(void);
 // opened. A download that gets no bytes for 30 s, or isn't done in 10
 // minutes, is FAILED ("download stalled..." / "download took longer...").
 void ota_start(const char *url, bool force, ota_status_cb cb, void *user);
+
+#if CONFIG_MUSE_PAM_OTA
+// Pam puck fork-hosted OTA entry point: reuses the shared ota.c engine with a
+// mandatory SHA-256 pin and exact expected byte size verified BEFORE
+// esp_ota_set_boot_partition(). Never enabled by CONFIG_HOMEHUB_OTA_ENABLED.
+void ota_start_pinned(const char *url, const uint8_t expected_sha256[32],
+                      size_t expected_size, ota_status_cb cb,
+                      ota_progress_cb progress_cb, void *user);
+#endif
 
 // For a product's remote update command (app_start_remote_ota). Rather than
 // downloading alongside the running session, keeps the request in RAM that

@@ -38,6 +38,8 @@ set(GADGET_SRCS
     "stack_monitor.c"
     "bug_report.c"
     "ota.c"
+    "pam_ota_core.c"
+    "pam_ota.c"
     "image_fetch.c"
     "session_image.c"
     "sound_play.c"

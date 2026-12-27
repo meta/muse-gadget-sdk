@@ -84,6 +84,9 @@
 #if CONFIG_MUSE_GATT_DBHASH
 #include "gatt_dbhash.h"
 #endif
+#if CONFIG_MUSE_PAM_OTA
+#include "pam_ota.h"
+#endif
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 #include "mg_ble.h"
 
@@ -589,6 +592,11 @@ static const muse_link_ops_t s_ops = {
     .face_pick = mg_face_pick,
     .face_size_small = mg_face_size_small,
     .face_size_set = mg_face_size_set,
+#endif
+#if CONFIG_MUSE_PAM_OTA
+    .pam_ota_status = pam_ota_status,
+    .pam_ota_check = pam_ota_check,
+    .pam_ota_install = pam_ota_install,
 #endif
 };
 

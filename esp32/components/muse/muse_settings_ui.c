@@ -2964,12 +2964,75 @@ static void build_pass_lock_page(lv_obj_t *tile)
 /* ---------- About ---------- */
 
 static lv_obj_t *s_about_fw, *s_about_id, *s_about_model, *s_about_note;
+#if CONFIG_MUSE_PAM_OTA
+static lv_obj_t *s_about_update_btn, *s_about_update_lbl;
+static bool s_about_update_batt_warn;
+#endif
 static const char *about_hint(void)
 {
     return muse_settings_developer() ? "Muse Gadgets. Developer mode is on." : "Muse Gadgets. Tap FW five times for developer mode.";
 }
 
 static void on_about_fw(lv_event_t *e);
+#if CONFIG_MUSE_PAM_OTA
+static void on_about_update(lv_event_t *e)
+{
+    (void)e;
+    muse_pam_ota_status_t st;
+    muse_link_pam_ota_status(&st);
+    if (st.state == MUSE_PAM_OTA_CHECKING ||
+        st.state == MUSE_PAM_OTA_DOWNLOADING ||
+        st.state == MUSE_PAM_OTA_REBOOTING) {
+        return;
+    }
+    if (st.state == MUSE_PAM_OTA_AVAILABLE) {
+        muse_power_t p = muse_state_power();
+        if (p.battery_pct >= 0 && !p.battery_pct_unknown && !p.usb && p.battery_pct < 30) {
+            s_about_update_batt_warn = true;
+            set_text(s_about_note, "Low battery (<30%). Plug in USB to update.");
+            return;
+        }
+        s_about_update_batt_warn = false;
+        muse_link_pam_ota_install();
+        return;
+    }
+    s_about_update_batt_warn = false;
+    muse_link_pam_ota_check();
+}
+
+static void format_about_update(const muse_pam_ota_status_t *st, char *buf, size_t cap)
+{
+    switch (st->state) {
+    case MUSE_PAM_OTA_IDLE:
+        snprintf(buf, cap, "Check for update");
+        break;
+    case MUSE_PAM_OTA_CHECKING:
+        snprintf(buf, cap, "Checking...");
+        break;
+    case MUSE_PAM_OTA_UP_TO_DATE:
+        snprintf(buf, cap, "Up to date %s",
+                 st->running_version[0] ? st->running_version : esp_app_get_description()->version);
+        break;
+    case MUSE_PAM_OTA_AVAILABLE:
+        snprintf(buf, cap, "Update %s - tap to install", st->available_version);
+        break;
+    case MUSE_PAM_OTA_DOWNLOADING:
+        if (st->progress_pct >= 0) {
+            snprintf(buf, cap, "Downloading... %d%%", st->progress_pct);
+        } else {
+            snprintf(buf, cap, "Downloading...");
+        }
+        break;
+    case MUSE_PAM_OTA_REBOOTING:
+        snprintf(buf, cap, "Rebooting...");
+        break;
+    case MUSE_PAM_OTA_ERROR:
+        snprintf(buf, cap, "%s - tap to retry",
+                 st->detail[0] ? st->detail : "Update failed");
+        break;
+    }
+}
+#endif
 
 static void build_about_page(lv_obj_t *tile)
 {
@@ -2979,6 +3042,19 @@ static void build_about_page(lv_obj_t *tile)
     s_about_fw = info_row(list, "FW");
     lv_obj_add_flag(lv_obj_get_parent(s_about_fw), LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(lv_obj_get_parent(s_about_fw), on_about_fw, LV_EVENT_CLICKED, NULL);
+#if CONFIG_MUSE_PAM_OTA
+    s_about_update_btn = card(list, true);
+    lv_obj_set_height(s_about_update_btn, LV_SIZE_CONTENT);
+    lv_obj_set_style_min_height(s_about_update_btn, 48, 0);
+    lv_obj_set_style_pad_ver(s_about_update_btn, 10, 0);
+    lv_obj_set_flex_align(s_about_update_btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    s_about_update_lbl = label(s_about_update_btn, &lv_font_montserrat_16, COLOR_ACCENT, "Check for update");
+    lv_obj_set_width(s_about_update_lbl, lv_pct(100));
+    lv_label_set_long_mode(s_about_update_lbl, LV_LABEL_LONG_MODE_WRAP);
+    lv_obj_set_style_text_align(s_about_update_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_add_event_cb(s_about_update_btn, on_about_update, LV_EVENT_CLICKED, NULL);
+    s_about_update_batt_warn = false;
+#endif
     s_about_id = info_row(list, "ID");
     s_about_reset = info_row(list, "Last reset");
     s_about_note = note(list, about_hint());
@@ -2989,6 +3065,26 @@ static void tick_about(void)
 {
     set_text(s_about_model, muse_board->name);
     set_text(s_about_fw, esp_app_get_description()->version);
+#if CONFIG_MUSE_PAM_OTA
+    if (s_about_update_lbl) {
+        muse_pam_ota_status_t st;
+        muse_link_pam_ota_status(&st);
+        char upd[140];
+        format_about_update(&st, upd, sizeof(upd));
+        set_text(s_about_update_lbl, upd);
+        uint32_t col = st.state == MUSE_PAM_OTA_ERROR ? COLOR_DANGER
+                     : st.state == MUSE_PAM_OTA_UP_TO_DATE ? COLOR_TEXT
+                     : COLOR_ACCENT;
+        muse_theme_set_style_text_color(s_about_update_lbl, lv_color_hex(col), 0);
+        if (s_about_update_batt_warn && !s_fw_taps) {
+            muse_power_t p = muse_state_power();
+            if (p.usb || p.battery_pct < 0 || p.battery_pct_unknown || p.battery_pct >= 30) {
+                s_about_update_batt_warn = false;
+                set_text(s_about_note, about_hint());
+            }
+        }
+    }
+#endif
     muse_ble_status_t b;
     muse_ble_status(&b);
     set_text(s_about_id, b.name);
@@ -3489,6 +3585,10 @@ static void forget_controls(lv_obj_t *p)
 {
     if (p == s_aboutp) {
         s_about_fw = s_about_note = NULL;
+#if CONFIG_MUSE_PAM_OTA
+        s_about_update_btn = s_about_update_lbl = NULL;
+        s_about_update_batt_warn = false;
+#endif
         s_fw_taps = 0;
     } else if (p == s_dev) {
         s_dev_sw = s_dev_tests = NULL;
@@ -4079,6 +4179,9 @@ static void build_tests_page(lv_obj_t *tile)
 static void on_about_fw(lv_event_t *e)
 {
     (void)e;
+#if CONFIG_MUSE_PAM_OTA
+    s_about_update_batt_warn = false;
+#endif
     int64_t now = esp_timer_get_time();
     s_fw_taps = s_fw_tap_us && now - s_fw_tap_us < 1500000 ? s_fw_taps + 1 : 1;
     s_fw_tap_us = now;

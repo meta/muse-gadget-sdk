@@ -71,6 +71,26 @@ typedef struct {
 /* Longest host name the device's control session may use (its buffer is 256). */
 #define MUSE_DEVICE_HOST_MAX 255
 
+#if CONFIG_MUSE_PAM_OTA
+typedef enum {
+    MUSE_PAM_OTA_IDLE = 0,
+    MUSE_PAM_OTA_CHECKING,
+    MUSE_PAM_OTA_UP_TO_DATE,
+    MUSE_PAM_OTA_AVAILABLE,
+    MUSE_PAM_OTA_DOWNLOADING,
+    MUSE_PAM_OTA_REBOOTING,
+    MUSE_PAM_OTA_ERROR,
+} muse_pam_ota_state_t;
+
+typedef struct {
+    muse_pam_ota_state_t state;
+    int progress_pct;               /* -1 indeterminate, 0..100 downloading */
+    char running_version[33];
+    char available_version[33];
+    char detail[96];
+} muse_pam_ota_status_t;
+#endif
+
 typedef struct {
     void (*wifi_status)(muse_wifi_status_t *out);
     void (*wifi_apply)(void);                     /* on/off or credentials changed */
@@ -147,6 +167,11 @@ typedef struct {
     void (*face_pick)(bool avatar);               /* the avatar face, or Pixel Muse */
     bool (*face_size_small)(void);                /* the avatar face's Size: Small, or Large */
     void (*face_size_set)(bool small);
+#if CONFIG_MUSE_PAM_OTA
+    void (*pam_ota_status)(muse_pam_ota_status_t *out);
+    bool (*pam_ota_check)(void);
+    bool (*pam_ota_install)(void);
+#endif
 } muse_link_ops_t;
 
 /* Pauses BLE advertising (setup's, or the companion's) while a Wi-Fi video
@@ -289,3 +314,9 @@ void muse_link_ble_apply(void);
  * Set queues a write on Link's internal-stack keeper; get polls its result. */
 int muse_link_wifi_proxy_get(const char *ssid, network_proxy_config_t *out);
 bool muse_link_wifi_proxy_set(const char *ssid, const network_proxy_config_t *proxy);
+
+#if CONFIG_MUSE_PAM_OTA
+void muse_link_pam_ota_status(muse_pam_ota_status_t *out);
+bool muse_link_pam_ota_check(void);
+bool muse_link_pam_ota_install(void);
+#endif

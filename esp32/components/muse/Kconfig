@@ -198,6 +198,18 @@ menu "Muse"
             been saved in NVS or provided by the phone/console. 420 minutes
             is Asia/Bangkok (UTC+7, no DST).
 
+    config MUSE_PAM_OTA
+        bool "One-click fork-hosted OTA updates on Pam puck (Settings > About)"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C && !HOMEHUB_OTA_ENABLED
+        depends on !MUSE_GADGET_BLE_AUDIO && !MUSE_UI_FREEINK
+        default n
+        help
+            Check and install firmware releases from the hardcoded GitHub
+            Releases manifest for utsavdotpro/muse-gadget-sdk on Settings >
+            About. Keeps CONFIG_HOMEHUB_OTA_ENABLED disabled so Link setup
+            ota_url, Link BLE device.ota, and app_start_remote_ota remain
+            refused/skipped.
+
     config MUSE_HONEYCOMB_ICONS
         bool "54 px Material icon masks for the round Settings honeycomb"
         depends on MUSE_ENABLED && !MUSE_UI_FREEINK
