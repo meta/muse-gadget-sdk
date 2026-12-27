@@ -325,6 +325,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | ESP32-C5 DevKitC-1 | Status light and button | `idf.py build` |
 | ESP32-C6 devkit without PSRAM | Status light and button | `tools/board.sh c6-nopsram build` |
 | Espressif ESP32-S3-DevKitC-1 | Status light and button | `tools/board.sh espressif-s3-devkitc-1 build` |
+| ESP32-S3 N16R8 dev board + INMP441 | Status light, push-to-talk voice notes (no speaker), opt-in "Hey Muse" wake word | `tools/board.sh esp32-s3-n16r8-inmp441 build` |
 | ideaspark ESP32 with 1.9" display | Status on screen, images | `tools/board.sh ideaspark build` |
 | [OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE](devices/olighker-esp32-aio-01-epd420-4c-muse.md) | Four-color e-paper status and images | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse build` |
 | Waveshare ESP32-C6-LCD-1.47 | Status on screen, images | `tools/board.sh waveshare-c6-lcd-147 build` |
@@ -367,6 +368,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | M5Stack Cardputer ADV (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-adv` |
 | M5Stack Cardputer v1.1 (experimental) | UI, GO/Space push-to-talk with text replies, Esc/Enter/arrow menu controls | `tools/muse/board.sh build cardputer-v11` |
 | M5Stack AtomS3 + Atomic Voice Base (experimental) | UI, front-button push-to-talk, voice notes with text replies | `tools/muse/board.sh build atoms3` |
+| M5Stack Atom VoiceS3R | Headless UI, front-button live calls and voice notes | `tools/muse/board.sh build voices3r` |
 | M5Stack StickS3 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack StopWatch | UI, push-to-talk, settings, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | M5Stack TriviaPOD (experimental) | UI, touch, push-to-talk, settings; sleep, wake and battery unverified | `tools/muse/board.sh build triviapod` |
@@ -744,7 +746,6 @@ their upstream licenses:
 
 - [`components/minimp3/include/minimp3.h`](components/minimp3), the MP3
   decoder, is CC0-1.0. See [`components/minimp3/LICENSE`](components/minimp3/LICENSE).
-  One table row is ours: [`components/minimp3/README.md`](components/minimp3/README.md) says which.
 - [`components/muse/muse_icons_gen.h`](components/muse/muse_icons_gen.h), the
   Muse Gadgets standard icons (Call, Speaker, mic and the rest), are Google's
   Material Icons glyphs, Apache-2.0, generated from the Material Icons set.
@@ -836,7 +837,7 @@ their upstream licenses:
   button-menu fonts, are subsets of GNU Unifont (SIL OFL 1.1, or GPL-2.0+ with
   the font embedding exception; see
   [`LICENSE-unifont.txt`](components/muse/fonts/LICENSE-unifont.txt)), Noto
-  Sans SC and Noto Sans KR (SIL OFL 1.1; see
+  Sans SC, Noto Sans TC and Noto Sans KR (SIL OFL 1.1; see
   [`LICENSE-noto-cjk.txt`](components/muse/fonts/LICENSE-noto-cjk.txt)) and
   Montserrat Medium (SIL OFL 1.1), and its `fonts/type/` subsets of Montserrat
   Medium and SemiBold (SIL OFL 1.1; see
