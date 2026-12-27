@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="466" height="510" viewBox="0 0 466 510">
+  <rect width="466" height="510" fill="#222"/>
+  <circle cx="233" cy="233" r="233" fill="#000"/>
+  <g font-family="sans-serif" text-anchor="middle">
+    <path d="M233 0v466M0 233h466" stroke="#45404f" stroke-width="2"/>
+    <g fill="#fff" font-size="20">
+      <text x="145" y="96">Example item</text>
+      <text x="321" y="96">Example item</text>
+      <text x="145" y="272">Example item</text>
+      <text x="321" y="272">Example item</text>
+    </g>
+    <circle cx="222" cy="222" r="6" fill="#8bc4ff"/>
+    <circle cx="244" cy="222" r="6" fill="#ffd184"/>
+    <circle cx="222" cy="244" r="6" fill="#a2e2ad"/>
+    <circle cx="244" cy="244" r="6" fill="#ffa4a4"/>
+    <text x="233" y="493" fill="#fff" font-size="16">MOCK — EXAMPLE DATA</text>
+  </g>
+</svg>

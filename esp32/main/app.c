@@ -57,6 +57,9 @@
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
 #endif
+#if CONFIG_MUSE_PAM_WORK_STATUS
+#include "muse_work_status.h"
+#endif
 #include "token_fp.h"
 #include "config_store.h"
 #include "owner_data.h"
@@ -5179,6 +5182,9 @@ static bool safe_mode_refuses(const char *command) {
 static cJSON *on_ws_command(
     const char *command, cJSON *params, const char *request_id,
     noise_ctrl_session_generation_t session_generation) {
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    uint32_t work_epoch = muse_work_status_epoch();
+#endif
 #if CONFIG_MUSE_BOOTGUARD_SAFE_LINK_QUIET
     if (safe_mode_refuses(command)) {
         return command_error("safe_mode", "SAFE mode: the Link's commands are off until it restarts normally");
@@ -5207,6 +5213,19 @@ static cJSON *on_ws_command(
 #if CONFIG_MUSE_WASM_APPS
     if (muse_apps_handles(command)) {
         return muse_apps_command(command, params, request_id, session_generation);
+    }
+#endif
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    if (strcmp(command, "pam.work_status") == 0) {
+        cJSON *items = cJSON_GetObjectItem(params, "items_json");
+        if (!cJSON_IsString(items) || !items->valuestring ||
+            noise_ctrl_session_live() != noise_ctrl_session_live_of(session_generation) ||
+            !muse_work_status_receive(items->valuestring, work_epoch)) {
+            return command_error("invalid_params", "Invalid work status or expired session");
+        }
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
     }
 #endif
 #if CONFIG_HOMEHUB_DISPLAY_COMMANDS

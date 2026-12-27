@@ -24,6 +24,8 @@ void muse_avatar_motion_enable(bool enabled);
  * waits, bounded, for the worker to stop and blocks restarts until every
  * true is paired with a false. */
 bool muse_avatar_motion_yield(bool yield);
+/* Start a counted yield without waiting; pair with yield(false). */
+void muse_avatar_motion_yield_start(void);
 /* Whether a clip yielding, and then letting its kept frame go, would leave
  * need bytes of PSRAM free that aren't free now: a caller that can't fit
  * otherwise yields only then, so a clip isn't stopped for what still

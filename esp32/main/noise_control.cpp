@@ -2232,6 +2232,15 @@ static char *build_register_json(void) {
                 " Also returns structured capabilities: board, devices and WASM API discovery."
 #endif
                 , nullptr, nullptr);
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    cJSON *work_required = cJSON_CreateObject();
+    cJSON_AddItemToObject(work_required, "items_json",
+                          string_param("JSON array of up to four {title,status} objects. Status is "
+                                       "in_progress, waiting_for_utsav, done or blocked."));
+    add_command(commands, "pam.work_status",
+                "Replace the puck's work grid. Send the full current list and refresh at least every 60 seconds.",
+                work_required, nullptr);
+#endif
 #if CONFIG_HOMEHUB_TUNNEL && !CONFIG_MUSE_GADGET_BLE_STANDALONE
     // Offered only where app.c handles it: a BLE-only gadget has no network to scan.
     add_command(commands, "device.discover",

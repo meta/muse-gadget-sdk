@@ -53,6 +53,9 @@
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
 #include "muse_review.h"
 #endif
+#if CONFIG_MUSE_PAM_WORK_STATUS
+#include "muse_work_status.h"
+#endif
 
 static const char *TAG = "muse";
 
@@ -98,6 +101,9 @@ static void on_setting(muse_setting_t what)
         muse_ble_apply();
         break;
     case MUSE_SETTING_SERVER:
+#if CONFIG_MUSE_PAM_WORK_STATUS
+        muse_work_status_forget();
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC
         muse_avatar_pairing_changed();
 #elif CONFIG_MUSE_PIXEL_AVATAR
@@ -115,6 +121,9 @@ static void on_setting(muse_setting_t what)
 
 void muse_account_forget(void)
 {
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    muse_work_status_forget();
+#endif
     muse_voice_notes_forget();   /* a note saved for the last account never goes to the next */
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
     muse_review_forget();        /* nor does its latest reply show */

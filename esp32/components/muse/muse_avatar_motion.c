@@ -154,6 +154,7 @@ void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32])
     if(old)release_frame(&old->view);
 }
 void muse_avatar_motion_enable(bool enabled) { atomic_store(&s_enabled,enabled); if(!enabled) {atomic_store(&s_want,-1);publish(NULL);} else {atomic_store(&s_failed,false);atomic_store(&s_retry_after,0);} }
+void muse_avatar_motion_yield_start(void) { atomic_fetch_add(&s_yields,1); }
 bool muse_avatar_motion_yield(bool yield) {
     /* Counted: the identity probe and the sync worker can overlap, and one
      * finishing must not restart playback under the other. */
@@ -162,7 +163,7 @@ bool muse_avatar_motion_yield(bool yield) {
         while(held && !atomic_compare_exchange_weak(&s_yields,&held,held-1)) {}
         return true;
     }
-    atomic_fetch_add(&s_yields,1);
+    muse_avatar_motion_yield_start();
     /* The worker checks between pictures and in its pauses; a decode in
      * flight finishes first. Bounded: sync proceeds either way. */
     for(int i=0;i<300 && atomic_load(&s_running);i++) vTaskDelay(pdMS_TO_TICKS(10));

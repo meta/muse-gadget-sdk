@@ -222,6 +222,18 @@ int main(void) {{
         model = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']
         self.assertEqual(self.registrations(["-DCONFIG_HOMEHUB_TUNNEL=1", *model], node_id=""), ["refused"])
 
+    def test_pam_work_status_fits_puck_registration(self) -> None:
+        flags = ["-DCONFIG_HOMEHUB_TUNNEL=1", "-DCONFIG_HOMEHUB_NET_FORWARD=1",
+                 "-DCONFIG_HOMEHUB_LED_BACKEND_MUSE=1", "-DCONFIG_HOMEHUB_DISPLAY_COMMANDS=1",
+                 "-DCONFIG_MUSE_SOUND_PLAY=1", "-DCONFIG_MUSE_PAM_WORK_STATUS=1",
+                 '-DCONFIG_MUSE_DEVICE_MODEL_ID="pam-puck"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Pam Puck"']
+        rows = self.registrations(flags, "n" * 31, "d" * 31, ssid='\\"' * 32)
+        for row in rows:
+            commands = json.loads(row)["params"]["commands_v2"]
+            self.assertIn("pam.work_status", commands)
+            self.assertEqual(set(commands["pam.work_status"]["required"]), {"items_json"})
+            self.assertLessEqual(len(row) + 5, REGISTER_LIMIT)
+
     def test_register_describes_the_device(self) -> None:
         model = ['-DCONFIG_MUSE_DEVICE_MODEL_ID="acme-lamp"', '-DCONFIG_MUSE_DEVICE_MODEL_NAME="Acme Lamp"']
         params = json.loads(self.registrations([

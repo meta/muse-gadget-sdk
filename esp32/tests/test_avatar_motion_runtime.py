@@ -306,9 +306,13 @@ int main(int argc,char **argv) {
         assert(!muse_avatar_motion_frees(free_now) && muse_avatar_motion_frees(free_now+frame));
         assert(!muse_avatar_motion_frees(free_now+frame+1));
         assert(!muse_avatar_motion_drop_frame());   /* not without a yield */
+        muse_avatar_motion_yield_start();
+        assert(atomic_load(&s_yields)==1);
         assert(muse_avatar_motion_yield(true) && muse_avatar_motion_drop_frame());
         assert(!s_frame && !allocations && heap_caps_get_free_size(0)==free_now+frame);
         assert(muse_avatar_motion_yield(false));
+        assert(atomic_load(&s_yields)==1 && muse_avatar_motion_yield(false));
+        assert(!atomic_load(&s_yields));
         puts("PASS a kept frame is room a yield gives");return 0;
     }
     if(scenario==17) {

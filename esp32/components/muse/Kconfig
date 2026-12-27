@@ -111,6 +111,16 @@ menu "Muse"
             still stops the clip worker first, as a video view opening does.
             Off by default: listening and speaking pause decoding, as before.
 
+    config MUSE_LONG_VOICE_NOTE
+        bool "Grow buffered voice notes to 30 seconds"
+        depends on MUSE_VOICE_SESSION && MUSE_AVATAR_ANIMATIONS && MUSE_BOARD_WAVESHARE_S3_175C
+        depends on !MUSE_VOICE_NOTE_TOGGLE && !MUSE_WAKEWORD_ENABLE
+        default n
+        help
+            Capture into a small initial buffer while yielding avatar playback,
+            then grow the buffer only when PSRAM headroom permits. Notes may
+            stop earlier under memory pressure.
+
     config MUSE_AVATAR_ANIMATIONS_PACK
         string "Clip pack built into the app (development)"
         depends on MUSE_AVATAR_ANIMATIONS
@@ -140,6 +150,15 @@ menu "Muse"
             Swipe right from Main to reread the latest received answer.
             Keeps up to 32 KiB in PSRAM until reboot; receiver message slots
             use 256 KiB. No conversation text is written to flash.
+
+    config MUSE_PAM_WORK_STATUS
+        bool "Pam work status page"
+        depends on MUSE_LATEST_REPLY && MUSE_BOARD_WAVESHARE_S3_175C
+        depends on !MUSE_GADGET_BLE_AUDIO && !MUSE_UI_FREEINK
+        default n
+        help
+            Add a round-safe page showing up to four work items sent by the
+            connected VM. The page marks the age of the last received update.
 
     config MUSE_SETTINGS_RESTART_HOOKS
         bool "The firmware reports the last reset and restarts for Settings"

@@ -30,6 +30,9 @@
 #if CONFIG_MUSE_LATEST_REPLY
 #include "muse_latest_reply.h"
 #endif
+#if CONFIG_MUSE_PAM_WORK_STATUS
+#include "muse_work_status.h"
+#endif
 
 #include <stdatomic.h>
 #include "muse_options_ui.h"
@@ -265,6 +268,9 @@ bool muse_ui_volume_swiping(void)
 }
 static lv_obj_t *s_settings;
 static lv_obj_t *s_status;     /* the Status page, one swipe right of the home */
+#if CONFIG_MUSE_PAM_WORK_STATUS
+static lv_obj_t *s_work_status;
+#endif
 /* Page dots, at most: the latest reply (CONFIG_MUSE_LATEST_REPLY), Status
  * (the v1.0 home), the face or home, Settings; s_ndots of them are made. */
 #define PAGE_DOTS 4
@@ -2829,10 +2835,15 @@ static void build_screen(void)
          * home, Status between it and the home. */
         muse_latest_reply_build(s_tv, caption_font_for);
         left_pages = true;
+#if CONFIG_MUSE_PAM_WORK_STATUS
+        s_work_status = muse_work_status_build(s_tv);
+        s_face = lv_tileview_add_tile(s_tv, 2, 0, LV_DIR_HOR);
+#else
         if (s_home) {
             s_status = lv_tileview_add_tile(s_tv, 1, 0, LV_DIR_HOR);
         }
         s_face = lv_tileview_add_tile(s_tv, s_home ? 2 : 1, 0, LV_DIR_HOR);
+#endif
 #else
         if (s_home) {
             /* Status <- swipe right - home - swipe left -> Settings. */
@@ -2853,7 +2864,11 @@ static void build_screen(void)
         muse_theme_set_style_bg_color(s_face, lv_color_black(), 0);
         lv_obj_set_style_bg_opa(s_face, LV_OPA_COVER, 0);
 #if CONFIG_MUSE_LATEST_REPLY
+#if CONFIG_MUSE_PAM_WORK_STATUS
+        s_settings = lv_tileview_add_tile(s_tv, 3, 0, LV_DIR_LEFT);
+#else
         s_settings = lv_tileview_add_tile(s_tv, s_home ? 3 : 2, 0, LV_DIR_LEFT);
+#endif
 #else
         s_settings = lv_tileview_add_tile(s_tv, s_home ? 2 : 1, 0, LV_DIR_LEFT);
 #endif
@@ -3763,7 +3778,11 @@ static void build_overlays(void)
 #else
     const int latest = 0;
 #endif
-    s_ndots = s_tv ? latest + (s_home ? 3 : 2) : 0;
+    s_ndots = s_tv ? latest + (s_home ? 3 : 2)
+#if CONFIG_MUSE_PAM_WORK_STATUS
+        + 1
+#endif
+        : 0;
     muse_home_geom_t dg;
     muse_home_geom(s_w, s_h, muse_board->round, muse_board->corner_px, &dg);
     for (int i = 0; i < s_ndots; i++) {
@@ -4112,16 +4131,28 @@ static void update_chrome(float now)
         bool locked = muse_passcode_ui_locked_face();   /* locked: no Status, Settings or menus */
         s_swipe_enabled = (!page || !subpage) && !muse_home_holding() && !call && !locked;
         update_tileview_swipe();   /* nor while the screen mic, a volume swipe or a toggled note holds it */
-        int dot = page ? s_ndots - 1 : active == s_face ? s_ndots - 2 : active == s_status ? s_ndots - 3 : 0;
+        bool work_page = false;
+#if CONFIG_MUSE_PAM_WORK_STATUS
+        work_page = active == s_work_status;
+#endif
+        int dot = page ? s_ndots - 1 : active == s_face ? s_ndots - 2 : active == s_status ? s_ndots - 3
+#if CONFIG_MUSE_PAM_WORK_STATUS
+            : active == s_work_status ? 1
+#endif
+            : 0;
+#if CONFIG_MUSE_PAM_WORK_STATUS
+        if (active == s_work_status) muse_work_status_tick();
+#endif
         bool bench = muse_home_bench_shown();   /* the "Bench" mark takes their place */
-        int shown = dot * 2 + (page && subpage) + (locked ? 8 : 0) + (bench ? 16 : 0);
+        int shown = dot * 2 + (page && subpage) + (locked ? 8 : 0) + (bench ? 16 : 0) + (work_page ? 32 : 0);
         if (shown != s_shown_page) {
             for (int i = 0; i < s_ndots; i++) {
                 muse_theme_set_style_bg_color(s_dots[i], lv_color_hex(i == dot ? COLOR_DOT_ON : COLOR_DOT_OFF), 0);
                 /* None on the Settings list either (the cards
                  * run to the bottom), nor on the locked face (its lock glyph
                  * takes their place, muse_home.c), nor while "Bench" shows. */
-                lv_obj_set_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN, (page && (subpage || s_home)) || locked || bench);
+                lv_obj_set_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN,
+                                (page && (subpage || s_home)) || locked || bench || work_page);
             }
             s_shown_page = shown;
         }
@@ -5063,6 +5094,10 @@ void muse_ui_page_name(char *buf, size_t n)
     } else if (lv_tileview_get_tile_active(s_tv) == muse_latest_reply_tile()) {
         strlcpy(buf, "latest_reply", n);
 #endif
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    } else if (lv_tileview_get_tile_active(s_tv) == s_work_status) {
+        strlcpy(buf, "work_status", n);
+#endif
     } else if (lv_tileview_get_tile_active(s_tv) != s_settings) {
         strlcpy(buf, "face", n);
     } else if (muse_settings_ui_in_subpage()) {
@@ -5721,6 +5756,10 @@ void muse_ui_goto(const char *page)
     lv_display_trigger_activity(NULL);   /* counts as a touch for the menu's 30 s close */
     if (!strcmp(page, "status") && s_status) {
         lv_tileview_set_tile(s_tv, s_status, LV_ANIM_OFF);
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    } else if (!strcmp(page, "work_status") && s_work_status) {
+        lv_tileview_set_tile(s_tv, s_work_status, LV_ANIM_OFF);
+#endif
     } else if (!strncmp(page, "settings", 8)) {
         lv_tileview_set_tile(s_tv, s_settings, LV_ANIM_OFF);
         muse_settings_ui_go_home();

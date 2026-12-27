@@ -1,0 +1,236 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# Licensed under the Apache License, Version 2.0.
+
+"""Exercise the actual work-status receiver and its freshness calculation."""
+
+import os
+import shlex
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class WorkStatusTest(unittest.TestCase):
+    def test_snapshot_validation_freshness_and_owner_change(self):
+        source = (ROOT / "components/muse/muse_work_status.c").read_text()
+        model = source[source.index("#define WORK_MAX"):source.index("static lv_obj_t *label")]
+        app = (ROOT / "main/app.c").read_text()
+        start = app.index('#if CONFIG_MUSE_PAM_WORK_STATUS\n    if (strcmp(command, "pam.work_status")')
+        handler = app[start:app.index("#endif", start) + len("#endif")]
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "cJSON.h"
+typedef int portMUX_TYPE;
+typedef int lv_obj_t;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(p) ((void)(p))
+#define portEXIT_CRITICAL(p) ((void)(p))
+static int64_t now;
+static int64_t esp_timer_get_time(void) { return now; }
+''' + model + r'''
+#define CONFIG_MUSE_PAM_WORK_STATUS 1
+static uint32_t live_session;
+static uint32_t noise_ctrl_session_live(void) { return live_session; }
+static uint32_t noise_ctrl_session_live_of(uint32_t generation) { return generation; }
+static cJSON *command_error(const char *code, const char *message) {
+    (void)code; (void)message;
+    cJSON *result = cJSON_CreateObject();
+    cJSON_AddBoolToObject(result, "ok", false);
+    return result;
+}
+static cJSON *handle(const char *command, cJSON *params, uint32_t session_generation) {
+    uint32_t work_epoch = muse_work_status_epoch();
+''' + handler + r'''
+    return NULL;
+}
+int main(void) {
+    (void)s_title; (void)s_dot; (void)s_stale; (void)s_stale_visible; (void)s_dot_color;
+    uint32_t owner = muse_work_status_epoch();
+    assert(!work_stale(false, 0, 120000000));
+    now = 1234567;
+    assert(muse_work_status_receive(
+        "[{\"title\":\"First\",\"status\":\"in_progress\"},"
+        "{\"title\":\"Second\",\"status\":\"waiting_for_utsav\"},"
+        "{\"title\":\"Third\",\"status\":\"done\"},"
+        "{\"title\":\"Fourth\",\"status\":\"blocked\"}]", owner));
+    assert(s_snapshot.received && s_snapshot.count == 4 && s_snapshot.received_us == now);
+    assert(!strcmp(s_snapshot.item[0].title, "First"));
+    assert(s_snapshot.item[0].state == WORK_PROGRESS && s_snapshot.item[1].state == WORK_WAITING);
+    assert(s_snapshot.item[2].state == WORK_DONE && s_snapshot.item[3].state == WORK_BLOCKED);
+    assert(!work_stale(true, now, now - 1));
+    assert(!work_stale(true, now, now + 119999999));
+    assert(work_stale(true, now, now + 120000000));
+    assert(!muse_work_status_receive("[{\"title\":\"bad\",\"status\":\"other\"}]", owner));
+    assert(!muse_work_status_receive("[{\"title\":\"bad\\nname\",\"status\":\"done\"}]", owner));
+    assert(!muse_work_status_receive("[{\"title\":\"\",\"status\":\"done\"}]", owner));
+    assert(!muse_work_status_receive(
+        "[{\"title\":\"1\",\"status\":\"done\"},{\"title\":\"2\",\"status\":\"done\"},"
+        "{\"title\":\"3\",\"status\":\"done\"},{\"title\":\"4\",\"status\":\"done\"},"
+        "{\"title\":\"5\",\"status\":\"done\"}]", owner));
+    assert(!muse_work_status_receive(
+        "[{\"title\":\"1234567890123456789012345678901234567890123456789012345678901234\","
+        "\"status\":\"done\"}]", owner));
+    assert(!muse_work_status_receive("[] trailing", owner));
+    assert(!muse_work_status_receive("{}", owner));
+    assert(s_snapshot.count == 4 && !strcmp(s_snapshot.item[0].title, "First"));
+    muse_work_status_forget();
+    assert(!s_snapshot.received && !s_snapshot.count);
+    assert(!muse_work_status_receive("[]", owner));
+    assert(muse_work_status_receive("[]", muse_work_status_epoch()));
+    assert(s_snapshot.received && !s_snapshot.count);
+    cJSON *params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "items_json", "[{\"title\":\"Live\",\"status\":\"done\"}]");
+    live_session = 17;
+    cJSON *result = handle("pam.work_status", params, 16);
+    assert(!cJSON_IsTrue(cJSON_GetObjectItem(result, "ok")) && !s_snapshot.count);
+    cJSON_Delete(result);
+    result = handle("pam.work_status", params, 17);
+    assert(cJSON_IsTrue(cJSON_GetObjectItem(result, "ok")));
+    assert(s_snapshot.count == 1 && !strcmp(s_snapshot.item[0].title, "Live"));
+    cJSON_Delete(result);
+    cJSON_Delete(params);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "status.c").write_text(code)
+            result = subprocess.run(
+                [*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(ROOT / "tests/link_fakes"), str(path / "status.c"),
+                 str(ROOT / "tests/link_fakes/cJSON.c"), "-o", str(path / "status")],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(path / "status")], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_quadrants_and_visible_freshness(self):
+        source = (ROOT / "components/muse/muse_work_status.c").read_text()
+        component = source[source.index("#define WORK_MAX"):]
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "cJSON.h"
+typedef int portMUX_TYPE;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(p) ((void)(p))
+#define portEXIT_CRITICAL(p) ((void)(p))
+static int64_t now;
+static int64_t esp_timer_get_time(void) { return now; }
+typedef int lv_font_t;
+static const lv_font_t lv_font_montserrat_16 = 16, lv_font_montserrat_20 = 20;
+typedef struct obj {
+    int x, y, w, h, flags, mode, radius;
+    unsigned expand;
+    uint32_t color;
+    char text[128];
+} lv_obj_t;
+typedef lv_obj_t lv_label_t;
+enum { LV_DIR_HOR = 1, LV_OPA_COVER = 255, LV_SCROLLBAR_MODE_OFF = 0,
+       LV_OBJ_FLAG_SCROLLABLE = 1, LV_OBJ_FLAG_CLICKABLE = 2, LV_OBJ_FLAG_HIDDEN = 4,
+       LV_LABEL_LONG_MODE_SCROLL_CIRCULAR = 3, LV_TEXT_ALIGN_CENTER = 1, LV_RADIUS_CIRCLE = 99 };
+static lv_obj_t objects[32];
+static unsigned allocated;
+static lv_obj_t *new_obj(void) { assert(allocated < 32); return &objects[allocated++]; }
+static lv_obj_t *lv_obj_create(lv_obj_t *p) { (void)p; return new_obj(); }
+static lv_obj_t *lv_label_create(lv_obj_t *p) { (void)p; return new_obj(); }
+static lv_obj_t *lv_tileview_add_tile(lv_obj_t *p, int x, int y, int dir) {
+    (void)p; (void)x; (void)y; (void)dir; return new_obj();
+}
+static void lv_obj_remove_style_all(lv_obj_t *o) { (void)o; }
+static void lv_obj_set_pos(lv_obj_t *o, int x, int y) { o->x=x; o->y=y; }
+static void lv_obj_set_size(lv_obj_t *o, int w, int h) { o->w=w; o->h=h; }
+static void lv_obj_set_width(lv_obj_t *o, int w) { o->w=w; }
+static void lv_obj_set_height(lv_obj_t *o, int h) { o->h=h; }
+static void lv_obj_set_y(lv_obj_t *o, int y) { o->y=y; }
+static void lv_obj_center(lv_obj_t *o) { (void)o; }
+static void lv_obj_set_style_bg_color(lv_obj_t *o, uint32_t c, int s) { (void)s; o->color=c; }
+static void lv_obj_set_style_bg_opa(lv_obj_t *o, int a, int s) { (void)o; (void)a; (void)s; }
+static void lv_obj_set_style_pad_all(lv_obj_t *o, int p, int s) { (void)o; (void)p; (void)s; }
+static void lv_obj_set_style_border_width(lv_obj_t *o, int p, int s) { (void)o; (void)p; (void)s; }
+static void lv_obj_set_style_text_color(lv_obj_t *o, uint32_t c, int s) { (void)o; (void)c; (void)s; }
+static void lv_obj_set_style_text_font(lv_obj_t *o, const lv_font_t *f, int s) { (void)o; (void)f; (void)s; }
+static void lv_obj_set_style_text_align(lv_obj_t *o, int a, int s) { (void)o; (void)a; (void)s; }
+static void lv_obj_set_style_radius(lv_obj_t *o, int r, int s) { (void)s; o->radius=r; }
+static void lv_obj_set_scrollbar_mode(lv_obj_t *o, int m) { (void)o; (void)m; }
+static void lv_obj_remove_flag(lv_obj_t *o, int f) { o->flags &= ~f; }
+static void lv_obj_add_flag(lv_obj_t *o, int f) { o->flags |= f; }
+static void lv_obj_set_flag(lv_obj_t *o, int f, bool set) {
+    if (set) lv_obj_add_flag(o, f); else lv_obj_remove_flag(o, f);
+}
+static void lv_label_set_long_mode(lv_obj_t *o, int mode) { o->mode=mode; o->expand=1; }
+static void lv_label_set_text(lv_obj_t *o, const char *s) { strcpy(o->text, s); }
+static const char *lv_label_get_text(lv_obj_t *o) { return o->text; }
+static uint32_t lv_color_black(void) { return 0; }
+static uint32_t lv_color_white(void) { return 0xffffff; }
+static uint32_t lv_color_hex(uint32_t c) { return c; }
+static int lv_font_get_line_height(const lv_font_t *font) { (void)font; return 22; }
+static const char *muse_lang_menu(const char *s) { return s; }
+static const lv_font_t *muse_lang_label_font(const char *s, const lv_font_t *f) { (void)s; return f; }
+void muse_work_status_tick(void);
+''' + component + r'''
+int main(void) {
+    lv_obj_t root = {0};
+    muse_work_status_build(&root);
+    assert(objects[1].w == 466 && objects[1].h == 466);
+    assert(objects[2].x == 232 && objects[2].h == 466);
+    assert(objects[3].y == 232 && objects[3].w == 466);
+    assert(!strcmp(s_title[0]->text, "Awaiting Pam"));
+    for (unsigned i=0; i<4; i++) {
+        lv_obj_t *t=s_title[i], *d=s_dot[i];
+        assert(t->mode == LV_LABEL_LONG_MODE_SCROLL_CIRCULAR && !t->expand);
+        assert(d->radius == LV_RADIUS_CIRCLE && d->w == 12 && d->h == 12);
+        assert(d->color == 0xb9b2ca && (s_stale[i]->flags & LV_OBJ_FLAG_HIDDEN));
+        for (int x=t->x; x<=t->x+t->w; x+=t->w)
+            for (int y=t->y; y<=t->y+t->h; y+=t->h)
+                assert((x-233)*(x-233)+(y-233)*(y-233) < 233*233);
+        assert(i%2 ? t->x > 233 : t->x+t->w < 233);
+        assert(i/2 ? t->y > 233 : t->y+t->h < 233);
+    }
+    assert(muse_work_status_receive("[{\"title\":\"A long title remains complete and scrolls inside its quadrant\","
+        "\"status\":\"in_progress\"},{\"title\":\"Waiting\",\"status\":\"waiting_for_utsav\"},"
+        "{\"title\":\"Finished\",\"status\":\"done\"},{\"title\":\"Blocked\",\"status\":\"blocked\"}]",
+        muse_work_status_epoch()));
+    muse_work_status_tick();
+    assert(!strcmp(s_title[0]->text, "A long title remains complete and scrolls inside its quadrant"));
+    assert(s_dot[0]->color == 0x8bc4ff && s_dot[1]->color == 0xffd184);
+    assert(s_dot[2]->color == 0xa2e2ad && s_dot[3]->color == 0xffa4a4);
+    now=119999999; muse_work_status_tick();
+    assert(s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN);
+    now=120000000; muse_work_status_tick();
+    assert(!(s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN));
+    assert(s_title[0]->y == 98 && s_title[0]->h == 110);
+    assert(muse_work_status_receive("[]", muse_work_status_epoch()));
+    muse_work_status_tick();
+    assert(!strcmp(s_title[0]->text, "No item") && s_dot[0]->color == 0xb9b2ca);
+    assert((s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN) && s_title[0]->y == 75);
+    muse_work_status_forget(); muse_work_status_tick();
+    assert(!strcmp(s_title[0]->text, "Awaiting Pam"));
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "status-ui.c").write_text(code)
+            result = subprocess.run(
+                [*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(ROOT / "tests/link_fakes"), str(path / "status-ui.c"),
+                 str(ROOT / "tests/link_fakes/cJSON.c"), "-o", str(path / "status-ui")],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(path / "status-ui")], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
