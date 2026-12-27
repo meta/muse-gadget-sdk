@@ -228,6 +228,13 @@ int main(int argc, char **argv) {
         assert(muse_presence_from_code("working") == MUSE_PRESENCE_BUSY);
         assert(muse_presence_from_code("waiting_for_subagents") == MUSE_PRESENCE_BUSY);
         assert(muse_presence_from_code("something_new") == MUSE_PRESENCE_BUSY);
+        assert(muse_activity_from_code(NULL) == MUSE_ACTIVITY_IDLE);
+        assert(muse_activity_from_code("working") == MUSE_ACTIVITY_WORKING);
+        assert(muse_activity_from_code("making_something") == MUSE_ACTIVITY_MAKING);
+        assert(muse_activity_from_code("waiting_for_subagents") == MUSE_ACTIVITY_WAITING);
+        assert(muse_activity_from_code("milestone_level_up") == MUSE_ACTIVITY_MILESTONE);
+        assert(muse_activity_from_code("needs_approval") == MUSE_ACTIVITY_IDLE);
+        assert(muse_activity_from_code("something_new") == MUSE_ACTIVITY_WORKING);
         uint32_t v = 0;
         muse_presence_t p = MUSE_PRESENCE_IDLE;
         char text[MUSE_PRESENCE_TEXT_MAX];

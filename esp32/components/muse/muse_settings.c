@@ -261,7 +261,11 @@ esp_err_t muse_settings_init(void)
     atomic_store(&s_theme_chosen, theme_chosen);
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_AVATAR_PERSONAL_FIRST
+    b = MUSE_AVATAR_PERSONAL;
+#else
     b = MUSE_AVATAR_BUILTIN;
+#endif
     load_u8("avatar_src_v1", &b);
     atomic_store(&s_avatar_source, b == MUSE_AVATAR_PERSONAL ? b : MUSE_AVATAR_BUILTIN);
 #endif

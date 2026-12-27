@@ -140,6 +140,28 @@ typedef enum {
     MUSE_PRESENCE_NO_CREDITS,
 } muse_presence_t;
 
+typedef enum {
+    MUSE_ACTIVITY_IDLE,
+    MUSE_ACTIVITY_WORKING,
+    MUSE_ACTIVITY_MAKING,
+    MUSE_ACTIVITY_WAITING,
+    MUSE_ACTIVITY_MILESTONE,
+} muse_activity_t;
+
+static inline muse_activity_t muse_activity_from_code(const char *code)
+{
+    if (!code || !code[0] || !strcmp(code, "online") || !strcmp(code, "idle") ||
+        !strcmp(code, "completed") || !strcmp(code, "failed") ||
+        !strcmp(code, "needs_approval") || !strcmp(code, "out_of_credits")) return MUSE_ACTIVITY_IDLE;
+    if (!strcmp(code, "making_something")) return MUSE_ACTIVITY_MAKING;
+    if (!strcmp(code, "waiting_for_subagents")) return MUSE_ACTIVITY_WAITING;
+    if (!strcmp(code, "milestone_level_up")) return MUSE_ACTIVITY_MILESTONE;
+    return MUSE_ACTIVITY_WORKING;
+}
+
+void muse_state_set_activity(muse_activity_t activity);
+muse_activity_t muse_state_activity(void);
+
 /* The server's label, already in the owner's language, kept to whole
  * characters ("Searching weather"; "" when it sent none). */
 #define MUSE_PRESENCE_TEXT_MAX 64

@@ -1216,6 +1216,9 @@ static void disconnect(const char *why)
     }
     s_connected = false;
     muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, nullptr);   /* not known again until the next subscribe */
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    muse_state_set_activity(MUSE_ACTIVITY_IDLE);
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
     cr_connection_gone();
 #endif
@@ -3219,6 +3222,9 @@ static void on_event(cJSON *line)
         }
         muse_presence_t presence = muse_presence_from_code(code);
         if (presence != MUSE_PRESENCE_UNKNOWN) {
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+            muse_state_set_activity(muse_activity_from_code(code));
+#endif
             muse_state_set_presence(presence, cJSON_GetStringValue(cJSON_GetObjectItem(payload, "activity_text")));
         }
     }

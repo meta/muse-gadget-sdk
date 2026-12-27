@@ -62,6 +62,16 @@ int main(void) {
     assert(out[4]==0xf800 && out[7]==0x001f && out[5]!=two[0] && out[5]!=two[1]);
     assert((out[5]&0xf800) && (out[5]&0x001f)); /* interpolated, rather than repeated square pixels */
     assert(two[0]==0xf800 && two[1]==0x001f); /* immutable input */
+    assert(muse_avatar_blit_alpha_cover(&image,NULL,4,MUSE_AVATAR_NEAREST,0,out,4,0,3,0,3));
+    assert(out[0]==0xf800 && out[3]==0x001f && out[12]==0xffff && out[15]==0xabcd);
+    muse_avatar_pixels_t portrait={src,2,3};
+    assert(muse_avatar_blit_alpha_cover(&portrait,NULL,4,MUSE_AVATAR_NEAREST,0,out,4,0,3,0,3));
+    assert(out[0]==0xf800 && out[3]==0x07e0 && out[12]==0x1234 && out[15]==0xabcd);
+    uint16_t strips[16]={0};
+    assert(muse_avatar_blit_alpha_cover(&portrait,NULL,4,MUSE_AVATAR_BILINEAR,0,out,4,0,3,0,3));
+    assert(muse_avatar_blit_alpha_cover(&portrait,NULL,4,MUSE_AVATAR_BILINEAR,0,strips,4,0,3,0,1));
+    assert(muse_avatar_blit_alpha_cover(&portrait,NULL,4,MUSE_AVATAR_BILINEAR,0,strips+8,4,0,3,2,3));
+    assert(!memcmp(out,strips,sizeof(out)));
     transform.zoom_y=899;assert(!muse_avatar_blit_transform(&line,4,&transform,0,out,4,0,3,0,3));
     transform.zoom_y=1000;transform.offset_y=33;
     assert(!muse_avatar_blit_transform(&line,4,&transform,0,out,4,0,3,0,3));

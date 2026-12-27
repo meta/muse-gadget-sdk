@@ -59,6 +59,7 @@ static volatile uint32_t s_caption_writes; /* every caption write, the same text
 static volatile int64_t s_hint_until_us;   /* hint caption expiry; 0 = none running */
 static volatile int64_t s_hint_dur_us;     /* a hint not yet pulled by a display: its stay, once pulled */
 static muse_presence_t s_presence;   /* Muse's own status (s_lock) */
+static muse_activity_t s_activity;   /* s_lock */
 static char s_presence_text[MUSE_PRESENCE_TEXT_MAX];
 static uint32_t s_presence_version;
 static bool s_approval_woke;   /* the screen woke for the approval pending (s_lock) */
@@ -354,6 +355,21 @@ void muse_state_set_presence(muse_presence_t presence, const char *text)
         }
         muse_state_poke();
     }
+}
+
+void muse_state_set_activity(muse_activity_t activity)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_activity = activity;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+muse_activity_t muse_state_activity(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    muse_activity_t activity = s_activity;
+    portEXIT_CRITICAL(&s_lock);
+    return activity;
 }
 
 void muse_state_show_presence(bool shown)

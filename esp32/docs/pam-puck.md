@@ -1,0 +1,80 @@
+# Pam puck profile
+
+This local profile targets the Waveshare ESP32-S3-Touch-AMOLED-1.75C.
+It adds live calls and personal still/clip playback to the normal Wi-Fi
+profile. On an awake screen, a short press of the top button starts or ends a
+realtime call; holding it records a voice note. Voice-note replies are text
+unless a separate speech provider is configured; this profile does not add one.
+It disables Home Link OTA so a stock update cannot replace the custom app.
+It does not enable wake word or the optional pixel-pack renderer.
+
+The personal source is the default only if there is no saved source. Until a
+personal still or clip is ready, the character canvas is hidden rather than
+showing the built-in character. A previously saved Built-in selection is
+preserved and can still be changed in Settings. Pairing, Wi-Fi and other
+settings remain in NVS.
+
+## Build
+
+Use ESP-IDF **v6.0.3**, and keep any SDK token in its private fragment, not
+in the repository. From `esp32/`, in an activated ESP-IDF shell:
+
+```sh
+idf.py -B build-pam-puck -DIDF_TARGET=esp32s3 \
+  -DSDKCONFIG=build-pam-puck/sdkconfig \
+  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c;devices/sdkconfig.pam-puck" \
+  build
+```
+
+If a token fragment is required, append its absolute path to the semicolon
+list. Restrict access to the build directory: an image built with a token
+contains it. A token provisioned by the web flasher is stored in NVS and takes
+precedence over the built-in token.
+
+## Safe USB update and rollback
+
+Back up the existing app to a private location first. Verify the running
+boot slot and the board's existing partition table before writing: this
+profile's `partitions_muse.csv` places `ota_0` at `0x20000`, but writing that
+slot does not select it if the device currently boots `ota_1`. Do not change
+the partition table or OTA metadata merely to force a boot. Do not erase flash
+or NVS. Once the device is confirmed to boot `ota_0`, write only the app:
+
+```sh
+python -m esptool --chip esp32s3 -p PORT -b 460800 \
+  --before default-reset --after hard-reset write-flash 0x20000 build-pam-puck/muse-gadget.bin
+python tools/muse/monitor.py PORT 30
+```
+
+Confirm the boot log, audio and connection, then test tap-to-call, hold-to-note,
+side chat, Wi-Fi and Settings. To roll back, write the backed-up app to the
+same confirmed slot, again without erasing NVS. A future fork-hosted OTA needs
+its own authenticated distribution and compatibility/rollback design; this
+profile provides no OTA hosting or update path.
+
+## Personal animation
+
+Follow [avatar-sources.md](avatar-sources.md#phone-animation-development-preview)
+to export the paired avatar's available clips, convert them with ffmpeg, and
+install the pack through USB. Keep personal clips and packs outside Git. The
+phone identity may not supply all six clips; unavailable or stale clips fall
+back to the synced personal still or idle. Clips are not regenerated
+automatically when the avatar changes. They are prerecorded video, not the
+phone's interactive 3D rig, and there are no personal talking, listening,
+error or shutdown rigs. Call listening/speaking plays paced idle when a pack
+is available; voice notes retain the personal frame.
+
+The face canvas fills the 466-by-466 display. Personal stills are centre-cropped
+to cover it without stretching; use `--cover` on `avatar_clips.py convert` to
+centre-crop non-square clips instead of adding black bars. The round display
+also crops the square's corners. On the main screen, status, captions and
+replies use dark translucent overlays. The separate latest-reply page keeps its
+original layout and background. Black or transparent space already present in
+an asset remains.
+
+## Upstream sync
+
+Keep the profile in `devices/sdkconfig.pam-puck` and this document separate
+from the upstream board overlay. Review the small avatar selection and
+personal-first changes when rebasing onto upstream, then build and test in a
+fresh build directory. Never push to upstream.

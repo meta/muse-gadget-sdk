@@ -82,6 +82,7 @@ void muse_avatar_motion_seen(uint32_t revision) {
 }
 static atomic_uint s_frames,s_errors,s_dec_us,s_peak_us,s_loaded,s_allocated,s_late,s_decoded,s_skipped;
 static atomic_uint s_coverage;
+static atomic_bool s_milestone_complete;
 static uint8_t *s_upload;
 static size_t s_upload_size,s_upload_offset;
 static uint8_t s_upload_source[32],s_upload_binding[32];
@@ -336,7 +337,13 @@ static void run(void *arg) {
         const uint8_t *data;uint32_t size;
         if(frame==pack.clip[clip].frames) {
             /* No prediction across loop boundaries; every clip starts with an IDR. */
-            if(!pack.clip[clip].loop) {atomic_store(&s_want,MUSE_CLIP_IDLE);continue;}
+            if(!pack.clip[clip].loop) {
+                if(clip==MUSE_CLIP_CELEBRATE && muse_state_activity()==MUSE_ACTIVITY_MILESTONE)
+                    atomic_store(&s_milestone_complete,true);
+                int expected=clip;
+                atomic_compare_exchange_strong(&s_want,&expected,MUSE_CLIP_IDLE);
+                continue;
+            }
             muse_vdec_close(dec);dec=NULL;continue;
         }
         /* Call playback stretches the timeline to the paced rate instead of
@@ -437,8 +444,21 @@ bool muse_avatar_motion_preview(unsigned clip) {
 void muse_avatar_motion_tick(const muse_pose_t *pose) {
     if(!atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) {atomic_store(&s_want,-1);return;}
     unsigned coverage=atomic_load(&s_coverage);
+    muse_activity_t activity=muse_state_activity();
+    static muse_activity_t last_activity;
+    if(activity!=last_activity) {last_activity=activity;atomic_store(&s_milestone_complete,false);}
     int clip=pose->mode==MUSE_MODE_BOOT && (coverage&(1u<<MUSE_CLIP_WAKING))?MUSE_CLIP_WAKING:
         pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;
+    if((pose->mode==MUSE_MODE_IDLE || pose->mode==MUSE_MODE_THINKING) &&
+       activity!=MUSE_ACTIVITY_IDLE) {
+        int desired=activity==MUSE_ACTIVITY_MAKING?MUSE_CLIP_MAKING:
+            activity==MUSE_ACTIVITY_WAITING?MUSE_CLIP_WAITING:
+            activity==MUSE_ACTIVITY_MILESTONE && !atomic_load(&s_milestone_complete)?MUSE_CLIP_CELEBRATE:
+            activity==MUSE_ACTIVITY_WORKING?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;
+        if(coverage&(1u<<desired))clip=desired;
+        else if(activity!=MUSE_ACTIVITY_IDLE && activity!=MUSE_ACTIVITY_MILESTONE &&
+                (coverage&(1u<<MUSE_CLIP_WORKING)))clip=MUSE_CLIP_WORKING;
+    }
     if(pose->mode==MUSE_MODE_IDLE && pose->happy<=0.01f && esp_timer_get_time()<atomic_load(&s_preview_until)) clip=(int)atomic_load(&s_preview);
     atomic_store(&s_want,clip);atomic_store(&s_last_ui,esp_timer_get_time());
     if(((pose->mode==MUSE_MODE_LISTENING || pose->mode==MUSE_MODE_SPEAKING) && !call_playback(pose->mode)) ||

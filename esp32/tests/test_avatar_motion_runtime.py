@@ -45,8 +45,10 @@ typedef int portMUX_TYPE;
 #define MALLOC_CAP_INTERNAL 4
 #define MUSE_VIDEO_CODEC_H264 1
 typedef enum {MUSE_MODE_BOOT,MUSE_MODE_IDLE,MUSE_MODE_LISTENING,MUSE_MODE_THINKING,MUSE_MODE_SPEAKING,MUSE_MODE_ERROR,MUSE_MODE_OFF} muse_mode_t;
+typedef enum {MUSE_ACTIVITY_IDLE,MUSE_ACTIVITY_WORKING,MUSE_ACTIVITY_MAKING,MUSE_ACTIVITY_WAITING,MUSE_ACTIVITY_MILESTONE} muse_activity_t;
 typedef struct {muse_mode_t mode;float t,mode_t,level,happy,working;} muse_pose_t;
 muse_mode_t muse_state_mode(float *time);
+muse_activity_t muse_state_activity(void);
 bool muse_state_asleep(void);
 bool muse_voice_in_call(void);
 int64_t esp_timer_get_time(void);
@@ -81,6 +83,8 @@ static unsigned frozen_revision;
 static size_t free_sram=64*1024*1024;
 static muse_avatar_source_t selected=MUSE_AVATAR_PERSONAL;
 static muse_mode_t mode=MUSE_MODE_IDLE;
+static muse_activity_t activity=MUSE_ACTIVITY_IDLE;
+muse_activity_t muse_state_activity(void) {return activity;}
 static void (*queued)(void *);
 struct muse_vdec {int width,height;};
 static uint8_t y_plane[240*240],uv_plane[120*120];
@@ -236,6 +240,25 @@ static void start_worker(void) {
 }
 int main(int argc,char **argv) {
     assert(argc==2);scenario=atoi(argv[1]);if(scenario==2 || scenario==24 || scenario==28)decode_cost=70000;
+    if(scenario==32) {
+        muse_pose_t pose={.mode=MUSE_MODE_IDLE};
+        atomic_store(&s_coverage,(1u<<MUSE_AVATAR_CLIPS)-1);
+        activity=MUSE_ACTIVITY_WORKING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_WORKING);
+        activity=MUSE_ACTIVITY_MAKING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_MAKING);
+        atomic_store(&s_coverage,(1u<<MUSE_CLIP_IDLE)|(1u<<MUSE_CLIP_WORKING));
+        muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_WORKING);
+        atomic_store(&s_coverage,(1u<<MUSE_AVATAR_CLIPS)-1);
+        activity=MUSE_ACTIVITY_WAITING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_WAITING);
+        pose.mode=MUSE_MODE_THINKING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_WAITING);
+        pose.mode=MUSE_MODE_IDLE;
+        activity=MUSE_ACTIVITY_MILESTONE;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_CELEBRATE);
+        atomic_store(&s_milestone_complete,true);
+        muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_IDLE);
+        activity=MUSE_ACTIVITY_IDLE;muse_avatar_motion_tick(&pose);
+        activity=MUSE_ACTIVITY_MILESTONE;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_CELEBRATE);
+        pose.mode=MUSE_MODE_SPEAKING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_IDLE);
+        return 0;
+    }
     if(scenario==8 || scenario==25)decode_cost=150000; /* over two frame intervals: decoding never catches up */
     if(scenario==31)decode_cost=90000;   /* an S3's decode in a call (~11 a second) */
     /* 10: barely room above the 512 KiB reserve for pack, decoder, frames and
@@ -446,6 +469,7 @@ static uint8_t y_plane[240*240],uv_plane[120*120];
 static void (*queued)(void *);
 static muse_avatar_source_t selected=MUSE_AVATAR_PERSONAL;
 muse_mode_t muse_state_mode(float *time) {(void)time;return MUSE_MODE_IDLE;}
+muse_activity_t muse_state_activity(void) {return MUSE_ACTIVITY_IDLE;}
 bool muse_state_asleep(void) {return false;}
 bool muse_voice_in_call(void) {return false;}
 int64_t esp_timer_get_time(void) {return clock_us;}
@@ -507,7 +531,7 @@ def stage_motion(stage):
 
 class AvatarMotionRuntime(unittest.TestCase):
     def test_worker_transitions_and_frame_pacing(self):
-        self.run_worker(False, range(22))
+        self.run_worker(False, [*range(22), 32])
 
     def test_s3_18_resume_with_limited_internal_ram(self):
         self.run_worker(True, [22])

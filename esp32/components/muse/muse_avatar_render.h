@@ -38,6 +38,11 @@ bool muse_avatar_blit_alpha_transform(const muse_avatar_pixels_t *image,const ui
                                      uint16_t background,uint16_t *dst,int stride_px,
                                      int x0,int x1,int y0,int y1);
 
+/* Centre-crop to fill the canvas, preserving aspect ratio. */
+bool muse_avatar_blit_alpha_cover(const muse_avatar_pixels_t *image, const uint8_t *alpha,
+                                  int canvas_px, muse_avatar_filter_t filter, uint16_t background,
+                                  uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1);
+
 /* Immutable RGB565 input; contain-fit into the current square canvas. zoom is
  * 950..1000, so pet/speech feedback never crops or moves outside the canvas.
  * Coordinates are inclusive, matching muse_pixel_scale. No allocation or I/O. */

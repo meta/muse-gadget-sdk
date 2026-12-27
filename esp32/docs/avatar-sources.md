@@ -42,7 +42,10 @@ or replace the active conversation. The source setting persists in NVS. The
 worker writes it from a flash-safe task; the UI does not write flash in an
 avatar event handler.
 
-While the first image loads, Built-in remains visible. Failed or incomplete
+While the first image loads, Built-in remains visible by default. With
+`CONFIG_MUSE_AVATAR_PERSONAL_FIRST`, the canvas is hidden instead, and My Muse
+is the default only when no source has been saved. A saved Built-in choice
+remains selectable. Failed or incomplete
 updates retain the last valid personal image. Offline operation uses the saved
 image when the cache matches the pairing and VM. Settings shows Updating,
 Up to date, Using saved avatar, or an availability error. Sync status does not
@@ -287,6 +290,7 @@ clip's `light` and `dark` URLs.
 | Idle | Play the phone's idle clip; use the synced still if no valid decoded frame is available. |
 | Boot | Use a waking clip when supplied; otherwise use personal idle/still. |
 | Working during a voice call | Play a matching working clip when supplied. |
+| Main-chat activity | While idle or thinking, `working`, `making_something`, and `waiting_for_subagents` select their matching clips when supplied. Unknown busy activity uses working; a missing making/waiting clip falls back to working, then idle. `milestone_level_up` plays once per activity transition when supplied. |
 | Listening/speaking | Keep the personal frame and existing state/level indicators; speaking adds gentle level-driven scale feedback. Suspend decoding to leave CPU for audio. During a voice call the decoder and pack stay loaded for up to 60 seconds, so a working clip starts at once. With `CONFIG_MUSE_AVATAR_CALL_PLAYBACK=y` (off by default), the idle clip instead keeps playing through a voice call's listening and speaking phases, paced as below; voice notes still pause. |
 | Tap/petting | Apply a short bounce to the same personal image/video; repeated taps restart it. Keep video playback in its current role. |
 | Error/shutdown | Keep the personal image and existing state indicators. No unrelated character is substituted. |

@@ -208,6 +208,20 @@ int main(void) {
             self.assertEqual(data[28:60],bytes(32))
             self.assertEqual(int.from_bytes(data[20:24],'little'),1)
             self.run_harness(self.compile(tmp,DECODE,True),directory/'built-in.mav')
+
+    def test_cover_conversion_removes_landscape_letterbox(self):
+        if not shutil.which('ffmpeg'): self.skipTest('ffmpeg required for actual conversion integration')
+        with tempfile.TemporaryDirectory() as tmp:
+            src=Path(tmp)/'wide.mp4'
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','color=red:size=320x160:rate=1',
+                            '-t','1','-c:v','libx264','-pix_fmt','yuv420p',str(src)],check=True,capture_output=True)
+            for cover in (False,True):
+                units=clips.convert_clip(src,edge=160,fps=1,cover=cover)
+                decoded=subprocess.run(['ffmpeg','-nostdin','-v','error','-f','h264','-i','pipe:0',
+                                        '-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],
+                                       input=b''.join(units),check=True,capture_output=True).stdout
+                self.assertEqual(len(decoded),160*160*3)
+                self.assertGreater(decoded[0],180) if cover else self.assertLess(decoded[0],20)
     def test_usb_export_busy_retry_and_exact_range_eof(self):
         data=bytes(range(256))*32
         class Board:

@@ -443,6 +443,19 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_test(NAME muse_avatar_ui COMMAND muse_avatar_ui_test)
     set_tests_properties(muse_avatar_ui PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    add_executable(muse_avatar_personal_first_test tests/avatar_ui_harness.c ${caption_sources}
+        "${MUSE_COMPONENT_DIR}/muse_avatar_render.c"
+        "${MUSE_COMPONENT_DIR}/muse_review.c" "${MUSE_COMPONENT_DIR}/muse_chat_text.c")
+    target_include_directories(muse_avatar_personal_first_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_avatar_personal_first_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_avatar_personal_first_test PRIVATE ${caption_compile_options})
+    target_compile_definitions(muse_avatar_personal_first_test PRIVATE CONFIG_MUSE_AVATAR_SYNC=1 CONFIG_MUSE_AVATAR_PERSONAL_FIRST=1 CONFIG_MUSE_AVATAR_FULL_BLEED=1 CONFIG_MUSE_LATEST_REPLY=1)
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_avatar_personal_first_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_avatar_personal_first COMMAND muse_avatar_personal_first_test)
+    set_tests_properties(muse_avatar_personal_first PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     add_executable(muse_avatar_canvas_test tests/avatar_canvas_harness.c ${caption_sources})
     target_include_directories(muse_avatar_canvas_test PRIVATE ${caption_includes})
     target_link_libraries(muse_avatar_canvas_test PRIVATE ${caption_libraries})

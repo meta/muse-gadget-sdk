@@ -92,8 +92,10 @@ static int64_t s_last_seq, s_last_row_seq, s_last_user_seq, s_marks[4];
 static bool psram_fails;
 static void *psram_alloc(size_t n) { return psram_fails ? nullptr : malloc(n); }
 static muse_presence_t presence = MUSE_PRESENCE_UNKNOWN;
+static muse_activity_t avatar_activity = MUSE_ACTIVITY_IDLE;
 static char presence_text[MUSE_PRESENCE_TEXT_MAX];
 static int presence_sets;
+void muse_state_set_activity(muse_activity_t activity) { avatar_activity = activity; }
 void muse_state_set_presence(muse_presence_t p, const char *text) {
     presence = p;
     strlcpy(presence_text, text ? text : "", sizeof(presence_text));
@@ -647,8 +649,10 @@ static void presence_follows_the_main_chat() {
     assert(presence == MUSE_PRESENCE_IDLE && !strcmp(presence_text, "online") && presence_sets == 1);
     status_line(R"({"type":"event","event":"agent.status","payload":{"activity_code":"working","activity_text":"Searching weather","message_id":"m1"}})");
     assert(presence == MUSE_PRESENCE_BUSY && !strcmp(presence_text, "Searching weather"));
-    status_line(R"({"type":"event","event":"agent.status","payload":{"activity_code":"working","activity_text":"Side chat","is_thread":true}})");
+    assert(avatar_activity == MUSE_ACTIVITY_WORKING);
+    status_line(R"({"type":"event","event":"agent.status","payload":{"activity_code":"making_something","activity_text":"Side chat","is_thread":true}})");
     assert(presence_sets == 2 && !strcmp(presence_text, "Searching weather"));
+    assert(avatar_activity == MUSE_ACTIVITY_WORKING);
     status_line(R"({"type":"event","event":"agent.status","payload":{"activity_text":"no code"}})");
     assert(presence_sets == 2);
     status_line(R"({"type":"event","event":"agent.status","payload":{"activity_code":"needs_approval","activity_text":"Needs approval"}})");
@@ -660,7 +664,7 @@ static void presence_follows_the_main_chat() {
     status_line(R"({"type":"event","event":"agent.status","payload":{"status":"running"}})");   /* an older server */
     assert(presence == MUSE_PRESENCE_BUSY);
     status_line(R"({"type":"event","event":"agent.status","payload":{"status":"completed"}})");
-    assert(presence == MUSE_PRESENCE_IDLE);
+    assert(presence == MUSE_PRESENCE_IDLE && avatar_activity == MUSE_ACTIVITY_IDLE);
     status_line(R"({"type":"event","event":"task.status","payload":{"status":"running"}})");   /* not Muse's status */
     assert(presence == MUSE_PRESENCE_IDLE && presence_sets == 7);
     begin();   /* the board's own turn: the face shows the turn, the status still follows */
@@ -2547,7 +2551,7 @@ int main(int argc, char **argv) {
 }
 '''
         (out / 'session.cpp').write_text(code)
-        flags = ['-Wall', '-Wextra', '-Werror', '-I', str(JSON),
+        flags = ['-Wall', '-Wextra', '-Werror', '-DCONFIG_MUSE_AVATAR_ANIMATIONS=1', '-I', str(JSON),
                  '-I', str(ROOT / 'tests'), '-I', str(ROOT / 'components/muse'),
                  '-I', str(ROOT / 'components/minimp3/include')]
         commands = [

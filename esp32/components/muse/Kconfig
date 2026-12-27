@@ -33,6 +33,23 @@ menu "Muse"
             default and can be selected without restarting. Requires PSRAM
             for bounded image decoding. Initially validated on the 1.75C.
 
+    config MUSE_AVATAR_PERSONAL_FIRST
+        bool "Default to My Muse and hide its missing-image fallback"
+        depends on MUSE_AVATAR_SYNC
+        default n
+        help
+            When no avatar source has been saved, select My Muse. Hide the
+            character canvas until its personal image or clip is available;
+            an explicitly saved Built-in source remains selectable.
+
+    config MUSE_AVATAR_FULL_BLEED
+        bool "Fill the face with the personal avatar"
+        depends on MUSE_AVATAR_SYNC && MUSE_BOARD_WAVESHARE_S3_175C
+        default n
+        help
+            Centre-crop personal images to the square face canvas and keep
+            the canvas full-size behind captions and reply text.
+
     config MUSE_AVATAR_WHITE_MATTE
         bool "Remove uniform white personal-avatar backgrounds (experimental)"
         depends on MUSE_AVATAR_SYNC

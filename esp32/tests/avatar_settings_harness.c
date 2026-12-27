@@ -55,6 +55,11 @@ BaseType_t xSemaphoreGive(SemaphoreHandle_t h) { assert(h==(void *)1); return pd
 static void changed(muse_setting_t what) { assert(what==MUSE_SETTING_AVATAR);++notices; }
 int main(void) {
     assert(muse_settings_init()==ESP_OK);
+#if CONFIG_MUSE_AVATAR_PERSONAL_FIRST
+    assert(muse_settings_avatar_source()==MUSE_AVATAR_PERSONAL && !commits);
+    present=true;stored=MUSE_AVATAR_BUILTIN;
+    assert(muse_settings_init()==ESP_OK);
+#endif
     assert(muse_settings_avatar_source()==MUSE_AVATAR_BUILTIN && !commits);
     muse_settings_set_listener(changed);
     assert(muse_settings_set_avatar_source(MUSE_AVATAR_PERSONAL)==ESP_OK);

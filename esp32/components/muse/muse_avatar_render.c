@@ -35,9 +35,9 @@ static uint16_t sample(const uint16_t *row,int x,const uint16_t *base,const uint
     return (uint16_t)((r<<11)|(g<<5)|b);
 }
 
-bool muse_avatar_blit_alpha_transform(const muse_avatar_pixels_t *image,const uint8_t *alpha,int canvas_px,
+static bool blit_alpha(const muse_avatar_pixels_t *image,const uint8_t *alpha,int canvas_px,
                                const muse_avatar_transform_t *t,uint16_t background,
-                               uint16_t *dst,int stride_px,int x0,int x1,int y0,int y1) {
+                               uint16_t *dst,int stride_px,int x0,int x1,int y0,int y1,bool cover) {
     if(!image || !image->pixels || !t || !dst || image->width<1 || image->height<1 ||
        image->width>MUSE_AVATAR_MAX_EDGE || image->height>MUSE_AVATAR_MAX_EDGE ||
        canvas_px<1 || canvas_px>512 || x0<0 || y0<0 || x1<x0 || y1<y0 ||
@@ -47,14 +47,16 @@ bool muse_avatar_blit_alpha_transform(const muse_avatar_pixels_t *image,const ui
        t->filter>MUSE_AVATAR_FAST_SMOOTH)return false;
     const int source_w=image->width,source_h=image->height;
     const uint16_t *pixels=image->pixels;
-    int longest=source_w>source_h?source_w:source_h;
-    int w=source_w*(canvas_px*t->zoom_x/1000)/longest;
-    int h=source_h*(canvas_px*t->zoom_y/1000)/longest;
+    int edge=cover?(source_w<source_h?source_w:source_h):(source_w>source_h?source_w:source_h);
+    int w=source_w*(canvas_px*t->zoom_x/1000)/edge;
+    int h=source_h*(canvas_px*t->zoom_y/1000)/edge;
     if(w<1)w=1;
     if(h<1)h=1;
     int left=(canvas_px-w)/2,top=(canvas_px-h)/2+t->offset_y;
-    if(top<0)top=0;
-    if(top>canvas_px-h)top=canvas_px-h;
+    if(!cover) {
+        if(top<0)top=0;
+        if(top>canvas_px-h)top=canvas_px-h;
+    }
     int start=x0>left?x0:left,stop=x1<left+w-1?x1:left+w-1;
     int step_x=(source_w<<16)/w,step_y=(source_h<<16)/h;
     int max_x=(source_w-1)<<16,max_y=(source_h-1)<<16;
@@ -111,6 +113,19 @@ bool muse_avatar_blit_alpha_transform(const muse_avatar_pixels_t *image,const ui
         }
     }
     return true;
+}
+
+bool muse_avatar_blit_alpha_transform(const muse_avatar_pixels_t *image,const uint8_t *alpha,int canvas_px,
+                               const muse_avatar_transform_t *t,uint16_t background,
+                               uint16_t *dst,int stride_px,int x0,int x1,int y0,int y1) {
+    return blit_alpha(image,alpha,canvas_px,t,background,dst,stride_px,x0,x1,y0,y1,false);
+}
+
+bool muse_avatar_blit_alpha_cover(const muse_avatar_pixels_t *image,const uint8_t *alpha,int canvas_px,
+                                  muse_avatar_filter_t filter,uint16_t background,
+                                  uint16_t *dst,int stride_px,int x0,int x1,int y0,int y1) {
+    const muse_avatar_transform_t transform={1000,1000,0,filter};
+    return blit_alpha(image,alpha,canvas_px,&transform,background,dst,stride_px,x0,x1,y0,y1,true);
 }
 
 bool muse_avatar_blit_transform(const muse_avatar_pixels_t *image,int canvas_px,

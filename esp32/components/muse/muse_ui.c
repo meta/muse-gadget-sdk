@@ -777,6 +777,9 @@ static uint16_t *s_face_bg_buf;
 #define FACE_BG_NONE ((uintptr_t)1)
 static atomic_uintptr_t s_face_bg_next;
 static bool s_face_bg_reply;   /* a reply's page holds the face: Pixel Muse and plain black for it */
+#if CONFIG_MUSE_AVATAR_SYNC
+static bool s_avatar_visible;
+#endif
 
 /* The avatar face is drawn now (LVGL task). */
 static bool face_bg_up(void)
@@ -791,7 +794,12 @@ static void face_bg_visibility(void)
     }
     bool up = face_bg_up();
     lv_obj_set_flag(s_face_bg, LV_OBJ_FLAG_HIDDEN, !up);
+#if CONFIG_MUSE_AVATAR_PERSONAL_FIRST
+    lv_obj_set_flag(s_canvas, LV_OBJ_FLAG_HIDDEN,
+                    up || (muse_avatar_source() == MUSE_AVATAR_PERSONAL && !s_avatar_visible));
+#else
     lv_obj_set_flag(s_canvas, LV_OBJ_FLAG_HIDDEN, up);   /* the avatar is the face: no Pixel Muse */
+#endif
 }
 
 static float s_level;
@@ -924,7 +932,6 @@ static muse_avatar_transform_t s_avatar_transform={1000,1000,0,MUSE_AVATAR_BILIN
 static float s_avatar_reaction_start=-10.0f,s_avatar_last_happy;
 static uint32_t s_avatar_happy_seq;
 static uint32_t s_avatar_revision;
-static bool s_avatar_visible;
 #endif
 static uint16_t *s_cells;       /* each cell's colour as last invalidated */
 static uint16_t *s_cell_row;    /* one screen row of Muse */
@@ -1138,6 +1145,16 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
         if (s_strips[i] == dsc->user_data && s_strip_images[i]) {
+#if CONFIG_MUSE_AVATAR_FULL_BLEED
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+            const uint8_t *alpha = muse_avatar_image_alpha(s_strip_images[i]);
+#else
+            const uint8_t *alpha = NULL;
+#endif
+            personal = muse_avatar_blit_alpha_cover(&s_strip_images[i]->data,alpha,dsc->header.w,
+                                        s_strip_transform[i].filter,s_strip_background[i],(uint16_t *)buf->data,
+                                        buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
+#else
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
             const uint8_t *alpha = muse_avatar_image_alpha(s_strip_images[i]);
             personal = muse_avatar_blit_alpha_transform(&s_strip_images[i]->data,alpha,dsc->header.w,
@@ -1154,13 +1171,22 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
                                         &s_strip_transform[i],s_strip_background[i],(uint16_t *)buf->data,
                                         buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
 #endif
+#endif
             break;
         }
 #endif
     }
-    if (!personal)
+    if (!personal) {
+#if CONFIG_MUSE_AVATAR_PERSONAL_FIRST
+        if (muse_avatar_source() == MUSE_AVATAR_PERSONAL)
+            memset(buf->data, 0, buf->header.stride * buf->header.h);
+        else
 #endif
-        muse_pixel_scale((uint16_t *)buf->data, buf->header.stride / sizeof(uint16_t), full->x1, full->x2, y1, y2);
+            muse_pixel_scale((uint16_t *)buf->data, buf->header.stride / sizeof(uint16_t), full->x1, full->x2, y1, y2);
+    }
+#else
+    muse_pixel_scale((uint16_t *)buf->data, buf->header.stride / sizeof(uint16_t), full->x1, full->x2, y1, y2);
+#endif
     area->x1 = full->x1;
     area->x2 = full->x2;
     area->y1 = y1;
@@ -1871,7 +1897,9 @@ static void set_answer(int which)
         lv_obj_align(s_reply_lbl, LV_ALIGN_CENTER, 0, l->top + l->h / 2);
         lv_obj_set_style_text_align(s_reply_lbl, l->align, 0);
     }
+#if !CONFIG_MUSE_AVATAR_FULL_BLEED
     move_muse(l ? l->px : s_canvas_px, l ? l->y : s_big_y);
+#endif
     update_control_hints(muse_state_mode(NULL));
 }
 
@@ -2423,6 +2451,10 @@ static void build_answer(lv_obj_t *face, int ring_in)
     ESP_LOGI(TAG, "reply pages: %d x %d heard", s_answers[ANSWER_HEARD].cols, s_answers[ANSWER_HEARD].lines);
 
     s_reply_lbl = make_label(face, font, COLOR_CAPTION);
+#if CONFIG_MUSE_AVATAR_FULL_BLEED
+    lv_obj_set_style_bg_color(s_reply_lbl, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_reply_lbl, LV_OPA_80, 0);
+#endif
     lv_obj_set_style_text_line_space(s_reply_lbl, CAPTION_LINE_SPACE, 0);
     /* Pages come wrapped to fit; the transcript while thinking doesn't. */
     lv_label_set_long_mode(s_reply_lbl, LV_LABEL_LONG_MODE_WRAP);
@@ -2884,6 +2916,9 @@ static void build_screen(void)
     if (s_home) {
         s_big_y = s_hg.muse_y;
     }
+#if CONFIG_MUSE_AVATAR_FULL_BLEED
+    s_big_y = 0;
+#endif
 #if CONFIG_MUSE_BOARD_SPOTPEAR_ESP32_AI_128
     /* The 128 px avatar ends at y=159; Japanese captions start at y=164. */
     s_big_y = -25;
@@ -2902,6 +2937,9 @@ static void build_screen(void)
     s_canvas = lv_image_create(face);
     lv_image_set_src(s_canvas, &s_muse_src);
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
+#if CONFIG_MUSE_AVATAR_PERSONAL_FIRST
+    lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_HIDDEN);
+#endif
     s_muse_y = s_big_y;
     lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_canvas, on_canvas_clicked, LV_EVENT_CLICKED, NULL);
@@ -2927,6 +2965,10 @@ static void build_screen(void)
     lv_obj_set_flex_flow(status, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(status, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(status, s_small ? 4 : 8, 0);
+#if CONFIG_MUSE_AVATAR_FULL_BLEED
+    lv_obj_set_style_bg_color(status, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(status, LV_OPA_80, 0);
+#endif
     lv_obj_align(status, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 40 : s_small ? 1 : 20 + s_dy);
     s_mute_icon = muse_board->audio_init && !s_home ? make_label(status, &lv_font_montserrat_14, COLOR_DIM) : NULL;
     s_wifi_icon = make_label(status, &lv_font_montserrat_14, COLOR_DIM);
@@ -2943,6 +2985,10 @@ static void build_screen(void)
      * unless the screen is tall enough to fit it in small type above Muse. */
     /* Sentence case in the UI font; the compact layout keeps its 8 px cell. */
     s_state_lbl = make_label(face, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20, 0xffffff);
+#if CONFIG_MUSE_AVATAR_FULL_BLEED
+    lv_obj_set_style_bg_color(s_state_lbl, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_state_lbl, LV_OPA_80, 0);
+#endif
     lv_obj_set_style_text_letter_space(s_state_lbl, s_small ? 1 : 0, 0);
     lv_obj_align(s_state_lbl, LV_ALIGN_TOP_MID, 0, muse_board->rim_controls ? 64 : s_small ? 22 : 40 + s_dy);
     lv_obj_set_flag(s_state_lbl, LV_OBJ_FLAG_HIDDEN, s_small && !s_tall && s_h < 200);
@@ -2952,6 +2998,10 @@ static void build_screen(void)
      * Muse app. update_chrome() fills it in, shortens it to the hex tail on a
      * screen too narrow for the whole thing, and empties it once paired. */
     s_name_lbl = make_label(face, s_small ? &lv_font_unscii_8 : &lv_font_unscii_16, COLOR_DIM);
+#if CONFIG_MUSE_AVATAR_FULL_BLEED
+    lv_obj_set_style_bg_color(s_name_lbl, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_name_lbl, LV_OPA_80, 0);
+#endif
     /* Under the state, which a small screen draws in unscii-8 or, with accented
      * letters, the caption font's 16 px (update_status). */
     int state_h = lv_font_get_line_height(muse_lang_label_font(muse_lang_status("READY"), &lv_font_unscii_8));
@@ -2993,6 +3043,10 @@ static void build_screen(void)
 #endif
 
     s_caption_lbl = make_label(face, font_pick(caption_font(), &lv_font_unscii_8), COLOR_CAPTION);
+#if CONFIG_MUSE_AVATAR_FULL_BLEED
+    lv_obj_set_style_bg_color(s_caption_lbl, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(s_caption_lbl, LV_OPA_80, 0);
+#endif
 #if CONFIG_MUSE_EMOJI
     if (!s_small) {
         /* Captions and replies here are in caption_font(), which draws the
@@ -5319,6 +5373,9 @@ static void frame_tick_body(void)
         s_cells_valid = false;
         lv_obj_invalidate(s_canvas);
     }
+#if CONFIG_MUSE_AVATAR_PERSONAL_FIRST
+    face_bg_visibility();
+#endif
 #endif
 #if CONFIG_MUSE_PIXEL_AVATAR
     }
@@ -5564,6 +5621,9 @@ esp_err_t muse_ui_start(void)
         s_canvas_px = s_hg.muse_px;
         s_dy = 0;
     }
+#if CONFIG_MUSE_AVATAR_FULL_BLEED
+    s_canvas_px = s_w < s_h ? s_w : s_h;
+#endif
 
     muse_mic_ring_init(s_w, s_h, muse_board->round, muse_board->corner_px);
     muse_turn_dot_init(s_w, s_h, muse_board->round, muse_board->corner_px);

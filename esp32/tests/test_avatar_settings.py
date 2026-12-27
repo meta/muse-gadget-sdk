@@ -32,11 +32,15 @@ class AvatarSettings(unittest.TestCase):
             for name in FAKE_HEADERS:
                 p=stage/name;p.parent.mkdir(parents=True,exist_ok=True)
                 p.write_text('#include "muse_ptt_ui_fakes.h"\n')
-            (stage/'sdkconfig.h').write_text('#define CONFIG_MUSE_AVATAR_SYNC 1\n#define CONFIG_MUSE_DEFAULT_VOLUME 20\n')
             exe=str(stage/'settings')
-            subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=gnu11',
-                            '-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-function','-DESP_ERR_INVALID_ARG=0x102',
-                            '-ffunction-sections','-fdata-sections',*LINK_GC,*sanitizer_flags(),
-                            '-include',str(ROOT/'tests/host_compat.h'),'-I',tmp,
-                            str(ROOT/'tests/avatar_settings_harness.c'),'-o',exe],check=True)
-            subprocess.run([exe],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
+            for personal_first in (0, 1):
+                (stage/'sdkconfig.h').write_text(
+                    '#define CONFIG_MUSE_AVATAR_SYNC 1\n'
+                    f'#define CONFIG_MUSE_AVATAR_PERSONAL_FIRST {personal_first}\n'
+                    '#define CONFIG_MUSE_DEFAULT_VOLUME 20\n')
+                subprocess.run([*shlex.split(os.environ.get('CC','cc')),'-std=gnu11',
+                                '-Wall','-Wextra','-Werror','-Wno-unused-parameter','-Wno-unused-function','-DESP_ERR_INVALID_ARG=0x102',
+                                '-ffunction-sections','-fdata-sections',*LINK_GC,*sanitizer_flags(),
+                                '-include',str(ROOT/'tests/host_compat.h'),'-I',tmp,
+                                str(ROOT/'tests/avatar_settings_harness.c'),'-o',exe],check=True)
+                subprocess.run([exe],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
