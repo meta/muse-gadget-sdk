@@ -58,6 +58,9 @@
 #include "muse_lang.h"
 #include "muse_keypad.h"
 #include "muse_link.h"
+#if CONFIG_MUSE_PAM_BUILTIN_APPS && !CONFIG_MUSE_APP_VIEW
+#include "muse_pam_apps_ui.h"
+#endif
 #include "muse_passcode.h"
 #include "muse_passcode_ui.h"
 #include "muse_settings.h"
@@ -309,6 +312,8 @@ static lv_obj_t *s_home_restart;
 static lv_obj_t *s_home_face, *s_home_face_val;   /* Watch face */
 #if CONFIG_MUSE_APP_VIEW
 static lv_obj_t *s_home_run_apps_val, *s_home_apps;
+#elif CONFIG_MUSE_PAM_BUILTIN_APPS
+static lv_obj_t *s_pam_apps, *s_pam_calc, *s_pam_curr;
 #endif
 static int64_t s_power_armed_us, s_restart_armed_us;
 #if CONFIG_MUSE_VIDEO
@@ -1024,6 +1029,10 @@ static void drop(lv_obj_t *p)
 #if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_PIXEL_AVATAR
     if (p == s_avatar_sources) s_avatar_source_error = NULL;
 #endif
+#if CONFIG_MUSE_PAM_BUILTIN_APPS && !CONFIG_MUSE_APP_VIEW
+    if (p == s_pam_calc) muse_pam_apps_ui_on_drop_calc();
+    if (p == s_pam_curr) muse_pam_apps_ui_on_drop_currency();
+#endif
     forget_controls(p);   /* the bench's named controls never point into a freed page */
     lv_obj_t **const pages[] = { &s_wifi, &s_muse, &s_ble, &s_sound, &s_sleep, &s_battery, &s_power, &s_text,
                                  &s_talk, &s_chatp, &s_aboutp, &s_dev, &s_tests, &s_vib, &s_passp, &s_pass_lockp,
@@ -1042,6 +1051,9 @@ static void drop(lv_obj_t *p)
 #endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
                                  &s_weather, &s_weatherxm,
+#endif
+#if CONFIG_MUSE_PAM_BUILTIN_APPS && !CONFIG_MUSE_APP_VIEW
+                                 &s_pam_apps, &s_pam_calc, &s_pam_curr,
 #endif
     };
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
@@ -1072,6 +1084,9 @@ static void drop_all_but(lv_obj_t *keep)
 #if CONFIG_MUSE_PIXEL_AVATAR
                                  &s_avatar_sources,
 #endif
+#endif
+#if CONFIG_MUSE_PAM_BUILTIN_APPS && !CONFIG_MUSE_APP_VIEW
+                                 &s_pam_apps, &s_pam_calc, &s_pam_curr,
 #endif
     };
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
@@ -4216,6 +4231,28 @@ static const page_t TALK = { &s_talk, build_talk_page, NULL };
 static const page_t CHAT = { &s_chatp, build_chat_page, NULL };
 #endif
 static const page_t ABOUT = { &s_aboutp, build_about_page, NULL };
+#if CONFIG_MUSE_PAM_BUILTIN_APPS && !CONFIG_MUSE_APP_VIEW
+static void build_pam_apps_page(lv_obj_t *tile);
+static void build_pam_calc_page(lv_obj_t *tile);
+static void build_pam_curr_page(lv_obj_t *tile);
+static const page_t APPS = { &s_pam_apps, build_pam_apps_page, NULL };
+static const page_t CALC = { &s_pam_calc, build_pam_calc_page, &APPS };
+static const page_t CURRENCY = { &s_pam_curr, build_pam_curr_page, &APPS };
+static void on_open_pam_calc(lv_event_t *e) { (void)e; open_page(&CALC); }
+static void on_open_pam_curr(lv_event_t *e) { (void)e; open_page(&CURRENCY); }
+static void build_pam_apps_page(lv_obj_t *tile)
+{
+    s_pam_apps = muse_pam_apps_ui_build_menu(tile, on_back, on_gesture, on_open_pam_calc, on_open_pam_curr);
+}
+static void build_pam_calc_page(lv_obj_t *tile)
+{
+    s_pam_calc = muse_pam_apps_ui_build_calc(tile, on_back, on_gesture);
+}
+static void build_pam_curr_page(lv_obj_t *tile)
+{
+    s_pam_curr = muse_pam_apps_ui_build_currency(tile, on_back, on_gesture);
+}
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
 static const page_t WEATHER = { &s_weather, build_weather_page, NULL };
 static const page_t WEATHERXM = { &s_weatherxm, build_weatherxm_page, NULL };
@@ -4554,6 +4591,9 @@ static void build_home_honeycomb(lv_obj_t *tile)
     s_home_apps = hc_bubble(MUSE_ICON_APPS, LV_SYMBOL_LIST, MUSE_HC_COLOR_APPS, "Apps",
                             NULL, on_apps, NULL);
     lv_obj_set_flag(s_home_apps, LV_OBJ_FLAG_HIDDEN, !muse_settings_apps_on());
+#elif CONFIG_MUSE_PAM_BUILTIN_APPS
+    hc_bubble(MUSE_ICON_APPS, LV_SYMBOL_LIST, MUSE_HC_COLOR_APPS, "Apps",
+              NULL, on_nav, (void *)&APPS);
 #endif
 #if CONFIG_MUSE_VIDEO
     if (muse_video_supported()) {
@@ -4634,6 +4674,8 @@ static void build_home(lv_obj_t *tile)
     if (muse_settings_apps_on()) {
         row(list, LV_SYMBOL_LIST, "Apps", NULL, on_apps, NULL);
     }
+#elif CONFIG_MUSE_PAM_BUILTIN_APPS
+    row(list, LV_SYMBOL_LIST, "Apps", NULL, on_nav, (void *)&APPS);
 #endif
 #if CONFIG_MUSE_VIDEO
     if (muse_video_supported()) {
@@ -4832,6 +4874,9 @@ static const char *const BENCH_PAGES[][2] = {
 #if CONFIG_MUSE_AVATAR_SYNC
     { "avatar", "avatar" },
 #endif
+#if CONFIG_MUSE_PAM_BUILTIN_APPS && !CONFIG_MUSE_APP_VIEW
+    { "apps", "apps" }, { "calculator", "calculator" }, { "currency", "currency" },
+#endif
 };
 static volatile int s_bench_open = -1;
 
@@ -4965,6 +5010,11 @@ void muse_settings_ui_tick(bool visible)
         tick_weatherxm();
     }
 #endif
+#if CONFIG_MUSE_PAM_BUILTIN_APPS && !CONFIG_MUSE_APP_VIEW
+    else if (s_current == s_pam_curr) {
+        muse_pam_apps_ui_tick_currency();
+    }
+#endif
 }
 
 void muse_settings_ui_open(const char *name)
@@ -4982,6 +5032,9 @@ void muse_settings_ui_open(const char *name)
 #if CONFIG_MUSE_AVATAR_SYNC
         { "avatar", &AVATAR },
 #endif
+#if CONFIG_MUSE_PAM_BUILTIN_APPS && !CONFIG_MUSE_APP_VIEW
+        { "apps", &APPS },
+#endif
     };
     for (size_t i = 0; i < sizeof(pages) / sizeof(pages[0]); i++) {
         if (!strcmp(name, pages[i].name)) {
@@ -4992,6 +5045,13 @@ void muse_settings_ui_open(const char *name)
             return;
         }
     }
+#if CONFIG_MUSE_PAM_BUILTIN_APPS && !CONFIG_MUSE_APP_VIEW
+    if (!strcmp(name, "calculator") || !strcmp(name, "currency")) {
+        open_page(&APPS);
+        open_page(name[1] == 'a' ? &CALC : &CURRENCY);
+        return;
+    }
+#endif
     if (!strcmp(name, "passcode_lock") && muse_passcode_supported() && muse_passcode_on()) {
         open_page(&PASS);
         open_page(&PASS_LOCK);   /* back goes to Passcode */

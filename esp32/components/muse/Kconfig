@@ -210,6 +210,20 @@ menu "Muse"
             ota_url, Link BLE device.ota, and app_start_remote_ota remain
             refused/skipped.
 
+    config MUSE_PAM_BUILTIN_APPS
+        bool "Built-in native Calculator and Currency apps on Pam puck"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C && !MUSE_UI_FREEINK
+        depends on !MUSE_GADGET_BLE_AUDIO
+        default n
+        help
+            Adds a native LVGL Apps menu (Settings > Apps) launching two
+            built-in firmware apps without enabling WAMR/WASM: a bracketed
+            expression Calculator and an INR/USD/THB Currency converter with
+            scrolling roller selectors backed by Frankfurter ECB reference
+            rates (fetched on every open when Wi-Fi is up, cached in NVS).
+            Hidden automatically if CONFIG_MUSE_APP_VIEW is enabled so the
+            two Apps entries never collide.
+
     config MUSE_HONEYCOMB_ICONS
         bool "54 px Material icon masks for the round Settings honeycomb"
         depends on MUSE_ENABLED && !MUSE_UI_FREEINK

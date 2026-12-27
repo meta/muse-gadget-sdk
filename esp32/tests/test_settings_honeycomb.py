@@ -325,7 +325,16 @@ int main(void) {
         self.assertNotIn('"Settings"', hc_fn)
 
         # Verify row-wise item priority order matches the 3/2 spec.
-        titles = re.findall(r'hc_bubble\([^,]+,\s*[^,]+,\s*[^,]+,\s*"([^"]+)"', hc_fn)
+        # CONFIG_MUSE_PAM_BUILTIN_APPS sits in an #elif branch of
+        # CONFIG_MUSE_APP_VIEW so the two "Apps" bubbles never collide.
+        self.assertIn("#elif CONFIG_MUSE_PAM_BUILTIN_APPS", hc_fn)
+        hc_no_elif = re.sub(
+            r"#elif CONFIG_MUSE_PAM_BUILTIN_APPS.*?(?=#endif)",
+            "",
+            hc_fn,
+            flags=re.DOTALL,
+        )
+        titles = re.findall(r'hc_bubble\([^,]+,\s*[^,]+,\s*[^,]+,\s*"([^"]+)"', hc_no_elif)
         self.assertEqual(titles, [
             "Sound", "Display", "Watch face",
             "Battery", "Wi-Fi",

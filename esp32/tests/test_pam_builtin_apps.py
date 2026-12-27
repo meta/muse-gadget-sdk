@@ -1,0 +1,70 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# SPDX-License-Identifier: Apache-2.0
+"""Host tests for Wave Charm built-in Calculator and Currency apps."""
+
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from host_sanitizers import sanitizer_flags  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+MUSE = ROOT / "components" / "muse"
+
+
+class PamBuiltinAppsTest(unittest.TestCase):
+    def test_core_logic_and_geometry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp) / "pam_apps"
+            subprocess.run([
+                *shlex.split(os.environ.get("CC", "cc")),
+                "-std=c11", "-Wall", "-Wextra", "-Werror", "-O1", "-g",
+                *sanitizer_flags(),
+                "-I", str(MUSE),
+                str(MUSE / "muse_pam_apps_core.c"),
+                str(ROOT / "tests" / "pam_builtin_apps_harness.c"),
+                "-lm", "-o", str(binary),
+            ], check=True)
+            res = subprocess.run(
+                [str(binary)],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=10,
+                env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0",
+                     "UBSAN_OPTIONS": "halt_on_error=1"},
+            )
+            self.assertIn("OK", res.stdout)
+
+    def test_kconfig_gating_and_no_new_fonts(self):
+        kconfig = (MUSE / "Kconfig").read_text()
+        self.assertIn("config MUSE_PAM_BUILTIN_APPS", kconfig)
+
+        pam_cfg = (ROOT / "devices" / "sdkconfig.pam-puck").read_text()
+        self.assertIn("CONFIG_MUSE_PAM_BUILTIN_APPS=y", pam_cfg)
+        self.assertNotIn("CONFIG_MUSE_WASM_APPS=y", pam_cfg)
+        self.assertNotIn("CONFIG_MUSE_APP_VIEW=y", pam_cfg)
+        self.assertNotIn("CONFIG_LV_FONT_MONTSERRAT_40=y", pam_cfg)
+        self.assertNotIn("CONFIG_LV_FONT_MONTSERRAT_48=y", pam_cfg)
+
+        cmake = (MUSE / "CMakeLists.txt").read_text()
+        self.assertIn("if(CONFIG_MUSE_PAM_BUILTIN_APPS AND NOT CONFIG_MUSE_UI_FREEINK)", cmake)
+        self.assertIn("muse_pam_apps_core.c", cmake)
+        self.assertIn("muse_pam_apps_ui.c", cmake)
+
+        ui = (MUSE / "muse_pam_apps_ui.c").read_text()
+        self.assertNotIn("muse_font_digits_40", ui)
+        self.assertIn("esp_crt_bundle_attach", ui)
+        self.assertIn("disable_auto_redirect = true", ui)
+        self.assertIn("lv_roller_create", ui)
+        self.assertIn("lv_buttonmatrix_create", ui)
+        self.assertIn("start_fetch_if_online", ui)
+
+
+if __name__ == "__main__":
+    unittest.main()
