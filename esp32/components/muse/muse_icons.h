@@ -52,26 +52,15 @@ typedef enum {
     MUSE_ICON_LOCK,        /* the passcode lock: the locked face, the wait screen, Settings > Passcode */
     MUSE_ICON_TOUCH,       /* Settings > Passcode's Change passcode row */
     MUSE_ICON_BACKSPACE,   /* the passcode keypad's delete */
+    MUSE_ICON_PALETTE,     /* Settings > Appearance (honeycomb) */
+    MUSE_ICON_AVATAR,      /* Settings > Avatar (honeycomb) */
+    MUSE_ICON_CHAT,        /* Settings > Chat (honeycomb) */
+    MUSE_ICON_REFRESH,     /* Settings > Restart (honeycomb) */
+    MUSE_ICON_APPS,        /* Settings > Run apps / Apps (honeycomb) */
     MUSE_ICON_COUNT,
 } muse_icon_t;
 
-#if MUSE_HOME_UI
-/* The icon's mask at the largest generated size not over px (the smallest
- * there is otherwise), as an A8 image; NULL if the set has no such glyph. */
-const lv_image_dsc_t *muse_icon(muse_icon_t icon, int px);
-
-/* An lv_image showing the icon in color, centered in parent. */
-lv_obj_t *muse_icon_create(lv_obj_t *parent, muse_icon_t icon, int px, uint32_t color);
-
-/* The top row's Wi-Fi or Bluetooth, cropped to its ink, ink_h px tall
- * (the battery's height): the largest generated that fits, or NULL. */
-const lv_image_dsc_t *muse_icon_ink(muse_icon_t icon, int ink_h);
-
-/* Changes an icon made by muse_icon_create(). */
-void muse_icon_set(lv_obj_t *img, muse_icon_t icon, int px, uint32_t color);
-#else
-/* Without the set (no v1.0 home, muse_home_ui.h): the font's symbol for
- * each, as a label in its color; no masks. */
+/* Font symbol fallback for each icon (used when MUSE_HOME_UI is 0 and no mask is compiled). */
 static inline const char *muse_icon_symbol(muse_icon_t icon)
 {
     switch (icon) {
@@ -89,10 +78,32 @@ static inline const char *muse_icon_symbol(muse_icon_t icon)
     case MUSE_ICON_DEVELOPER: return LV_SYMBOL_SETTINGS;
     case MUSE_ICON_CHARGING: return LV_SYMBOL_CHARGE;
     case MUSE_ICON_BACKSPACE: return LV_SYMBOL_BACKSPACE;
+    case MUSE_ICON_PALETTE: return LV_SYMBOL_IMAGE;
+    case MUSE_ICON_AVATAR: return LV_SYMBOL_IMAGE;
+    case MUSE_ICON_CHAT: return LV_SYMBOL_LIST;
+    case MUSE_ICON_REFRESH: return LV_SYMBOL_REFRESH;
+    case MUSE_ICON_APPS: return LV_SYMBOL_LIST;
     default: return "";
     }
 }
 
+#if MUSE_HOME_UI || defined(CONFIG_MUSE_HONEYCOMB_ICONS)
+/* The icon's mask at the largest generated size not over px (the smallest
+ * there is otherwise), as an A8 image; NULL if the set has no such glyph. */
+const lv_image_dsc_t *muse_icon(muse_icon_t icon, int px);
+
+/* An lv_image showing the icon in color, centered in parent. */
+lv_obj_t *muse_icon_create(lv_obj_t *parent, muse_icon_t icon, int px, uint32_t color);
+
+/* The top row's Wi-Fi or Bluetooth, cropped to its ink, ink_h px tall
+ * (the battery's height): the largest generated that fits, or NULL. */
+const lv_image_dsc_t *muse_icon_ink(muse_icon_t icon, int ink_h);
+
+/* Changes an icon made by muse_icon_create(). */
+void muse_icon_set(lv_obj_t *img, muse_icon_t icon, int px, uint32_t color);
+#else
+/* Without the set (no v1.0 home, muse_home_ui.h): the font's symbol for
+ * each, as a label in its color; no masks. */
 static inline const lv_image_dsc_t *muse_icon(muse_icon_t icon, int px)
 {
     (void)icon;

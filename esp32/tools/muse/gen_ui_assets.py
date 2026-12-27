@@ -51,6 +51,7 @@ import glob
 import io
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -314,14 +315,144 @@ INK = [(n, h) for n in ("wifi", "bluetooth", "volume_off", "volume_up") for h in
 
 
 def raster(svg_text, px):
-    """Rasterizes SVG text to an RGBA PIL image of px x px (4x supersampled)."""
+    """Rasterizes SVG text to an RGBA PIL image of px x px."""
     from PIL import Image   # noqa: E402
 
-    out = subprocess.run(
-        ["magick", "-background", "none", "-density", "384", "svg:-",
-         "-resize", "%dx%d" % (px, px), "png:-"],
-        input=svg_text.encode(), capture_output=True, check=True).stdout
-    return Image.open(io.BytesIO(out)).convert("RGBA")
+    if shutil.which("magick"):
+        out = subprocess.run(
+            ["magick", "-background", "none", "-density", "384", "svg:-",
+             "-resize", "%dx%d" % (px, px), "png:-"],
+            input=svg_text.encode(), capture_output=True, check=True).stdout
+        return Image.open(io.BytesIO(out)).convert("RGBA")
+    if sys.platform == "darwin" and shutil.which("swift"):
+        with tempfile.TemporaryDirectory() as tmp:
+            svg_path = os.path.join(tmp, "icon.svg")
+            png_path = os.path.join(tmp, "icon.png")
+            with open(svg_path, "w") as f:
+                f.write(svg_text)
+            script = (
+                "import AppKit\n"
+                "let args = CommandLine.arguments\n"
+                "let px = Int(args[3])!\n"
+                "guard let img = NSImage(contentsOf: URL(fileURLWithPath: args[1])) else { exit(1) }\n"
+                "let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: px, pixelsHigh: px, "
+                "bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, "
+                "colorSpaceName: .deviceRGB, bytesPerRow: px * 4, bitsPerPixel: 32)!\n"
+                "NSGraphicsContext.saveGraphicsState()\n"
+                "NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)\n"
+                "NSColor.clear.set(); NSRect(x: 0, y: 0, width: px, height: px).fill()\n"
+                "img.draw(in: NSRect(x: 0, y: 0, width: px, height: px))\n"
+                "NSGraphicsContext.restoreGraphicsState()\n"
+                "try! rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: args[2]))\n"
+            )
+            subprocess.run(["swift", "-e", script, svg_path, png_path, str(px)], check=True)
+            return Image.open(png_path).convert("RGBA")
+    sys.exit("need ImageMagick (`magick`) or macOS `swift` to rasterize SVG icons")
+
+
+# Settings honeycomb (466 px round screen): 119 px bubbles, icon at ~45.4% = 54 px.
+# Kept in muse_icons_honeycomb_gen.h so boards without MUSE_ICON_HONEYCOMB pay 0 bytes
+# and existing muse_icons_gen.h masks are never perturbed.
+HONEYCOMB_ICON_PX = 54
+HONEYCOMB_EXTRA_PATHS = {
+    "palette": (
+        "M12 3c-4.97 0-9 4.03-9 9s4.03 9 9 9c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01"
+        "-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16c2.76 0 5-2.24 5-5 0-4.42-4.03-8-9-8z"
+        "m-5.5 9c-.83 0-1.5-.67-1.5-1.5S5.67 9 6.5 9 8 9.67 8 10.5 7.33 12 6.5 12z"
+        "m3-4C8.67 8 8 7.33 8 6.5S8.67 5 9.5 5s1.5.67 1.5 1.5S10.33 8 9.5 8z"
+        "m5 0c-.83 0-1.5-.67-1.5-1.5S13.67 5 14.5 5s1.5.67 1.5 1.5S15.33 8 14.5 8z"
+        "m3 4c-.83 0-1.5-.67-1.5-1.5S16.67 9 17.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"),
+    "avatar": (
+        "M9 11.75c-.69 0-1.25.56-1.25 1.25s.56 1.25 1.25 1.25 1.25-.56 1.25-1.25-.56-1.25-1.25-1.25z"
+        "m6 0c-.69 0-1.25.56-1.25 1.25s.56 1.25 1.25 1.25 1.25-.56 1.25-1.25-.56-1.25-1.25-1.25z"
+        "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2z"
+        "m0 18c-4.41 0-8-3.59-8-8 0-.29.02-.58.05-.86 2.36-1.05 4.23-2.98 5.21-5.37"
+        "C11.07 8.33 14.05 10 17.42 10c.78 0 1.53-.09 2.25-.26.21.71.33 1.47.33 2.26 "
+        "0 4.41-3.59 8-8 8z"),
+    "chat": "M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2z",
+    "refresh": (
+        "M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8"
+        "c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6"
+        "s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"),
+    "apps": (
+        "M4 8h4V4H4v4zm6 12h4v-4h-4v4zm-6 0h4v-4H4v4zm0-6h4v-4H4v4zm6 0h4v-4h-4v4z"
+        "m6-10v4h4V4h-4zm-6 4h4V4h-4v4zm6 6h4v-4h-4v4zm0 6h4v-4h-4v4z"),
+}
+# (name, preprocessor guard)
+HONEYCOMB_ICONS = [
+    ("volume_up", "1"),
+    ("display", "1"),
+    ("battery", "1"),
+    ("wifi", "MUSE_TYPE_ALL || !CONFIG_MUSE_GADGET_BLE_STANDALONE"),
+    ("bluetooth", "1"),
+    ("mic", "1"),
+    ("lock", "1"),
+    ("home", "1"),
+    ("info", "1"),
+    ("power", "1"),
+    ("refresh", "1"),
+    ("developer", "1"),
+    ("palette", "MUSE_TYPE_ALL || CONFIG_MUSE_UI_THEME"),
+    ("avatar", "MUSE_TYPE_ALL || CONFIG_MUSE_AVATAR_SYNC"),
+    ("call", "MUSE_TYPE_ALL || CONFIG_MUSE_GADGET_BLE_LIVE_CALL"),
+    ("chat", "MUSE_TYPE_ALL || (CONFIG_MUSE_VOICE_SESSION && !CONFIG_MUSE_GADGET_BLE_STANDALONE)"),
+    ("apps", "MUSE_TYPE_ALL || CONFIG_MUSE_APP_VIEW"),
+    ("videocam", "MUSE_TYPE_ALL || CONFIG_MUSE_VIDEO"),
+]
+
+
+def gen_honeycomb_icons():
+    px = HONEYCOMB_ICON_PX
+
+    def svg(name, color="#FFFFFF"):
+        if name == "home":
+            path = HOME_PATH
+        elif name in EXTRA_PATHS:
+            path = EXTRA_PATHS[name]
+        elif name in HONEYCOMB_EXTRA_PATHS:
+            path = HONEYCOMB_EXTRA_PATHS[name]
+        else:
+            path = ICON_PATHS[name]
+        return ('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">'
+                '<path fill="%s" d="%s"/></svg>' % (color, path))
+
+    out = [
+        "/*",
+        " * Settings honeycomb 54 px icons, generated from Material Icons",
+        " * by tools/muse/gen_ui_assets.py --honeycomb-icons as 8-bit A8 alpha masks.",
+        " * Material Icons (https://github.com/google/material-design-icons), Apache License 2.0.",
+        " * Don't edit: regenerate.",
+        " */",
+        "#pragma once",
+        "#include <stdint.h>",
+        "",
+    ]
+    for name, guard in HONEYCOMB_ICONS:
+        data = list(raster(svg(name), px).split()[3].tobytes())
+        sym = "muse_hc_icon_%s_%d" % (name, px)
+        if guard != "1":
+            out.append("#if %s" % guard)
+        out.append("static const uint8_t %s[%d * %d] = {" % (sym, px, px))
+        for i in range(0, len(data), px):
+            out.append("    " + ",".join(str(v) for v in data[i:i + px]) + ",")
+        out.append("};")
+        if guard != "1":
+            out.append("#endif")
+    out.append("")
+    out.append("static const entry_t HONEYCOMB_ENTRIES[] = {")
+    for name, guard in HONEYCOMB_ICONS:
+        sym = "muse_hc_icon_%s_%d" % (name, px)
+        if guard != "1":
+            out.append("#if %s" % guard)
+        out.append("    { MUSE_ICON_%s, %d, DSC(%s, %d, %d) }," % (name.upper(), px, sym, px, px))
+        if guard != "1":
+            out.append("#endif")
+    out.append("};")
+    out.append("")
+    out_path = os.path.join(MUSE, "muse_icons_honeycomb_gen.h")
+    with open(out_path, "w") as f:
+        f.write("\n".join(out))
+    print("wrote %s: %d masks at %d px" % (os.path.basename(out_path), len(HONEYCOMB_ICONS), px))
 
 
 def gen_icons():
@@ -421,10 +552,13 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--fonts", action="store_true")
     ap.add_argument("--icons", action="store_true")
+    ap.add_argument("--honeycomb-icons", action="store_true")
     a = ap.parse_args()
-    if not a.fonts and not a.icons:
+    if not a.fonts and not a.icons and not a.honeycomb_icons:
         a.fonts = a.icons = True
     if a.icons:
         gen_icons()
+    if a.honeycomb_icons:
+        gen_honeycomb_icons()
     if a.fonts:
         gen_fonts()

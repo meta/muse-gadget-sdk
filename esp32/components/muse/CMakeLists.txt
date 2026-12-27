@@ -104,7 +104,7 @@ if(CONFIG_MUSE_ENABLED)
         # The LVGL UI: the face, home, menu, Settings, keypad and passcode screens. The v1.0 home's icon set and
         # passcode screens only with BLE gadget audio (muse_home_ui.h).
         list(APPEND srcs "muse_ui.c")
-        if(CONFIG_MUSE_GADGET_BLE_AUDIO)
+        if(CONFIG_MUSE_GADGET_BLE_AUDIO OR CONFIG_MUSE_HONEYCOMB_ICONS)
             list(APPEND srcs "muse_icons.c")
         endif()
         list(APPEND srcs "muse_home.c" "muse_type.c" "muse_touch.c"

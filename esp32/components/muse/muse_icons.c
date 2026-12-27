@@ -78,7 +78,25 @@ typedef struct {
 #define MUSE_ICON_INK(h) 1
 #endif
 
+#if defined(CONFIG_MUSE_HONEYCOMB_ICONS) && !MUSE_HOME_UI
+/* Wi-Fi-only builds with honeycomb icons compile ONLY the 54 px masks. */
+#define MUSE_ICON_ONLY_HONEYCOMB 1
+#define MUSE_ICON_HONEYCOMB 1
+#else
+#define MUSE_ICON_ONLY_HONEYCOMB 0
+#if MUSE_TYPE_ALL || defined(CONFIG_MUSE_HONEYCOMB_ICONS)
+#define MUSE_ICON_HONEYCOMB 1
+#else
+#define MUSE_ICON_HONEYCOMB 0
+#endif
+#endif
+
+#if !MUSE_ICON_ONLY_HONEYCOMB
 #include "muse_icons_gen.h"
+#endif
+#if MUSE_ICON_HONEYCOMB
+#include "muse_icons_honeycomb_gen.h"
+#endif
 
 #if MUSE_TYPE_ALL
 #include <stdio.h>
@@ -111,16 +129,31 @@ static const entry_t *lookup(const entry_t *e, size_t n, muse_icon_t icon, int p
 
 const lv_image_dsc_t *muse_icon(muse_icon_t icon, int px)
 {
-    const entry_t *e = lookup(ENTRIES, sizeof(ENTRIES) / sizeof(ENTRIES[0]), icon, px);
+    const entry_t *e = NULL;
+#if !MUSE_ICON_ONLY_HONEYCOMB
+    e = lookup(ENTRIES, sizeof(ENTRIES) / sizeof(ENTRIES[0]), icon, px);
+#endif
+#if MUSE_ICON_HONEYCOMB
+    const entry_t *hc = lookup(HONEYCOMB_ENTRIES, sizeof(HONEYCOMB_ENTRIES) / sizeof(HONEYCOMB_ENTRIES[0]), icon, px);
+    if (hc && (!e || (hc->px <= px && hc->px > e->px) || (e->px > px && hc->px < e->px))) {
+        e = hc;
+    }
+#endif
     note('s', icon, px, e);
     return e ? &e->dsc : NULL;
 }
 
 const lv_image_dsc_t *muse_icon_ink(muse_icon_t icon, int ink_h)
 {
+#if MUSE_ICON_ONLY_HONEYCOMB
+    (void)icon;
+    (void)ink_h;
+    return NULL;
+#else
     const entry_t *e = lookup(INK_ENTRIES, sizeof(INK_ENTRIES) / sizeof(INK_ENTRIES[0]), icon, ink_h);
     note('i', icon, ink_h, e);
     return e ? &e->dsc : NULL;
+#endif
 }
 
 void muse_icon_set(lv_obj_t *img, muse_icon_t icon, int px, uint32_t color)

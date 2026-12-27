@@ -198,6 +198,16 @@ menu "Muse"
             been saved in NVS or provided by the phone/console. 420 minutes
             is Asia/Bangkok (UTC+7, no DST).
 
+    config MUSE_HONEYCOMB_ICONS
+        bool "54 px Material icon masks for the round Settings honeycomb"
+        depends on MUSE_ENABLED && !MUSE_UI_FREEINK
+        default n
+        help
+            Compiles 54 px A8 Material icon masks for the equal-bubble round
+            Settings honeycomb so icons keep the ~46% bubble diameter ratio
+            even on Wi-Fi-only builds where MUSE_HOME_UI is off (such as
+            pam-puck).
+
     config MUSE_SETTINGS_RESTART_HOOKS
         bool "The firmware reports the last reset and restarts for Settings"
         depends on MUSE_ENABLED && !MUSE_UI_FREEINK

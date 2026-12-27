@@ -17,6 +17,7 @@
 #include "muse_theme_lvgl.h"
 #include "muse_settings_ui.h"
 #include "muse_settings_card.h"
+#include "muse_settings_honeycomb.h"
 #include "muse_restart.h"
 
 #include <stdio.h>
@@ -305,7 +306,10 @@ static bool s_going_back;
 static lv_obj_t *s_home_wifi, *s_home_muse, *s_home_ble, *s_home_sound, *s_home_sleep, *s_home_battery, *s_about;
 static lv_obj_t *s_home_talk, *s_home_about, *s_home_power, *s_home_dev, *s_home_pass, *s_home_pass_val;
 static lv_obj_t *s_home_restart;
-static lv_obj_t *s_home_face;   /* Watch face */
+static lv_obj_t *s_home_face, *s_home_face_val;   /* Watch face */
+#if CONFIG_MUSE_APP_VIEW
+static lv_obj_t *s_home_run_apps_val, *s_home_apps;
+#endif
 static int64_t s_power_armed_us, s_restart_armed_us;
 #if CONFIG_MUSE_VIDEO
 static lv_obj_t *s_home_camera;
@@ -3179,10 +3183,31 @@ static bool vib_caps(void *out)
 
 /* Developer mode's row in Settings follows the setting (a console or a
  * factory reset may change it too). */
+/* Round Settings home honeycomb state (inactive on non-round boards). */
+typedef struct {
+    lv_obj_t *obj;
+} hc_item_t;
+
+static bool s_hc_active;
+static muse_hc_geom_t s_hc_geom;
+static muse_hc_bounds_t s_hc_bounds;
+static lv_obj_t *s_hc_canvas;
+static lv_obj_t *s_hc_spacer;
+static hc_item_t s_hc_items[MUSE_HC_MAX_SLOTS];
+static int s_hc_count;
+static int s_hc_press_x, s_hc_press_y;
+static bool s_hc_press_scrolled;
+static int64_t s_hc_last_bg_tap_us;
+
+static void hc_reflow(void);
+
 static void sync_dev_row(void)
 {
     if (s_home_dev && lv_obj_has_flag(s_home_dev, LV_OBJ_FLAG_HIDDEN) == muse_settings_developer()) {
         lv_obj_set_flag(s_home_dev, LV_OBJ_FLAG_HIDDEN, !muse_settings_developer());
+        if (s_hc_active) {
+            hc_reflow();
+        }
     }
 }
 
@@ -4135,8 +4160,325 @@ static void on_apps_sw(lv_event_t *e)
  * Power off, Developer. Sound is left out with no speaker and no mic
  * (screen_only(): the brightness is on Display); with CONFIG_MUSE_APP_VIEW,
  * Run apps and Apps follow Muse. */
+/* ---------- Honeycomb home (round panels, mock v4) ---------- */
+
+static void hc_on_press(lv_event_t *e)
+{
+    (void)e;
+    lv_indev_t *indev = lv_indev_active();
+    if (indev) {
+        lv_point_t p;
+        lv_indev_get_point(indev, &p);
+        s_hc_press_x = p.x;
+        s_hc_press_y = p.y;
+    }
+    s_hc_press_scrolled = false;
+}
+
+static void hc_on_scroll_begin(lv_event_t *e)
+{
+    (void)e;
+    s_hc_press_scrolled = true;
+}
+
+static void hc_on_bubble_gate(lv_event_t *e)
+{
+    lv_point_t p = { s_hc_press_x, s_hc_press_y };
+    lv_indev_t *indev = lv_indev_active();
+    if (indev) {
+        lv_indev_get_point(indev, &p);
+    }
+    if (!muse_hc_tap_allowed(s_hc_press_x, s_hc_press_y, p.x, p.y, s_hc_press_scrolled)) {
+        lv_event_stop_processing(e);
+    }
+}
+
+/* Double-tap on empty black canvas background smoothly recentres to top. */
+static void hc_on_bg_click(lv_event_t *e)
+{
+    if (lv_event_get_target(e) != s_hc_canvas) {
+        return;
+    }
+    lv_point_t p = { s_hc_press_x, s_hc_press_y };
+    lv_indev_t *indev = lv_indev_active();
+    if (indev) {
+        lv_indev_get_point(indev, &p);
+    }
+    if (!muse_hc_tap_allowed(s_hc_press_x, s_hc_press_y, p.x, p.y, s_hc_press_scrolled)) {
+        return;
+    }
+    int64_t now = esp_timer_get_time();
+    if (s_hc_last_bg_tap_us && now - s_hc_last_bg_tap_us < 400000) {
+        s_hc_last_bg_tap_us = 0;
+        lv_obj_scroll_to(s_hc_canvas, 0, s_hc_bounds.init_scroll_y, LV_ANIM_ON);
+    } else {
+        s_hc_last_bg_tap_us = now;
+    }
+}
+
+static void hc_reflow(void)
+{
+    if (!s_hc_active || !s_hc_canvas || s_hc_count <= 0) {
+        return;
+    }
+    bool visible[MUSE_HC_MAX_SLOTS];
+    int slots[MUSE_HC_MAX_SLOTS];
+    for (int i = 0; i < s_hc_count; i++) {
+        visible[i] = s_hc_items[i].obj && !lv_obj_has_flag(s_hc_items[i].obj, LV_OBJ_FLAG_HIDDEN);
+    }
+    int n_vis = muse_hc_assign_slots(visible, s_hc_count, slots);
+    int32_t old_sy = lv_obj_get_scroll_y(s_hc_canvas);
+
+    muse_hc_compute_bounds(&s_hc_geom, n_vis, &s_hc_bounds);
+    int half_b = s_hc_geom.bubble_px / 2;
+    for (int i = 0; i < s_hc_count; i++) {
+        if (slots[i] >= 0) {
+            int cx, cy;
+            muse_hc_slot_pos(&s_hc_geom, slots[i], &cx, &cy);
+            lv_obj_set_pos(s_hc_items[i].obj,
+                           s_hc_bounds.origin_x + cx - half_b,
+                           s_hc_bounds.origin_y + cy - half_b);
+        }
+    }
+    if (s_hc_spacer) {
+        lv_obj_set_pos(s_hc_spacer, s_hc_bounds.content_w - 1, s_hc_bounds.content_h - 1);
+    }
+    int ny = muse_hc_clamp(old_sy, 0, s_hc_bounds.max_scroll_y);
+    lv_obj_scroll_to(s_hc_canvas, 0, ny, LV_ANIM_OFF);
+}
+
+static lv_obj_t *hc_create_icon(lv_obj_t *parent, muse_icon_t icon, const char *fallback_sym, int px)
+{
+    const lv_image_dsc_t *d = muse_icon(icon, px);
+    if (d) {
+        lv_obj_t *img = muse_icon_create(parent, icon, px, 0xffffff);
+        if (d->header.w > 0 && d->header.w != px) {
+            lv_image_set_scale(img, (uint32_t)((256 * px) / d->header.w));
+        }
+        lv_obj_set_size(img, px, px);
+        return img;
+    }
+    lv_obj_t *l = lv_label_create(parent);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(l, lv_color_hex(0xffffff), 0);
+    lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
+    lv_label_set_text(l, fallback_sym && fallback_sym[0] ? fallback_sym : muse_icon_symbol(icon));
+    return l;
+}
+
+static lv_obj_t *hc_bubble(muse_icon_t icon, const char *fallback_sym, uint32_t bg_hex,
+                           const char *title, lv_obj_t **val_out, lv_event_cb_t cb, void *user)
+{
+    if (s_hc_count >= MUSE_HC_MAX_SLOTS) {
+        if (val_out) {
+            *val_out = NULL;
+        }
+        return NULL;
+    }
+    int d = s_hc_geom.bubble_px;
+    lv_obj_t *b = lv_obj_create(s_hc_canvas);
+    lv_obj_remove_style_all(b);
+    lv_obj_set_size(b, d, d);
+    lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(b, lv_color_hex(bg_hex), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(b, LV_OPA_80, LV_STATE_PRESSED);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_all(b, 0, 0);
+    lv_obj_set_style_pad_row(b, 1, 0);
+
+    hc_create_icon(b, icon, fallback_sym, s_hc_geom.icon_px);
+
+    lv_obj_t *t = label(b, &lv_font_montserrat_14, 0xffffff, title);
+    int tw = (d * 87) / 100;
+    single_line(t, tw);
+    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_remove_flag(t, LV_OBJ_FLAG_CLICKABLE);
+
+    if (val_out) {
+#if LV_FONT_MONTSERRAT_12
+        const lv_font_t *sub_font = &lv_font_montserrat_12;
+#else
+        const lv_font_t *sub_font = &lv_font_montserrat_14;
+#endif
+        lv_obj_t *sub = label(b, sub_font, 0xffffff, "");
+        lv_obj_set_style_text_opa(sub, 217, 0);   /* ~85% opacity */
+        int sw = (d * 74) / 100;
+        single_line(sub, sw);
+        lv_obj_set_style_text_align(sub, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_remove_flag(sub, LV_OBJ_FLAG_CLICKABLE);
+        *val_out = sub;
+    }
+
+    lv_obj_add_event_cb(b, hc_on_press, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(b, hc_on_bubble_gate, LV_EVENT_CLICKED, NULL);
+    if (cb) {
+        lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, user);
+    }
+    s_hc_items[s_hc_count++].obj = b;
+    return b;
+}
+
+#if CONFIG_MUSE_APP_VIEW
+static void on_apps_hc(lv_event_t *e)
+{
+    (void)e;
+    bool on = !muse_settings_apps_on();
+    muse_settings_set_apps_on(on);   /* restarts on device */
+    if (s_home_run_apps_val) {
+        set_text(s_home_run_apps_val, on ? "On" : "Off");
+    }
+    if (s_home_apps) {
+        lv_obj_set_flag(s_home_apps, LV_OBJ_FLAG_HIDDEN, !on);
+        hc_reflow();
+    }
+}
+#endif
+
+static void build_home_honeycomb(lv_obj_t *tile)
+{
+    s_hc_active = true;
+    s_hc_count = 0;
+    s_hc_bounds = (muse_hc_bounds_t){ 0 };
+    s_hc_last_bg_tap_us = 0;
+    muse_hc_geom_init(&s_hc_geom, muse_board->width, muse_board->height);
+
+    lv_obj_t *p = lv_obj_create(tile);
+    lv_obj_remove_style_all(p);
+    lv_obj_set_size(p, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_color(p, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+    catch_swipes(p);
+    s_home = p;
+
+    lv_obj_t *c = lv_obj_create(p);
+    lv_obj_remove_style_all(c);
+    lv_obj_set_size(c, muse_board->width, muse_board->height);
+    lv_obj_set_style_bg_color(c, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(c, LV_OPA_COVER, 0);
+    lv_obj_set_style_pad_all(c, 0, 0);
+    lv_obj_add_flag(c, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_SCROLL_MOMENTUM | LV_OBJ_FLAG_SCROLL_ELASTIC |
+                    LV_OBJ_FLAG_CLICKABLE);
+    /* Vertical scroll only; keep LVGL's default SCROLL_CHAIN_HOR (same as the
+     * list in page()) so horizontal swipes anywhere pass to the tileview. */
+    lv_obj_set_scroll_dir(c, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(c, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_add_event_cb(c, hc_on_press, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(c, hc_on_scroll_begin, LV_EVENT_SCROLL_BEGIN, NULL);
+    lv_obj_add_event_cb(c, hc_on_bg_click, LV_EVENT_CLICKED, NULL);
+    s_hc_canvas = c;
+
+    /* 1x1 transparent sentinel forces exact symmetric scroll content bounds. */
+    s_hc_spacer = lv_obj_create(c);
+    lv_obj_remove_style_all(s_hc_spacer);
+    lv_obj_set_size(s_hc_spacer, 1, 1);
+    lv_obj_remove_flag(s_hc_spacer, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+
+    /* Row-wise 3/2 priority order (mock v4 palette + conditional extras). */
+    s_home_sound = NULL;
+    if (!screen_only()) {
+        hc_bubble(MUSE_ICON_VOLUME_UP, LV_SYMBOL_VOLUME_MAX, MUSE_HC_COLOR_SOUND, "Sound",
+                  &s_home_sound, on_nav, (void *)&SOUND);
+    }
+    hc_bubble(MUSE_ICON_DISPLAY, LV_SYMBOL_IMAGE, MUSE_HC_COLOR_DISPLAY, "Display",
+              &s_home_sleep, on_nav, (void *)&SLEEP);
+    s_home_face_val = NULL;
+    s_home_face = hc_bubble(MUSE_ICON_DISPLAY, LV_SYMBOL_IMAGE, MUSE_HC_COLOR_WATCH_FACE, "Watch face",
+                            &s_home_face_val, on_nav, (void *)&FACE);
+    lv_obj_set_flag(s_home_face, LV_OBJ_FLAG_HIDDEN, !muse_link_face_available());
+    hc_bubble(MUSE_ICON_BATTERY, LV_SYMBOL_BATTERY_FULL, MUSE_HC_COLOR_BATTERY, "Battery",
+              &s_home_battery, on_nav, (void *)&BATTERY);
+#if !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    if (muse_home_wifi_build()) {
+        hc_bubble(MUSE_ICON_WIFI, LV_SYMBOL_WIFI, MUSE_HC_COLOR_WIFI, "Wi-Fi",
+                  &s_home_wifi, on_nav, (void *)&WIFI);
+    }
+#endif
+    hc_bubble(MUSE_ICON_BLUETOOTH, LV_SYMBOL_BLUETOOTH, MUSE_HC_COLOR_BLUETOOTH, "Bluetooth",
+              &s_home_ble, on_nav, (void *)&BLE);
+    if (muse_input_talk_choice()) {
+        hc_bubble(MUSE_ICON_MIC, LV_SYMBOL_AUDIO, MUSE_HC_COLOR_TALK, "Talk",
+                  &s_home_talk, on_nav, (void *)&TALK);
+    }
+#if CONFIG_MUSE_UI_THEME
+    hc_bubble(MUSE_ICON_PALETTE, LV_SYMBOL_IMAGE, MUSE_HC_COLOR_APPEARANCE, "Appearance",
+              &s_home_appearance, on_nav, (void *)&APPEARANCE);
+#endif
+#if CONFIG_MUSE_AVATAR_SYNC
+    hc_bubble(MUSE_ICON_AVATAR, LV_SYMBOL_IMAGE, MUSE_HC_COLOR_AVATAR, "Avatar",
+              &s_home_avatar, on_nav, (void *)&AVATAR);
+#endif
+    s_home_pass = NULL;
+    if (muse_passcode_supported()) {
+        s_home_pass = hc_bubble(MUSE_ICON_LOCK, "", MUSE_HC_COLOR_PASSCODE, "Passcode",
+                                &s_home_pass_val, on_nav, (void *)&PASS);
+    }
+    hc_bubble(MUSE_ICON_HOME, LV_SYMBOL_HOME, MUSE_HC_COLOR_MUSE, "Muse",
+              &s_home_muse, on_nav, (void *)&MUSE);
+    hc_bubble(MUSE_ICON_INFO, LV_SYMBOL_LIST, MUSE_HC_COLOR_ABOUT, "About",
+              &s_home_about, on_nav, (void *)&ABOUT);
+    if (muse_board->power_off) {
+        s_power_armed_us = 0;
+        hc_bubble(MUSE_ICON_POWER, LV_SYMBOL_POWER, MUSE_HC_COLOR_POWER, "Power off",
+                  &s_home_power, on_power_row, NULL);
+        s_restart_armed_us = 0;
+        hc_bubble(MUSE_ICON_REFRESH, LV_SYMBOL_REFRESH, MUSE_HC_COLOR_RESTART, "Restart",
+                  &s_home_restart, on_restart_row, NULL);
+    }
+    s_home_dev = hc_bubble(MUSE_ICON_DEVELOPER, LV_SYMBOL_SETTINGS, MUSE_HC_COLOR_DEVELOPER, "Developer",
+                           NULL, on_nav, (void *)&DEV);
+    lv_obj_set_flag(s_home_dev, LV_OBJ_FLAG_HIDDEN, !muse_settings_developer());
+
+    /* Remaining existing home items in outer slots. */
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+    if (muse_call_supported()) {
+        hc_bubble(MUSE_ICON_CALL, "", MUSE_HC_COLOR_LIVE_CALL, "Live call",
+                  &s_home_call, on_call, NULL);
+    }
+#endif
+#if CHAT_PAGE
+    hc_bubble(MUSE_ICON_CHAT, LV_SYMBOL_LIST, MUSE_HC_COLOR_CHAT, "Chat",
+              &s_home_chat, on_nav, (void *)&CHAT);
+#endif
+#if CONFIG_MUSE_APP_VIEW
+    hc_bubble(MUSE_ICON_APPS, LV_SYMBOL_LIST, MUSE_HC_COLOR_RUN_APPS, "Run apps",
+              &s_home_run_apps_val, on_apps_hc, NULL);
+    s_home_apps = hc_bubble(MUSE_ICON_APPS, LV_SYMBOL_LIST, MUSE_HC_COLOR_APPS, "Apps",
+                            NULL, on_apps, NULL);
+    lv_obj_set_flag(s_home_apps, LV_OBJ_FLAG_HIDDEN, !muse_settings_apps_on());
+#endif
+#if CONFIG_MUSE_VIDEO
+    if (muse_video_supported()) {
+        hc_bubble(MUSE_ICON_VIDEOCAM, LV_SYMBOL_VIDEO, MUSE_HC_COLOR_CAMERA, "Phone camera",
+                  &s_home_camera, on_camera, NULL);
+    }
+#endif
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+    hc_bubble(MUSE_ICON_DISPLAY, LV_SYMBOL_EYE_OPEN, MUSE_HC_COLOR_WEATHER, "Weather",
+              &s_home_weather, on_nav, (void *)&WEATHER);
+    hc_bubble(MUSE_ICON_POWER, LV_SYMBOL_POWER, MUSE_HC_COLOR_WEATHERXM, "WeatherXM",
+              &s_home_weatherxm, on_nav, (void *)&WEATHERXM);
+#endif
+    s_about = NULL;
+    hc_reflow();
+}
+
 static void build_home(lv_obj_t *tile)
 {
+    if (muse_hc_enabled_for_board(muse_board->round)) {
+        build_home_honeycomb(tile);
+        return;
+    }
+    s_hc_active = false;
+    s_hc_canvas = NULL;
+    s_hc_spacer = NULL;
+    s_hc_count = 0;
+    s_home_face_val = NULL;
     lv_obj_t *list;
     s_home = page(tile, "Settings", false, &list);
 #if CONFIG_MUSE_BOARD_WXM_WG1200
@@ -4251,7 +4593,31 @@ static void tick_home(void)
     bool faces = muse_link_face_available();
     if (faces == lv_obj_has_flag(s_home_face, LV_OBJ_FLAG_HIDDEN)) {
         lv_obj_set_flag(s_home_face, LV_OBJ_FLAG_HIDDEN, !faces);
+        if (s_hc_active) {
+            hc_reflow();
+        }
     }
+    if (s_home_face_val) {
+        if (faces && muse_link_face_avatar_picked()) {
+            char name[48];
+            muse_link_face_label(name, sizeof(name));
+            set_text(s_home_face_val, name);
+        } else if (faces) {
+            set_text(s_home_face_val, "Pixel Muse");
+        } else {
+            set_text(s_home_face_val, "");
+        }
+    }
+#if CONFIG_MUSE_APP_VIEW
+    if (s_hc_active && s_home_run_apps_val) {
+        bool apps_on = muse_settings_apps_on();
+        set_text(s_home_run_apps_val, apps_on ? "On" : "Off");
+        if (s_home_apps && apps_on == lv_obj_has_flag(s_home_apps, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_set_flag(s_home_apps, LV_OBJ_FLAG_HIDDEN, !apps_on);
+            hc_reflow();
+        }
+    }
+#endif
     if (s_home_pass_val) {
         set_text(s_home_pass_val, muse_passcode_on() ? "On" : "Off");
     }
@@ -4325,10 +4691,12 @@ static void tick_home(void)
     }
 #endif
     set_text(s_home_about, esp_app_get_description()->version);
-    if (s_home_wifi && w.state == MUSE_WIFI_CONNECTED) {
-        set_text(s_about, w.ip);
-    } else {
-        set_text(s_about, "");
+    if (s_about) {
+        if (s_home_wifi && w.state == MUSE_WIFI_CONNECTED) {
+            set_text(s_about, w.ip);
+        } else {
+            set_text(s_about, "");
+        }
     }
 }
 
