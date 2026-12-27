@@ -6,13 +6,19 @@
     <g fill="#fff" font-size="20">
       <text x="145" y="96">Example item</text>
       <text x="321" y="96">Example item</text>
-      <text x="145" y="272">Example item</text>
-      <text x="321" y="272">Example item</text>
+      <text x="145" y="302">Example item</text>
+      <text x="321" y="302">Example item</text>
     </g>
-    <circle cx="222" cy="222" r="6" fill="#8bc4ff"/>
-    <circle cx="244" cy="222" r="6" fill="#ffd184"/>
-    <circle cx="222" cy="244" r="6" fill="#a2e2ad"/>
-    <circle cx="244" cy="244" r="6" fill="#ffa4a4"/>
+    <circle cx="205" cy="205" r="6" fill="#8bc4ff"/>
+    <circle cx="261" cy="205" r="6" fill="#ffd184"/>
+    <circle cx="205" cy="261" r="6" fill="#a2e2ad"/>
+    <circle cx="261" cy="261" r="6" fill="#ffa4a4"/>
+    <g fill="#b9b2ca" font-size="16">
+      <text x="191" y="211" text-anchor="end">just now</text>
+      <text x="275" y="211" text-anchor="start">15m ago</text>
+      <text x="191" y="267" text-anchor="end">2h ago</text>
+      <text x="275" y="267" text-anchor="start">1d ago</text>
+    </g>
     <text x="233" y="493" fill="#fff" font-size="16">MOCK — EXAMPLE DATA</text>
   </g>
 </svg>

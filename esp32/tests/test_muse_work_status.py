@@ -51,12 +51,13 @@ static cJSON *handle(const char *command, cJSON *params, uint32_t session_genera
     return NULL;
 }
 int main(void) {
-    (void)s_title; (void)s_dot; (void)s_stale; (void)s_stale_visible; (void)s_dot_color;
+    (void)s_title; (void)s_dot; (void)s_stale; (void)s_age; (void)s_stale_visible; (void)s_dot_color;
+    char age[24];
     uint32_t owner = muse_work_status_epoch();
-    assert(!work_stale(false, 0, 120000000));
+    assert(!work_stale(false, 0, 720000000));
     now = 1234567;
     assert(muse_work_status_receive(
-        "[{\"title\":\"First\",\"status\":\"in_progress\"},"
+        "[{\"title\":\"First\",\"status\":\"in_progress\",\"updated_at\":1704067200},"
         "{\"title\":\"Second\",\"status\":\"waiting_for_utsav\"},"
         "{\"title\":\"Third\",\"status\":\"done\"},"
         "{\"title\":\"Fourth\",\"status\":\"blocked\"}]", owner));
@@ -64,9 +65,31 @@ int main(void) {
     assert(!strcmp(s_snapshot.item[0].title, "First"));
     assert(s_snapshot.item[0].state == WORK_PROGRESS && s_snapshot.item[1].state == WORK_WAITING);
     assert(s_snapshot.item[2].state == WORK_DONE && s_snapshot.item[3].state == WORK_BLOCKED);
+    assert(s_snapshot.item[0].has_updated_at && s_snapshot.item[0].updated_at == 1704067200);
+    assert(!s_snapshot.item[1].has_updated_at);
     assert(!work_stale(true, now, now - 1));
-    assert(!work_stale(true, now, now + 119999999));
-    assert(work_stale(true, now, now + 120000000));
+    assert(!work_stale(true, now, now + 719999999));
+    assert(work_stale(true, now, now + 720000000));
+    work_age(age, sizeof(age), false, 1704067200, 1704067200);
+    assert(!age[0]);
+    work_age(age, sizeof(age), true, 1704067200, 1704067199);
+    assert(!age[0]);
+    work_age(age, sizeof(age), true, 1704067201, 1704067200);
+    assert(!age[0]);
+    work_age(age, sizeof(age), true, 1704067200, 1704067259);
+    assert(!strcmp(age, "just now"));
+    work_age(age, sizeof(age), true, 1704067200, 1704068100);
+    assert(!strcmp(age, "15m ago"));
+    work_age(age, sizeof(age), true, 1704067200, 1704074400);
+    assert(!strcmp(age, "2h ago"));
+    work_age(age, sizeof(age), true, 1704067200, 1704153600);
+    assert(!strcmp(age, "1d ago"));
+    work_age(age, sizeof(age), true, 0, 1704067200);
+    assert(!strcmp(age, "999d+ ago"));
+    assert(!muse_work_status_receive("[{\"title\":\"bad\",\"status\":\"done\",\"updated_at\":\"123\"}]", owner));
+    assert(!muse_work_status_receive("[{\"title\":\"bad\",\"status\":\"done\",\"updated_at\":-1}]", owner));
+    assert(!muse_work_status_receive("[{\"title\":\"bad\",\"status\":\"done\",\"updated_at\":1.5}]", owner));
+    assert(!muse_work_status_receive("[{\"title\":\"bad\",\"status\":\"done\",\"updated_at\":253402300800}]", owner));
     assert(!muse_work_status_receive("[{\"title\":\"bad\",\"status\":\"other\"}]", owner));
     assert(!muse_work_status_receive("[{\"title\":\"bad\\nname\",\"status\":\"done\"}]", owner));
     assert(!muse_work_status_receive("[{\"title\":\"\",\"status\":\"done\"}]", owner));
@@ -118,8 +141,10 @@ int main(void) {
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include "cJSON.h"
 typedef int portMUX_TYPE;
 #define portMUX_INITIALIZER_UNLOCKED 0
@@ -127,6 +152,9 @@ typedef int portMUX_TYPE;
 #define portEXIT_CRITICAL(p) ((void)(p))
 static int64_t now;
 static int64_t esp_timer_get_time(void) { return now; }
+static time_t clock_seconds;
+static time_t fake_time(time_t *p) { if (p) *p = clock_seconds; return clock_seconds; }
+#define time fake_time
 typedef int lv_font_t;
 static const lv_font_t lv_font_montserrat_16 = 16, lv_font_montserrat_20 = 20;
 typedef struct obj {
@@ -138,7 +166,8 @@ typedef struct obj {
 typedef lv_obj_t lv_label_t;
 enum { LV_DIR_HOR = 1, LV_OPA_COVER = 255, LV_SCROLLBAR_MODE_OFF = 0,
        LV_OBJ_FLAG_SCROLLABLE = 1, LV_OBJ_FLAG_CLICKABLE = 2, LV_OBJ_FLAG_HIDDEN = 4,
-       LV_LABEL_LONG_MODE_SCROLL_CIRCULAR = 3, LV_TEXT_ALIGN_CENTER = 1, LV_RADIUS_CIRCLE = 99 };
+       LV_LABEL_LONG_MODE_SCROLL_CIRCULAR = 3, LV_TEXT_ALIGN_CENTER = 1,
+       LV_TEXT_ALIGN_LEFT = 2, LV_TEXT_ALIGN_RIGHT = 3, LV_RADIUS_CIRCLE = 99 };
 static lv_obj_t objects[32];
 static unsigned allocated;
 static lv_obj_t *new_obj(void) { assert(allocated < 32); return &objects[allocated++]; }
@@ -191,28 +220,38 @@ int main(void) {
         assert(t->mode == LV_LABEL_LONG_MODE_SCROLL_CIRCULAR && !t->expand);
         assert(d->radius == LV_RADIUS_CIRCLE && d->w == 12 && d->h == 12);
         assert(d->color == 0xb9b2ca && (s_stale[i]->flags & LV_OBJ_FLAG_HIDDEN));
+        assert(!s_age[i]->text[0]);
+        assert(d->x + 6 == (i%2 ? 261 : 205) && d->y + 6 == (i/2 ? 261 : 205));
+        assert(i%2 ? s_age[i]->x > d->x+d->w : s_age[i]->x+s_age[i]->w < d->x);
+        assert(i/2 ? t->y > d->y+d->h : t->y+t->h < d->y);
         for (int x=t->x; x<=t->x+t->w; x+=t->w)
             for (int y=t->y; y<=t->y+t->h; y+=t->h)
                 assert((x-233)*(x-233)+(y-233)*(y-233) < 233*233);
         assert(i%2 ? t->x > 233 : t->x+t->w < 233);
         assert(i/2 ? t->y > 233 : t->y+t->h < 233);
     }
+    clock_seconds=1704067200;
     assert(muse_work_status_receive("[{\"title\":\"A long title remains complete and scrolls inside its quadrant\","
-        "\"status\":\"in_progress\"},{\"title\":\"Waiting\",\"status\":\"waiting_for_utsav\"},"
+        "\"status\":\"in_progress\",\"updated_at\":1704067200},{\"title\":\"Waiting\",\"status\":\"waiting_for_utsav\"},"
         "{\"title\":\"Finished\",\"status\":\"done\"},{\"title\":\"Blocked\",\"status\":\"blocked\"}]",
         muse_work_status_epoch()));
     muse_work_status_tick();
     assert(!strcmp(s_title[0]->text, "A long title remains complete and scrolls inside its quadrant"));
     assert(s_dot[0]->color == 0x8bc4ff && s_dot[1]->color == 0xffd184);
     assert(s_dot[2]->color == 0xa2e2ad && s_dot[3]->color == 0xffa4a4);
-    now=119999999; muse_work_status_tick();
+    assert(!strcmp(s_age[0]->text, "just now") && !s_age[1]->text[0]);
+    clock_seconds+=900; muse_work_status_tick();
+    assert(!strcmp(s_age[0]->text, "15m ago"));
+    clock_seconds+=6300; muse_work_status_tick();
+    assert(!strcmp(s_age[0]->text, "2h ago"));
+    now=719999999; muse_work_status_tick();
     assert(s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN);
-    now=120000000; muse_work_status_tick();
+    now=720000000; muse_work_status_tick();
     assert(!(s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN));
-    assert(s_title[0]->y == 98 && s_title[0]->h == 110);
+    assert(s_title[0]->y == 98 && s_title[0]->h == 66);
     assert(muse_work_status_receive("[]", muse_work_status_epoch()));
     muse_work_status_tick();
-    assert(!strcmp(s_title[0]->text, "No item") && s_dot[0]->color == 0xb9b2ca);
+    assert(!strcmp(s_title[0]->text, "No item") && s_dot[0]->color == 0xb9b2ca && !s_age[0]->text[0]);
     assert((s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN) && s_title[0]->y == 75);
     muse_work_status_forget(); muse_work_status_tick();
     assert(!strcmp(s_title[0]->text, "Awaiting Pam"));

@@ -75,20 +75,22 @@ The device advertises `pam.work_status` on its existing authenticated Link
 command channel. Pam can invoke that command on this puck with one string
 parameter, `items_json`, containing a complete ordered JSON array of zero to
 four objects. Each object has a short `title` (at most 63 UTF-8 bytes) and a
-`status`: `in_progress`, `waiting_for_utsav`, `done`, or `blocked`. For
-example, `items_json` can be `[]` to clear the grid. A successful command
+`status`: `in_progress`, `waiting_for_utsav`, `done`, or `blocked`. An optional
+`updated_at` is the item's non-negative integer Unix timestamp in seconds.
+Without it, or while the device clock is unset or earlier than that timestamp,
+no item age is shown. For example, `items_json` can be `[]` to clear the grid. A successful command
 replaces the whole snapshot in RAM; it is cleared on account/server changes
 and reboot. It does not update other gadgets.
 
 Example command parameters (replace the illustrative title):
 
 ```json
-{"items_json":"[{\"title\":\"<work item>\",\"status\":\"in_progress\"}]"}
+{"items_json":"[{\"title\":\"<work item>\",\"status\":\"in_progress\",\"updated_at\":1798360000}]"}
 ```
 
-Pam must send the snapshot on changes and repeat it every 60 seconds; there
+Pam must send the snapshot on changes and repeat it every 5 minutes; there
 is no automatic producer in this repository. The page marks the snapshot
-stale after 120 seconds. That is receipt age, not proof that Pam's underlying
+stale after 12 minutes. That is receipt age, not proof that Pam's underlying
 task data is current. Long titles scroll within their quadrants. The VM's ability to route
 this new command and real puck behavior remain unverified.
 

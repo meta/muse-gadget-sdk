@@ -2235,10 +2235,10 @@ static char *build_register_json(void) {
 #if CONFIG_MUSE_PAM_WORK_STATUS
     cJSON *work_required = cJSON_CreateObject();
     cJSON_AddItemToObject(work_required, "items_json",
-                          string_param("JSON array of up to four {title,status} objects. Status is "
-                                       "in_progress, waiting_for_utsav, done or blocked."));
+                          string_param("JSON array: up to four {title,status,updated_at?}; updated_at is Unix seconds. "
+                                       "Status: in_progress, waiting_for_utsav, done or blocked."));
     add_command(commands, "pam.work_status",
-                "Replace the puck's work grid. Send the full current list and refresh at least every 60 seconds.",
+                "Replace the puck's work grid; send the full list every 5 minutes.",
                 work_required, nullptr);
 #endif
 #if CONFIG_HOMEHUB_TUNNEL && !CONFIG_MUSE_GADGET_BLE_STANDALONE

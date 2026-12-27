@@ -6,6 +6,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "cJSON.h"
 #include "esp_timer.h"
@@ -17,11 +18,15 @@
 #define WORK_MAX 4
 #define WORK_TITLE 64
 #define WORK_JSON_MAX 1024
+#define WORK_CLOCK_SET_AFTER 1704067200LL
+#define WORK_MAX_EPOCH 253402300799LL
 
 typedef enum { WORK_PROGRESS, WORK_WAITING, WORK_DONE, WORK_BLOCKED } work_state_t;
 typedef struct {
     char title[WORK_TITLE];
     work_state_t state;
+    int64_t updated_at;
+    bool has_updated_at;
 } work_item_t;
 typedef struct {
     work_item_t item[WORK_MAX];
@@ -33,7 +38,7 @@ typedef struct {
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_epoch = 1;
 static work_snapshot_t s_snapshot;
-static lv_obj_t *s_title[WORK_MAX], *s_dot[WORK_MAX], *s_stale[WORK_MAX];
+static lv_obj_t *s_title[WORK_MAX], *s_dot[WORK_MAX], *s_stale[WORK_MAX], *s_age[WORK_MAX];
 static bool s_stale_visible[WORK_MAX];
 static uint32_t s_dot_color[WORK_MAX];
 
@@ -80,12 +85,23 @@ bool muse_work_status_receive(const char *json, uint32_t epoch)
     for (cJSON *item = root->child; item; item = item->next) {
         cJSON *title = cJSON_GetObjectItem(item, "title");
         cJSON *state = cJSON_GetObjectItem(item, "status");
+        cJSON *updated = cJSON_GetObjectItem(item, "updated_at");
         if (next.count == WORK_MAX || !cJSON_IsObject(item) || !cJSON_IsString(title) ||
             !title->valuestring || !title->valuestring[0] || strlen(title->valuestring) >= WORK_TITLE ||
             !cJSON_IsString(state) || !state->valuestring ||
             !work_state(state->valuestring, &next.item[next.count].state)) {
             valid = false;
             break;
+        }
+        if (updated) {
+            double value = updated->valuedouble;
+            if (!cJSON_IsNumber(updated) || !(value >= 0 && value <= WORK_MAX_EPOCH) ||
+                value != (double)(int64_t)value) {
+                valid = false;
+                break;
+            }
+            next.item[next.count].updated_at = (int64_t)value;
+            next.item[next.count].has_updated_at = true;
         }
         for (const unsigned char *p = (const unsigned char *)title->valuestring; *p; p++) {
             if (*p < 0x20 || *p == 0x7f) valid = false;
@@ -107,7 +123,19 @@ bool muse_work_status_receive(const char *json, uint32_t epoch)
 
 static bool work_stale(bool received, int64_t then, int64_t now)
 {
-    return received && now >= then && now - then >= 120000000;
+    return received && now >= then && now - then >= 720000000;
+}
+
+static void work_age(char *out, size_t cap, bool has_time, int64_t updated_at, int64_t now)
+{
+    out[0] = '\0';
+    if (!has_time || now < WORK_CLOCK_SET_AFTER || updated_at > now) return;
+    int64_t age = now - updated_at;
+    if (age < 60) snprintf(out, cap, "just now");
+    else if (age < 3600) snprintf(out, cap, "%lldm ago", (long long)(age / 60));
+    else if (age < 86400) snprintf(out, cap, "%lldh ago", (long long)(age / 3600));
+    else if (age < 86400000) snprintf(out, cap, "%lldd ago", (long long)(age / 86400));
+    else snprintf(out, cap, "999d+ ago");
 }
 
 static lv_obj_t *label(lv_obj_t *parent, int x, int y, int width, const lv_font_t *font)
@@ -145,9 +173,9 @@ lv_obj_t *muse_work_status_build(lv_obj_t *tileview)
     }
     for (unsigned i = 0; i < WORK_MAX; i++) {
         int x = i % 2 ? 251 : 75;
-        int y = i / 2 ? 251 : 75;
+        int y = i / 2 ? 281 : 75;
         s_title[i] = label(grid, x, y, 140, &lv_font_montserrat_20);
-        lv_obj_set_height(s_title[i], 140);
+        lv_obj_set_height(s_title[i], 110);
         lv_label_set_long_mode(s_title[i], LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
         /* LVGL's scrolling mode otherwise disables wrapping. */
         ((lv_label_t *)s_title[i])->expand = 0;
@@ -161,12 +189,16 @@ lv_obj_t *muse_work_status_build(lv_obj_t *tileview)
         s_stale_visible[i] = false;
         s_dot[i] = lv_obj_create(grid);
         lv_obj_remove_style_all(s_dot[i]);
-        lv_obj_set_pos(s_dot[i], i % 2 ? 238 : 216, i / 2 ? 238 : 216);
+        lv_obj_set_pos(s_dot[i], i % 2 ? 255 : 199, i / 2 ? 255 : 199);
         lv_obj_set_size(s_dot[i], 12, 12);
         lv_obj_set_style_radius(s_dot[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_opa(s_dot[i], LV_OPA_COVER, 0);
         lv_obj_remove_flag(s_dot[i], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         s_dot_color[i] = UINT32_MAX;
+        s_age[i] = label(grid, i % 2 ? 275 : 86, i / 2 ? 252 : 196, 106, &lv_font_montserrat_16);
+        lv_obj_set_style_text_align(s_age[i], i % 2 ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_style_text_color(s_age[i], lv_color_hex(0xb9b2ca), 0);
+        lv_label_set_text(s_age[i], "");
     }
     muse_work_status_tick();
     return tile;
@@ -181,6 +213,7 @@ void muse_work_status_tick(void)
     portEXIT_CRITICAL(&s_lock);
     static const uint32_t colors[] = { 0x8bc4ff, 0xffd184, 0xa2e2ad, 0xffa4a4 };
     bool stale = work_stale(snapshot.received, snapshot.received_us, esp_timer_get_time());
+    int64_t wall_now = (int64_t)time(NULL);
     for (unsigned i = 0; i < WORK_MAX; i++) {
         bool have = snapshot.received && i < snapshot.count;
         const char *title = have ? snapshot.item[i].title :
@@ -199,11 +232,15 @@ void muse_work_status_tick(void)
         bool show_stale = stale && (have || (!snapshot.count && i == 0));
         if (s_stale_visible[i] != show_stale || changed) {
             lv_obj_set_flag(s_stale[i], LV_OBJ_FLAG_HIDDEN, !show_stale);
-            lv_obj_set_y(s_title[i], (i / 2 ? 251 : 75) + (show_stale ? 23 : 0));
-            int height = show_stale ? 117 : 140;
+            lv_obj_set_y(s_title[i], (i / 2 ? 281 : 75) + (show_stale ? 23 : 0));
+            int height = show_stale ? 87 : 110;
             int line = lv_font_get_line_height(font);
             lv_obj_set_height(s_title[i], line > 0 && line <= height ? height - height % line : height);
             s_stale_visible[i] = show_stale;
         }
+        char age[24];
+        work_age(age, sizeof(age), have && snapshot.item[i].has_updated_at,
+                 snapshot.item[i].updated_at, wall_now);
+        if (strcmp(lv_label_get_text(s_age[i]), age)) lv_label_set_text(s_age[i], age);
     }
 }
