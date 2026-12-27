@@ -668,11 +668,17 @@ class Service:
             self._reject(pairing)   # marked as soon as it is heard, first: nothing after it can skip it
             if generation is not None and callable(release):
                 release(generation)
+
+        device = self.describe()
+        if (owner != self._owner and isinstance(self.executor, Executor)
+                and {"system.run", "file.read", "file.write"}.issubset(device.commands)):
+            log.warning("By default, Muse can run commands and read, write or delete files on this computer "
+                        "as %r without asking each time.", self.executor.account.name)
         session = LinkSession(
             noise_host=server_hosts.noise_host(pairing.get("noise_host")),
             vm_id=muse_api.vm_session_id(vm),
             vm_auth_token=vm["vm_auth_token"],
-            device=self.describe(),
+            device=device,
             run_command=self._bound_run_command(generation),
             invoke_slots=self._invoke_slots,
             # Nothing goes on it, and none of its commands starts, once its pairing is removed or replaced.
