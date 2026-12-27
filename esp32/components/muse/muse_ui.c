@@ -35,6 +35,7 @@
 #endif
 #if CONFIG_MUSE_PAM_HOME_CLOCK
 #include "muse_clock.h"
+extern const lv_font_t muse_font_digits_40;
 #endif
 
 #include <stdatomic.h>
@@ -2027,7 +2028,7 @@ static lv_obj_t *make_digit_pair(lv_obj_t *face, int cx, int cy, uint32_t color,
     lv_obj_set_style_pad_column(box, 0, 0);
     lv_obj_set_style_bg_opa(box, LV_OPA_TRANSP, 0);
     for (int i = 0; i < 2; i++) {
-        cells[i] = make_label(box, &lv_font_montserrat_40, color);
+        cells[i] = make_label(box, &muse_font_digits_40, color);
         lv_obj_set_width(cells[i], PAM_CLOCK_DIGIT_W);
         lv_obj_set_style_text_align(cells[i], LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_set_style_bg_opa(cells[i], LV_OPA_TRANSP, 0);

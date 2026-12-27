@@ -5,6 +5,7 @@
 
 import math
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -106,12 +107,21 @@ int main(void) {
         cfg = (ROOT / "devices/sdkconfig.pam-puck").read_text()
         for expected in (
             "CONFIG_LV_FONT_MONTSERRAT_18=y",
-            "CONFIG_LV_FONT_MONTSERRAT_40=y",
             "CONFIG_MUSE_PAM_HOME_CLOCK=y",
             "CONFIG_MUSE_AVATAR_CANVAS_PX=384",
             "CONFIG_MUSE_AVATAR_FULL_BLEED=y",
         ):
             self.assertIn(expected, cfg)
+        # Keep the full 65 KiB Montserrat 40 font out of pam-puck XIP PSRAM so
+        # the 240 px avatar clip decoder stays well above its PSRAM admission floor.
+        self.assertNotIn("CONFIG_LV_FONT_MONTSERRAT_40=y", cfg)
+
+        digits_font = (ROOT / "components/muse/fonts/muse_font_digits_40.c").read_text()
+        self.assertIn("const lv_font_t muse_font_digits_40 =", digits_font)
+        self.assertIn(".range_start = 48, .range_length = 10", digits_font)
+        self.assertIn(".line_height = 44", digits_font)
+        bm_bytes = len(re.findall(r"0x[0-9a-fA-F]+", digits_font.split("glyph_bitmap[]")[1].split("};")[0]))
+        self.assertLessEqual(bm_bytes, 4096)
 
         ui = (ROOT / "components/muse/muse_ui.c").read_text()
         self.assertIn("update_home_clock(s_home_clock_paired, true);", ui)
@@ -167,6 +177,17 @@ int main(void) {
         # Left stack stays well below the untouched speaker button.
         spk_bottom_swollen = 233 + (-ring_in * 5 // 8) + (64 + 8) // 2
         self.assertGreater(const("PAM_CLOCK_DATE_W_Y") - 10, spk_bottom_swollen + 80)
+
+        # Avatar canvas is flush with the bottom of the 466 px round screen (zero gutter).
+        self.assertIn("s_big_y = (s_h - s_canvas_px) / 2;", ui)
+        self.assertIn("lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);", ui)
+        self.assertIn("muse_font_digits_40", ui)
+        s_h, s_canvas_px = 466, 384
+        s_big_y = (s_h - s_canvas_px) // 2
+        canvas_top = s_h // 2 + s_big_y - s_canvas_px // 2
+        canvas_bottom = s_h // 2 + s_big_y + s_canvas_px // 2
+        self.assertEqual(canvas_top, 82)
+        self.assertEqual(canvas_bottom, 466)
 
     def test_sntp_offset_precedence_and_utc_conversion(self):
         clock_src = (ROOT / "components/muse/muse_clock.c").read_text()
