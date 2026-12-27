@@ -460,7 +460,7 @@ choose_account() {
     fi
     id "$RUN_AS" >/dev/null 2>&1 || die "account '$RUN_AS' does not exist."
 
-    local admin="" doas_conf
+    local admin=0 doas_conf
     pick_elevate
     if [ "$ELEVATE" = doas ]; then
         # doas has no list mode; its config names who may elevate, by
@@ -471,14 +471,14 @@ choose_account() {
             { grep -qE '^[[:space:]]*permit[[:space:]][^#]*\b'"$RUN_AS"'\b' <<<"$doas_conf" ||
               { id -nG "$RUN_AS" | tr ' ' '\n' | grep -qx wheel &&
                 grep -qE '^[[:space:]]*permit[[:space:]][^#]*:wheel\b' <<<"$doas_conf"; }; }; then
-            admin=" This account has administrator (doas) rights."
+            admin=1
         fi
     elif as_root sudo -n -l -U "$RUN_AS" 2>/dev/null | grep -qE '\(ALL( : ALL)?\) (NOPASSWD: )?ALL'; then
-        admin=" This account has administrator (sudo) rights."
+        admin=1
     fi
-    say "Your Muse will be able to run any command on this machine as '$RUN_AS', with that account's permissions.$admin"
-    if [[ $admin ]]; then
-        warn "Muse could read credentials or delete other users' files without asking."
+    say "Your Muse can run commands and read, write or delete files as '$RUN_AS', without asking each time."
+    if [ "$admin" = 1 ]; then
+        warn "This account has administrator privileges. Muse could access system credentials or delete other users' files."
     fi
     ask "Continue?" || die "cancelled. Rerun with --run-as to choose a different account."
 }

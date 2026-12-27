@@ -751,8 +751,12 @@ choose_account
     assert result.returncode != 0
     before, prompt, after = result.stdout.partition("CONFIRM")
     assert prompt and "cancelled" in after
-    assert ("administrator (sudo) rights" in before) == admin
-    assert ("warning:" in before) == admin
+    notice = " ".join(before.split())
+    assert "run commands and read, write or delete files as 'nobody'" in notice
+    assert "without asking each time" in notice
+    assert ("administrator privileges" in notice) == admin
+    assert ("access system credentials or delete other users' files" in notice) == admin
+    assert before.count("warning:") == int(admin)
     assert "warning:" not in after
 
 
@@ -2537,8 +2541,9 @@ choose_account
 """
     result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stderr
-    assert ("administrator (doas) rights" in result.stdout) == admin
-    assert ("warning:" in result.stderr) == admin
+    assert "without asking each time" in result.stdout
+    assert ("administrator privileges" in result.stderr) == admin
+    assert result.stderr.count("warning:") == int(admin)
 
 
 def test_every_init_starts_musegadget_after_bluez():

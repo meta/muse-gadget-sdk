@@ -579,24 +579,32 @@ def test_output_shows_no_sdk_token_characters(tmp_path, monkeypatch, capsys):
     assert config.sdk_token_fingerprint(None) == "none"
 
 
-def test_computer_access_warning_precedes_the_first_session_of_each_pairing(paired_device, caplog):
-    warnings_seen = []
-
+def test_computer_access_warning_on_first_successful_registration_per_pairing(paired_device, caplog):
     class LocalService(Service):
         async def serve(self, session, vm, stop):
-            warnings_seen.append(caplog.text.count("without asking each time"))
-            return Outcome.CLOSED
+            return session._handle({"id": session._register_id, "ok": vm["accepted"]}) or Outcome.CLOSED
 
     async def scenario():
         service = LocalService(identity=Identity("02:00:00:00:00:01"), executor=Executor(Account.current()))
         vm = {"vm_id": "test", "vm_name": "test", "vm_auth_token": "unused"}
         first = fresh_pairing()
         rotated = {**first, "pairing_id": config.pairing_owner(first), "refresh_token": "rotated"}
-        for record in (first, first, rotated, {**rotated, "pairing_id": "replacement"}):
+        outcome, _ = await service._session(dict(vm, accepted=False), first)
+        assert outcome is Outcome.FORBIDDEN and not service._chat_reminder_pending
+        assert "without asking each time" not in caplog.text
+        vm["accepted"] = True
+        await service._session(vm, first)
+        assert service._chat_reminder_pending
+        service._chat_reminder_pending = False   # the first chat received it
+        for record in (first, rotated):
             await service._session(vm, record)
+            assert not service._chat_reminder_pending
+            assert caplog.text.count("without asking each time") == 1
+        await service._session(vm, {**rotated, "pairing_id": "replacement"})
+        assert service._chat_reminder_pending
+        assert caplog.text.count("without asking each time") == 2
 
     asyncio.run(scenario())
-    assert warnings_seen == [1, 1, 1, 2]
     assert Account.current().name in caplog.text and "run commands" in caplog.text
     assert "read, write or delete files" in caplog.text
     assert "rotated" not in caplog.text and "replacement" not in caplog.text
