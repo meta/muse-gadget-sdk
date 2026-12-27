@@ -79,13 +79,14 @@ resulting H.264 is opaque: a still fallback, a missing pack, or an avatar
 refresh does not acquire the office background. Settings and Latest Reply do
 not use the animation pack.
 
-The face canvas fills the 466-by-466 display. Personal stills are centre-cropped
-to cover it without stretching; use `--cover` on `avatar_clips.py convert` to
-centre-crop non-square clips instead of adding black bars. The round display
-also crops the square's corners. On the main screen, status, captions and
-replies use dark translucent overlays. The separate latest-reply page keeps its
-original layout and background. Black or transparent space already present in
-an asset remains.
+The face canvas is a 384-by-384 square aligned to the bottom of the
+466-by-466 display, leaving black space above it. Personal stills are
+centre-cropped to cover the canvas without stretching; use `--cover` on
+`avatar_clips.py convert` to centre-crop non-square clips instead of adding
+black bars. The round display also crops the square's corners. On the main
+screen, status, captions and replies use dark translucent overlays. The
+separate latest-reply page keeps its original layout and background. Black or
+transparent space already present in an asset remains.
 
 ## Upstream sync
 

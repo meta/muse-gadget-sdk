@@ -50,6 +50,15 @@ menu "Muse"
             Centre-crop personal images to the square face canvas and keep
             the canvas full-size behind captions and reply text.
 
+    config MUSE_AVATAR_CANVAS_PX
+        int "Bottom-anchored avatar canvas size (0 for full screen)"
+        depends on MUSE_AVATAR_FULL_BLEED
+        range 0 466
+        default 0
+        help
+            Use a smaller square canvas aligned to the bottom of the face.
+            Zero preserves the full-screen canvas.
+
     config MUSE_AVATAR_WHITE_MATTE
         bool "Remove uniform white personal-avatar backgrounds (experimental)"
         depends on MUSE_AVATAR_SYNC

@@ -222,6 +222,21 @@ int main(void) {
                                        input=b''.join(units),check=True,capture_output=True).stdout
                 self.assertEqual(len(decoded),160*160*3)
                 self.assertGreater(decoded[0],180) if cover else self.assertLess(decoded[0],20)
+    def test_optional_sharpen_changes_encoded_frames(self):
+        if not shutil.which('ffmpeg'): self.skipTest('ffmpeg required for sharpening integration')
+        with tempfile.TemporaryDirectory() as tmp:
+            src=Path(tmp)/'input.mp4'
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','testsrc2=size=320x320:rate=2',
+                            '-t','1','-c:v','libx264','-pix_fmt','yuv420p',str(src)],check=True,capture_output=True)
+            decoded=[]
+            for sharpen in (False,True):
+                units=clips.convert_clip(src,edge=160,fps=2,cover=True,sharpen=sharpen)
+                decoded.append(subprocess.run(['ffmpeg','-nostdin','-v','error','-f','h264','-i','pipe:0',
+                                               '-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],
+                                              input=b''.join(units),check=True,capture_output=True).stdout)
+            self.assertEqual(len(decoded[0]),160*160*3)
+            self.assertEqual(len(decoded[1]),len(decoded[0]))
+            self.assertNotEqual(decoded[0],decoded[1])
     def test_black_background_composite_keeps_enclosed_dark_details(self):
         if not shutil.which('ffmpeg'): self.skipTest('ffmpeg required for composite integration')
         with tempfile.TemporaryDirectory() as tmp:
@@ -237,14 +252,15 @@ int main(void) {
                 clips.convert_clip(src,edge=160,fps=2,background=bg)
             with self.assertRaisesRegex(ValueError, 'black border'):
                 clips.convert_clip(invalid,edge=160,fps=2,cover=True,background=bg)
-            units=clips.convert_clip(src,edge=160,fps=2,cover=True,background=bg)
-            decoded=subprocess.run(['ffmpeg','-nostdin','-v','error','-f','h264','-i','pipe:0',
-                                    '-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],
-                                   input=b''.join(units),check=True,capture_output=True).stdout
-            def pixel(x,y): return decoded[3*(y*160+x):3*(y*160+x)+3]
-            self.assertGreater(pixel(10,10)[2],180)   # outside is the new blue background
-            self.assertGreater(pixel(50,50)[0],180)   # the red subject remains
-            self.assertLess(max(pixel(80,80)),50)     # enclosed black detail is not keyed away
+            for sharpen in (False,True):
+                units=clips.convert_clip(src,edge=160,fps=2,cover=True,background=bg,sharpen=sharpen)
+                decoded=subprocess.run(['ffmpeg','-nostdin','-v','error','-f','h264','-i','pipe:0',
+                                        '-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],
+                                       input=b''.join(units),check=True,capture_output=True).stdout
+                def pixel(x,y): return decoded[3*(y*160+x):3*(y*160+x)+3]
+                self.assertGreater(pixel(10,10)[2],180)   # outside is the new blue background
+                self.assertGreater(pixel(50,50)[0],180)   # the red subject remains
+                self.assertLess(max(pixel(80,80)),50)     # enclosed black detail is not keyed away
     def test_usb_export_busy_retry_and_exact_range_eof(self):
         data=bytes(range(256))*32
         class Board:

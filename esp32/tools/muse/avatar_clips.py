@@ -188,7 +188,7 @@ def check_black_background(data):
             raise ValueError('Background composite requires a predominantly black border in every frame')
 
 
-def convert_clip(path, ffmpeg='ffmpeg', edge=240, fps=16, crf=20, cover=False, background=None):
+def convert_clip(path, ffmpeg='ffmpeg', edge=240, fps=16, crf=20, cover=False, background=None, sharpen=False):
     if edge not in (160, 192, 224, 240) or not 1 <= fps <= 24 or not 16 <= crf <= 32:
         raise ValueError('Unsupported dimensions or frame rate')
     if background and not cover:
@@ -209,13 +209,14 @@ def convert_clip(path, ffmpeg='ffmpeg', edge=240, fps=16, crf=20, cover=False, b
             "[mask]format=gray,lut=y='if(lt(val,12),0,255)',"
             "floodfill=x=0:y=0:s0=0:d0=128,lut=y='if(eq(val,128),0,255)'[alpha];"
             '[frame]format=rgba[rgba];[rgba][alpha]alphamerge[fg];'
-            '[bg][fg]overlay=shortest=1:format=auto,scale=%d:%d,setsar=1[out]'
-        ) % (fps, edge, edge)
+            '[bg][fg]overlay=shortest=1:format=auto,scale=%d:%d,setsar=1%s[out]'
+        ) % (fps, edge, edge, ',unsharp=5:5:0.4:5:5:0' if sharpen else '')
         command += ['-filter_complex', graph, '-map', '[out]']
     else:
         fit = ('scale=%d:%d:force_original_aspect_ratio=increase,crop=%d:%d' if cover else
                'scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2:black') % (edge, edge, edge, edge)
-        command += ['-map', '0:v:0', '-vf', 'fps=%d,%s,setsar=1' % (fps, fit)]
+        command += ['-map', '0:v:0', '-vf', 'fps=%d,%s,setsar=1%s' %
+                    (fps, fit, ',unsharp=5:5:0.4:5:5:0' if sharpen else '')]
     result = subprocess.run(command + [
         '-an', '-sn', '-dn', '-t', '10', '-frames:v', '240',
         '-c:v', 'libx264', '-profile:v', 'baseline', '-level:v', '2.0',
@@ -250,13 +251,13 @@ def make_pack(source, clips, edge=240, fps=16):
     return header[:-4] + struct.pack('<I', zlib.crc32(header[:-4])) + payload
 
 
-def convert(directory, output, kinds, edge, fps, ffmpeg, crf=20, unbound=False, cover=False, background=None):
+def convert(directory, output, kinds, edge, fps, ffmpeg, crf=20, unbound=False, cover=False, background=None, sharpen=False):
     directory = Path(directory)
     if unbound:
         # <kind>.mp4 files from anywhere, for a pack built into the app
         # (CONFIG_MUSE_AVATAR_ANIMATIONS_PACK): no export manifest, and a zero
         # source key, since that pack plays whatever the current avatar.
-        clips={kind: convert_clip(directory/(kind+'.mp4'),ffmpeg,edge,fps,crf,cover,background)
+        clips={kind: convert_clip(directory/(kind+'.mp4'),ffmpeg,edge,fps,crf,cover,background,sharpen)
                for kind in kinds if (directory/(kind+'.mp4')).exists()}
         pack = make_pack(bytes(32), clips, edge, fps)
         private_write(output, pack)
@@ -271,7 +272,7 @@ def convert(directory, output, kinds, edge, fps, ffmpeg, crf=20, unbound=False, 
         data=path.read_bytes()
         if len(data)!=record['bytes'] or hashlib.sha256(data).hexdigest()!=record['sha256']:
             raise ValueError('Exported clip does not match its manifest')
-        clips[kind]=convert_clip(path,ffmpeg,edge,fps,crf,cover,background)
+        clips[kind]=convert_clip(path,ffmpeg,edge,fps,crf,cover,background,sharpen)
     pack = make_pack(bytes.fromhex(manifest['source']), clips, edge, fps)
     private_write(output, pack)
     print(json.dumps({'pack_bytes': len(pack), 'edge': edge, 'fps': fps, 'clips': list(clips), 'parity_complete': False}))
@@ -316,6 +317,7 @@ def main():
     conv.add_argument('--edge', type=int, default=192); conv.add_argument('--fps', type=int, default=20); conv.add_argument('--ffmpeg', default='ffmpeg')
     conv.add_argument('--crf', type=int, default=20, help='H.264 quality, 16..32; lower is sharper (default: 20)')
     conv.add_argument('--cover', action='store_true', help='centre-crop clips to fill the square without letterboxing')
+    conv.add_argument('--sharpen', action='store_true', help='apply mild luma sharpening after scaling')
     conv.add_argument('--background', type=Path, help='composite a still behind black-background clips; requires --cover')
     conv.add_argument('--unbound', action='store_true',
                       help='convert <kind>.mp4 files without an export manifest, for CONFIG_MUSE_AVATAR_ANIMATIONS_PACK')
@@ -324,7 +326,7 @@ def main():
     inst = sub.add_parser('install'); inst.add_argument('--port', required=True); inst.add_argument('pack')
     a = parser.parse_args()
     if a.action == 'export': export_clips(a.port, a.directory, a.clips)
-    elif a.action == 'convert': convert(a.directory, a.output, a.clips, a.edge, a.fps, a.ffmpeg,a.crf,a.unbound,a.cover,a.background)
+    elif a.action == 'convert': convert(a.directory, a.output, a.clips, a.edge, a.fps, a.ffmpeg,a.crf,a.unbound,a.cover,a.background,a.sharpen)
     elif a.action == 'install': install(a.port, a.pack)
 
 

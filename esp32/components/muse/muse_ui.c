@@ -2262,7 +2262,12 @@ static void hide_hints_under_replies(void)
 static int read_top_under(int spk_y)
 {
     int spk_bottom = spk_y + (SPEAKER_PX + SPEAKER_GROW_PX) / 2;
-    return (s_read_art > spk_bottom ? s_read_art : spk_bottom) + 8;
+    int top = (s_read_art > spk_bottom ? s_read_art : spk_bottom) + 8;
+#if CONFIG_MUSE_AVATAR_FULL_BLEED && CONFIG_MUSE_AVATAR_CANVAS_PX > 0
+    int below_head = s_h / 2 - s_canvas_px + s_canvas_px * 3 / 5;
+    if (top < below_head) top = below_head;
+#endif
+    return top;
 }
 
 /* Montserrat `base` for a reply page, falling back to what draws the letters
@@ -2917,7 +2922,11 @@ static void build_screen(void)
         s_big_y = s_hg.muse_y;
     }
 #if CONFIG_MUSE_AVATAR_FULL_BLEED
+#if CONFIG_MUSE_AVATAR_CANVAS_PX > 0
+    s_big_y = (s_h - s_canvas_px) / 2;
+#else
     s_big_y = 0;
+#endif
 #endif
 #if CONFIG_MUSE_BOARD_SPOTPEAR_ESP32_AI_128
     /* The 128 px avatar ends at y=159; Japanese captions start at y=164. */
@@ -5623,6 +5632,11 @@ esp_err_t muse_ui_start(void)
     }
 #if CONFIG_MUSE_AVATAR_FULL_BLEED
     s_canvas_px = s_w < s_h ? s_w : s_h;
+#if CONFIG_MUSE_AVATAR_CANVAS_PX > 0
+    if (s_canvas_px > CONFIG_MUSE_AVATAR_CANVAS_PX) {
+        s_canvas_px = CONFIG_MUSE_AVATAR_CANVAS_PX;
+    }
+#endif
 #endif
 
     muse_mic_ring_init(s_w, s_h, muse_board->round, muse_board->corner_px);
