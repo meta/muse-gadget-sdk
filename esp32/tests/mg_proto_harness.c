@@ -435,6 +435,19 @@ static void test_queue(void)
     CHECK(mg_queue_read(&r, 0, 1000, back, 1) && back[0] == clip[1000]);
     CHECK(!mg_queue_read(&r, 0, 1000, back, 2));
     CHECK(!mg_queue_clip(&r, 2));
+    {
+        mg_queue_t popped;
+        CHECK(mg_queue_pop(&r));
+        CHECK(r.count == 1 && mg_queue_clip(&r, 0)->start_ms == 5678);
+        CHECK(mg_queue_mount(&popped, &store));
+        CHECK(popped.count == 1 && mg_queue_clip(&popped, 0)->start_ms == 5678);
+        CHECK(mg_queue_pop(&popped) && !mg_queue_pop(&popped));
+        CHECK(mg_queue_mount(&popped, &store) && popped.count == 0);
+        CHECK(mg_queue_clear(&popped));
+        CHECK(mg_queue_append(&popped, mg_data_type_audio_sbc, 1234, clip, 1001));
+        CHECK(mg_queue_append(&popped, mg_data_type_audio_lc3, 5678, clip, sizeof(clip)));
+        CHECK(mg_queue_mount(&r, &store) && r.count == 2);
+    }
 
     /* A reset part way through a clip's data: the clip is skipped, the next one lands after it. */
     fail_write_after = 16 + 300;

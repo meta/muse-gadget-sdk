@@ -85,6 +85,8 @@ typedef struct {
 bool mg_opus_enc_init(mg_opus_enc_t *e);
 /* One 20 ms frame (MG_OPUS_FRAME_SAMPLES) into one packet: returns MG_OPUS_FRAME_BYTES, or 0 on an error. */
 size_t mg_opus_encode(mg_opus_enc_t *e, const int16_t *pcm, uint8_t out[MG_OPUS_FRAME_BYTES]);
+/* Encode a 20 ms packet into a caller-selected byte budget. */
+size_t mg_opus_encode_bytes(mg_opus_enc_t *e, const int16_t *pcm, uint8_t *out, size_t bytes);
 
 bool mg_opus_dec_init(mg_opus_dec_t *d);
 /*

@@ -97,6 +97,8 @@ uint64_t mg_queue_clip_unix_ms(const mg_queue_t *q, uint16_t index);
 
 /* Reads `n` bytes of clip `index`'s data from `off`. */
 bool mg_queue_read(const mg_queue_t *q, uint16_t index, uint32_t off, void *buf, size_t n);
+/* Mark the oldest clip delivered. Its space is recovered when the queue is empty and cleared. */
+bool mg_queue_pop(mg_queue_t *q);
 bool mg_queue_clear(mg_queue_t *q);
 
 /*

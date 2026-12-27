@@ -58,6 +58,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <new>
 #include <strings.h>
 
@@ -532,7 +533,7 @@ static int s_sent_slot;               /* the SENT_PAGE_S period whose page is up
 
 static void mark(mark_t m);
 static void tts_cancel(void);   /* muse_tts.h: drops the provider's request in flight */
-static bool open_note(void);
+static bool open_note(const char *message);
 static void log_marks(void);
 static int16_t *s_pcm;       /* MINIMP3_MAX_SAMPLES_PER_FRAME */
 static int16_t *s_pcm16;     /* resampled output */
@@ -1768,7 +1769,7 @@ static bool turn_start(uint32_t gen, bool text
     return true;
 }
 
-static void turn_begin(uint32_t gen)
+static void turn_begin(uint32_t gen, const char *message)
 {
     if (!turn_start(gen, false) || !turn_chat()) {
         return;
@@ -1781,7 +1782,7 @@ static void turn_begin(uint32_t gen)
             turn_fail("CAN'T REACH MUSE");
             return;
         }
-        if (!open_note()) {
+        if (!open_note(message)) {
             disconnect("chat open failed");
             turn_fail("CAN'T REACH MUSE");
             return;
@@ -1879,12 +1880,21 @@ static bool send_note_part(bool last)
  * isn't known until the end, so the WAV header gives the streaming "unknown"
  * size and the server reads to the end of the data.
  */
-static bool open_note(void)
+static bool open_note(const char *message = nullptr)
 {
-    char head[MUSE_NOTE_HEAD_MAX];   /* names the node (muse_chat_priv.h) */
+    char head[MUSE_NOTE_HEAD_MAX + 96];   /* names the node (muse_chat_priv.h) */
     size_t head_len = muse_note_head_session(head, sizeof(head), muse_chat_node_id(), s_turn.sid);
     if (!head_len) {
         return false;
+    }
+    if (message && *message) {
+        char *at = strstr(head, "\"message\":\"\"");
+        size_t len = strlen(message);
+        if (!at || len > 95 || head_len + len >= sizeof(head)) return false;
+        at += sizeof("\"message\":\"") - 1;
+        memmove(at + len, at, strlen(at) + 1);
+        memcpy(at, message, len);
+        head_len += len;
     }
     s_turn.chat_id = open_stream(K_CHAT, "POST", "/chat/stream", "application/json", nullptr, nullptr, false);
     if (!s_turn.chat_id) {
@@ -4700,8 +4710,9 @@ static void handle(const cmd_t &cmd)
         break;
     case CMD_BEGIN:
         if (cmd.gen == s_gen.load()) {
-            turn_begin(cmd.gen);
+            turn_begin(cmd.gen, cmd.text);
         }
+        free(cmd.text);
         break;
 #if CONFIG_MUSE_DICTATION_FIELD
     case CMD_DICTATE:
@@ -5085,6 +5096,37 @@ extern "C" void muse_chat_turn_begin(void)
     drain_out();
     post(CMD_BEGIN, gen);
 }
+
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+extern "C" bool muse_chat_turn_begin_offline(uint64_t unix_ms)
+{
+    char message[96];
+    bool formatted = false;
+    if (unix_ms) {
+        time_t local = (time_t)(unix_ms / 1000 + 7 * 3600);
+        struct tm tm;
+        formatted = gmtime_r(&local, &tm) && strftime(message, sizeof(message),
+                    "[Recorded offline at %Y-%m-%d %H:%M Asia/Bangkok]", &tm);
+    }
+    if (!formatted) strlcpy(message, "[Recorded offline; recorded time unknown]", sizeof(message));
+    char *text = strdup(message);
+    if (!text) {
+        ESP_LOGE(TAG, "no memory for offline note timestamp");
+        return false;
+    }
+    s_turn_guard = nullptr;
+    uint32_t gen = ++s_gen;
+    xStreamBufferReset(s_in);
+    drain_out();
+    cmd_t cmd{ CMD_BEGIN, gen, text };
+    if (!s_cmds || xQueueSend(s_cmds, &cmd, pdMS_TO_TICKS(100)) != pdTRUE) {
+        ESP_LOGE(TAG, "could not queue offline note");
+        free(text);
+        return false;
+    }
+    return true;
+}
+#endif
 
 #if CONFIG_MUSE_DICTATION_FIELD
 extern "C" bool muse_dictate_begin(void)

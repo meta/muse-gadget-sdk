@@ -22,6 +22,9 @@
 set(srcs)
 set(embed)
 if(CONFIG_MUSE_ENABLED)
+    if(CONFIG_MUSE_PAM_OFFLINE_NOTES)
+        list(APPEND srcs "muse_offline_notes.c")
+    endif()
     list(APPEND srcs
         "muse_app.c"
         "muse_f2.c"

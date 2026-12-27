@@ -27,6 +27,21 @@ pressure a note may stop at 15 seconds, or fail with a memory message if no
 larger buffer can be allocated. A buffered note is retained for retry when it
 cannot be sent.
 
+With `CONFIG_MUSE_PAM_OFFLINE_NOTES`, notes recorded offline or not acknowledged
+are saved in the existing `mg_queue` partition as 12 kb/s Opus, then decoded
+and sent oldest first when Muse is reachable. The message includes the recording
+time in Asia/Bangkok, or says it is unknown if the clock was unset. A CRC checks
+the audio and timestamp; an unreadable note blocks the queue rather than being
+silently deleted. Acknowledged notes are marked delivered. An interrupted
+acknowledgement can cause a duplicate.
+
+This first version reuses the BLE queue's flash format without enabling BLE
+audio: at most 64 notes, no space reuse until all notes have been sent, and a
+partially written tail can prevent further recording until the queue is cleared.
+It reserves room for a maximum-length note before recording and refuses when
+that space is unavailable. It does not trim silence or show queue capacity.
+An account change or pairing reset clears the notes.
+
 ## Build
 
 Use ESP-IDF **v6.0.3**, and keep any SDK token in its private fragment, not

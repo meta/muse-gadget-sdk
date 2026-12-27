@@ -78,10 +78,16 @@ bool mg_opus_enc_init(mg_opus_enc_t *e)
 
 size_t mg_opus_encode(mg_opus_enc_t *e, const int16_t *pcm, uint8_t out[MG_OPUS_FRAME_BYTES])
 {
+    return mg_opus_encode_bytes(e, pcm, out, MG_OPUS_FRAME_BYTES);
+}
+
+size_t mg_opus_encode_bytes(mg_opus_enc_t *e, const int16_t *pcm, uint8_t *out, size_t bytes)
+{
+    if (!out || bytes < 2 || bytes > 1276) return 0;
     out[0] = MG_OPUS_TOC;
     int n = celt_encode_with_ec(enc_of(e), (const opus_res *)pcm, MG_OPUS_FRAME_SAMPLES, out + 1,
-                                MG_OPUS_FRAME_BYTES - 1, NULL);
-    return n == MG_OPUS_FRAME_BYTES - 1 ? MG_OPUS_FRAME_BYTES : 0;
+                                (int)bytes - 1, NULL);
+    return n == (int)bytes - 1 ? bytes : 0;
 }
 
 bool mg_opus_dec_init(mg_opus_dec_t *d)

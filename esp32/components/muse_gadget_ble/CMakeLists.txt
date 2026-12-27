@@ -52,6 +52,9 @@ if(CONFIG_MUSE_GADGET_BLE_AUDIO)
     endif()
 else()
     set(srcs)
+    if(CONFIG_MUSE_PAM_OFFLINE_NOTES)
+        list(APPEND srcs "mg_opus.c" "mg_queue.c")
+    endif()
 endif()
 
 # Requirements resolve before Kconfig, so they're unconditional.
@@ -64,7 +67,7 @@ idf_component_register(
     PRIV_REQUIRES bt nvs_flash mbedtls esp_partition esp_timer esp_app_format esp_bootloader_format bootloader_support app_update libsbc liblc3 libopus muse_restart muse_image_id log_tee
                  secure_random   # every security draw (op_random, unlock_rng)
 )
-if(CONFIG_MUSE_GADGET_BLE_OPUS)
+if(CONFIG_MUSE_GADGET_BLE_OPUS OR CONFIG_MUSE_PAM_OFFLINE_NOTES)
     # mg_opus.c calls libopus's CELT layer (celt.h, not part of its public API): built with the
     # library's own configuration, which only this file sees, from the release components/libopus fetched.
     include("${CMAKE_CURRENT_LIST_DIR}/../libopus/opus_config.cmake")

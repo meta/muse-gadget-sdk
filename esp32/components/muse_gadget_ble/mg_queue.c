@@ -67,7 +67,7 @@ bool mg_queue_mount(mg_queue_t *q, const mg_store_t *store)
         if (bytes == 0xFFFFFFFFu || next > q->store.size) {
             break;   /* a header cut off before its length was written, or a length past the store */
         }
-        if (h[13] == 0x00 && q->count < MG_QUEUE_MAX_CLIPS) {
+        if (h[13] == 0x00 && h[14] == 0xFF && q->count < MG_QUEUE_MAX_CLIPS) {
             q->clips[q->count++] = (mg_clip_t){
                 .offset = off, .bytes = bytes, .start_ms = le32(h + 8), .codec = h[12],
                 .header = (uint8_t)hs,
@@ -253,6 +253,16 @@ bool mg_queue_read(const mg_queue_t *q, uint16_t index, uint32_t off, void *buf,
         return false;
     }
     return q->store.read(q->store.ctx, c->offset + c->header + off, buf, n);
+}
+
+bool mg_queue_pop(mg_queue_t *q)
+{
+    if (!q->count) return false;
+    uint8_t deleted = 0;
+    if (!q->store.write(q->store.ctx, q->clips[0].offset + 14, &deleted, 1)) return false;
+    q->count--;
+    memmove(q->clips, q->clips + 1, q->count * sizeof(q->clips[0]));
+    return true;
 }
 
 bool mg_queue_clear(mg_queue_t *q)

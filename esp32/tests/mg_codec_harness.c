@@ -256,6 +256,16 @@ static void test_opus(const char *path)
     printf("level opus %.2f dB, SNR opus %.1f\n", level, snr(out, o));
     CHECK(fabs(level) < 1.5);
 
+    {
+        static mg_opus_enc_t short_enc;
+        uint8_t packet[30];
+        CHECK(mg_opus_enc_init(&short_enc) && mg_opus_dec_init(&d));
+        for (int i = 0; i + 320 <= N; i += 320) {
+            CHECK(mg_opus_encode_bytes(&short_enc, pcm + i, packet, sizeof(packet)) == sizeof(packet));
+            CHECK(mg_opus_decode(&d, packet, sizeof(packet), out + i, 320) == 320);
+        }
+    }
+
     /* Tones keep their frequency and level. */
     static const int HZ[] = { 300, 1000, 3000 };
     for (size_t k = 0; k < sizeof(HZ) / sizeof(HZ[0]); k++) {

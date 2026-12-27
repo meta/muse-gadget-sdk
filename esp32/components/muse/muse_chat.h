@@ -85,6 +85,9 @@ bool muse_chat_ready(void);
 
 /* Press: connects if needed and starts streaming speech to the VM. */
 void muse_chat_turn_begin(void);
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+bool muse_chat_turn_begin_offline(uint64_t unix_ms);
+#endif
 /* 16 kHz mono speech, in order, from press to release. */
 void muse_chat_turn_audio(const int16_t *pcm, size_t frames);
 /* Release: no more audio; the reply follows. */

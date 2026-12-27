@@ -171,6 +171,11 @@ menu "Muse"
             the side microphone and power hint icons while keeping physical
             controls and the quick-mute speaker button.
 
+    config MUSE_PAM_OFFLINE_NOTES
+        bool "Store Wi-Fi voice notes on flash"
+        depends on MUSE_VOICE_SESSION && !MUSE_GADGET_BLE_AUDIO && !MUSE_RESEND_NOTES
+        default n
+
     config MUSE_PAM_SNTP_SYNC
         bool "Sync the puck clock over Wi-Fi with SNTP"
         depends on MUSE_PAM_HOME_CLOCK

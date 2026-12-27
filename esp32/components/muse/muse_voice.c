@@ -53,6 +53,11 @@
 #include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
 #include "muse_wdt.h"
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+#include "muse_clock.h"
+#include "muse_offline_notes.h"
+#include "../muse_gadget_ble/mg_opus.h"
+#endif
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
 #include "muse_aec.h"
 #endif
@@ -793,7 +798,15 @@ static atomic_uint s_notes_owner;
 static volatile bool s_waiting;        /* muse_voice_notes_waiting() */
 #if HOLD_NOTES
 static unsigned s_rec_owner;   /* s_notes_owner when the note in s_rec began: one recorded across a change is the last owner's */
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+static uint64_t s_rec_unix_ms;
+static unsigned s_flash_owner;
+static int64_t s_flash_wait_us;
+static bool s_flash_pending;
+#endif
+#if !CONFIG_MUSE_PAM_OFFLINE_NOTES
 static held_note_t s_held[HELD_MAX];   /* oldest first */
+#endif
 static int64_t s_next_send_us;
 static int64_t s_send_backoff_us = RETRY_MIN_US;
 #endif
@@ -2084,6 +2097,7 @@ static void back_off(void)
 #endif
 }
 
+#if !CONFIG_MUSE_PAM_OFFLINE_NOTES
 static void drop_oldest(void)
 {
     free(s_held[0].pcm);
@@ -2098,6 +2112,7 @@ static void drop_oldest(void)
         s_waiting = false;   /* nothing left to keep Wi-Fi up for (muse_voice_notes_waiting) */
     }
 }
+#endif
 
 #if CONFIG_MUSE_RESEND_NOTES
 /* Drops the oldest saved notes until one more of `frames` fits; false if it can't. */
@@ -2138,6 +2153,36 @@ static void drop_unsendable(muse_chat_fail_t why, bool quiet)
 /* Saves the note just recorded to send later. `tried`: Muse failed it, so it waits out the backoff. */
 static void hold_rec(bool tried)
 {
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+    if (!s_rec_n) {
+        drop_rec();
+        too_short("Hold to talk");
+        return;
+    }
+    if (!rec_owner_current()) {
+        drop_rec();
+        s_flash_pending = false;
+        return;
+    }
+    if (!muse_offline_save(s_rec, NOTE_REC_EXTRA, NOTE_SPLIT, s_rec_n, s_rec_unix_ms, rec_owner_current)) {
+        if (!rec_owner_current()) {
+            drop_rec();
+            s_flash_pending = false;
+            return;
+        }
+        ESP_LOGE(TAG, "could not save voice note to flash");
+        s_flash_pending = true;
+        back_off();
+        go_idle("Couldn't save note");
+        return;
+    }
+    drop_rec();
+    s_flash_pending = false;
+    s_held_count = muse_offline_count();
+    s_flash_wait_us = esp_timer_get_time();
+    if (tried) back_off();
+    go_idle(tried ? "Saved, will try again" : "Saved, sends when online");
+#else
 #if CONFIG_MUSE_RESEND_NOTES
     if (s_rec_n && !make_room(s_rec_n)) {
         drop_rec();
@@ -2187,6 +2232,7 @@ static void hold_rec(bool tried)
     }
     ESP_LOGI(TAG, "saved a %.1fs note to send later (%d waiting)", (double)s_rec_n / MUSE_AUDIO_RATE, s_held_count);
     go_idle(tried ? "Saved, will try again" : "Saved, sends when online");
+#endif
 }
 
 typedef enum {
@@ -2267,7 +2313,56 @@ static muse_chat_ev_t wait_landed(void)
 
 static void drop_earlier_owners(void);
 
-#if CONFIG_MUSE_RESEND_NOTES
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+static bool send_held(bool quiet)
+{
+    int16_t *pcm = NULL;
+    size_t frames = 0;
+    uint64_t unix_ms = 0;
+    unsigned owner = atomic_load(&s_notes_owner);
+    if (owner != s_flash_owner) return false;
+    if (!muse_offline_load(&pcm, &frames, &unix_ms)) {
+        ESP_LOGE(TAG, "cannot read oldest saved note");
+        back_off();
+        return false;
+    }
+    if (!quiet) {
+        muse_state_set_mode(MUSE_MODE_THINKING);
+        muse_state_set_caption("Sending saved note");
+    }
+    if (!muse_chat_turn_begin_offline(unix_ms)) {
+        free(pcm);
+        back_off();
+        return false;
+    }
+    size_t sent = 0;
+    feed_t fed = feed_rest(pcm, NULL, SIZE_MAX, frames, &sent, true, false, owner);
+    free(pcm);
+    muse_chat_ev_t landed = fed == FED ? wait_landed() : MUSE_CHAT_EV_NONE;
+    if (landed == MUSE_CHAT_EV_NONE || owner != atomic_load(&s_notes_owner)) {
+        muse_chat_turn_cancel();
+        if (fed != FEED_PRESSED) back_off();
+        return false;
+    }
+    if (!muse_offline_pop()) {
+        ESP_LOGE(TAG, "could not mark delivered note");
+        muse_chat_turn_cancel();
+        back_off();
+        return false;
+    }
+    s_held_count = muse_offline_count();
+    s_next_send_us = 0;
+    s_send_backoff_us = RETRY_MIN_US;
+    if (quiet || landed == MUSE_CHAT_EV_DONE) {
+        muse_chat_turn_cancel();
+        if (quiet) muse_state_set_caption("Saved note sent");
+        else go_idle("Saved note sent");
+        return false;
+    }
+    bool delivered;
+    return chat_reply(&delivered, "Saved note sent", false);
+}
+#elif CONFIG_MUSE_RESEND_NOTES
 /*
  * Sends the oldest saved note again, quietly: the screen changes only once
  * it lands or won't be sent again. Once the VM has it, awake, its reply
@@ -2392,6 +2487,16 @@ static bool send_held(bool quiet)
 static void drop_earlier_owners(void)
 {
     unsigned owner = atomic_load(&s_notes_owner);
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+    if (owner != s_flash_owner) {
+        if (!muse_offline_forget()) {
+            ESP_LOGE(TAG, "could not clear notes for previous owner");
+            return;
+        }
+        s_flash_owner = owner;
+        s_held_count = 0;
+    }
+#else
     int dropped = 0;
     while (s_held_count && s_held[0].owner != owner) {
         drop_oldest();
@@ -2400,6 +2505,7 @@ static void drop_earlier_owners(void)
     if (dropped) {
         ESP_LOGW(TAG, "dropped %d saved note%s: the gadget changed hands", dropped, dropped == 1 ? "" : "s");
     }
+#endif
 }
 
 /*
@@ -2410,13 +2516,28 @@ static bool held_due(void)
 {
     static bool was_ready = true;
     drop_earlier_owners();
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+    if (s_flash_owner != atomic_load(&s_notes_owner)) return false;
+    if (s_flash_pending) {
+        if (!rec_owner_current()) {
+            drop_rec();
+            s_flash_pending = false;
+        } else if (esp_timer_get_time() >= s_next_send_us) {
+            hold_rec(false);
+        }
+    }
+#endif
     if (!s_held_count) {
         was_ready = true;
         s_waiting = false;
         return false;
     }
     int64_t now = esp_timer_get_time();
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+    s_waiting = now - s_flash_wait_us < HELD_KEEP_US;
+#else
     s_waiting = now - s_held[0].at_us < HELD_KEEP_US;
+#endif
     bool ready = muse_chat_ready();
     if (ready && !was_ready) {
         s_next_send_us = 0;
@@ -2463,7 +2584,11 @@ static bool finish_note(void)
         if (fed) {
             interrupted = chat_reply(&delivered, "Sending voice note", true);
         }
-        if (delivered || interrupted || hands_free_off()) {
+        if (delivered || hands_free_off()
+#if !CONFIG_MUSE_PAM_OFFLINE_NOTES
+            || interrupted
+#endif
+        ) {
             drop_rec();   /* a hands-free note whose listening was turned off is never kept */
             return interrupted;
         }
@@ -2497,13 +2622,26 @@ static bool can_record(void)
     bool ready = muse_chat_ready();
 #if HOLD_NOTES
     drop_earlier_owners();   /* a press right after an owner change goes live, not behind the last owner's notes */
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+    if (s_rec || s_flash_owner != atomic_load(&s_notes_owner)) {
+        go_idle("Couldn't save note");
+        return false;
+    }
+    if (!muse_offline_fits(MAX_FRAMES)) {
+        go_idle("Queue full - connect to send");
+        return false;
+    }
+    int64_t unix_ms;
+    muse_clock_get(&unix_ms, NULL, NULL);
+    s_rec_unix_ms = unix_ms > 0 ? (uint64_t)unix_ms : 0;
+#endif
     muse_chat_status_t st;
     muse_chat_status(&st);
     if (st.state == MUSE_CHAT_NOT_SET) {
         go_idle("Set up Muse first");
         return false;
     }
-#if !CONFIG_MUSE_RESEND_NOTES   /* with it, the oldest saved note makes room */
+#if !CONFIG_MUSE_RESEND_NOTES && !CONFIG_MUSE_PAM_OFFLINE_NOTES
     if ((!ready || s_held_count) && s_held_count >= HELD_MAX) {
         go_idle("Notes still waiting to send");
         return false;
@@ -4223,6 +4361,16 @@ void muse_voice_seed_preroll(const int16_t *pcm, size_t frames)
 esp_err_t muse_voice_start(QueueHandle_t queue)
 {
     s_queue = queue;
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+    if (!muse_offline_init(voice_fed)) {
+        muse_state_set_mode(MUSE_MODE_ERROR);
+        muse_state_set_caption("Note storage unavailable");
+        return ESP_FAIL;
+    }
+    s_flash_owner = atomic_load(&s_notes_owner);
+    s_held_count = muse_offline_count();
+    s_flash_wait_us = esp_timer_get_time();
+#endif
     s_pre = heap_caps_malloc(PRE_CAP_CHUNKS * sizeof(pre_chunk_t), MUSE_BIG_CAPS);
     if (!s_pre || muse_audio_init(muse_settings_volume(), muse_settings_mic_gain()) != ESP_OK) {
         muse_state_set_mode(MUSE_MODE_ERROR);
@@ -4231,7 +4379,11 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
     }
     /* Stack in PSRAM if there is any (this task never writes flash) to spare internal RAM for Wi-Fi/BLE;
      * a musegadgets BLE build with Opus adds its encoder's (mg_voice.h). */
-    if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144 + MG_VOICE_ENCODER_STACK, NULL, 6, &s_voice_task,
+    if (xTaskCreatePinnedToCoreWithCaps(voice_task, "muse_voice", 6144 + MG_VOICE_ENCODER_STACK
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+                                        + MG_OPUS_ENCODE_STACK
+#endif
+                                        , NULL, 6, &s_voice_task,
                                         MUSE_AUDIO_CORE, MUSE_BIG_CAPS) != pdPASS) {
         /* Without the task nothing would ever rest the codecs, which
          * muse_audio_init() left open: on the Watcher that's ~33 mA. */
@@ -4469,6 +4621,9 @@ int muse_voice_notes_saved(void)
 void muse_voice_notes_forget(void)
 {
     atomic_fetch_add(&s_notes_owner, 1);
+#if CONFIG_MUSE_PAM_OFFLINE_NOTES
+    if (!muse_offline_forget()) ESP_LOGE(TAG, "could not clear offline notes on owner change");
+#endif
 #if CONFIG_MUSE_SOUND_PLAY
     taskENTER_CRITICAL(&s_clip_mux);
     int16_t *clip = s_clip;
