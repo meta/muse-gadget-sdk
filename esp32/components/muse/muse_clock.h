@@ -44,6 +44,15 @@ bool muse_clock_local(struct tm *out);
 /* A 24-hour clock (mg_clock_flag_24_hour). */
 bool muse_clock_24h(void);
 
+#if CONFIG_MUSE_PAM_SNTP_SYNC
+/* Start SNTP on Wi-Fi connect, restart it on reconnect, and apply any synced
+ * UTC time to muse_clock (preserving an explicit/saved offset, otherwise using
+ * CONFIG_MUSE_PAM_CLOCK_UTC_OFFSET_MIN). Returns true when a new sync landed. */
+bool muse_clock_sntp_tick(bool wifi_connected);
+/* Apply any SNTP sync that completed while asleep without touching SNTP state. */
+bool muse_clock_sntp_drain(void);
+#endif
+
 #ifdef __cplusplus
 }
 #endif

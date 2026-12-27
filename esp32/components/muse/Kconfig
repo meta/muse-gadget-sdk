@@ -160,6 +160,38 @@ menu "Muse"
             Add a round-safe page showing up to four work items sent by the
             connected VM. The page marks the age of the last received update.
 
+    config MUSE_PAM_HOME_CLOCK
+        bool "Show date and HH:MM time above the puck avatar and hide side hints"
+        depends on MUSE_AVATAR_FULL_BLEED && MUSE_BOARD_WAVESHARE_S3_175C
+        depends on !MUSE_GADGET_BLE_AUDIO && !MUSE_UI_FREEINK
+        default n
+        help
+            Show the synced date and HH:MM time with Ready in the top black
+            band above the bottom-anchored avatar on seamless black, and hide
+            the side microphone and power hint icons while keeping physical
+            controls and the quick-mute speaker button.
+
+    config MUSE_PAM_SNTP_SYNC
+        bool "Sync the puck clock over Wi-Fi with SNTP"
+        depends on MUSE_PAM_HOME_CLOCK
+        default n
+        help
+            Start ESP-NETIF SNTP when Wi-Fi connects (pool.ntp.org with
+            time.google.com fallback), feed synced UTC time into muse_clock,
+            and resync hourly and on reconnect. An offset saved in NVS or
+            supplied by the phone/console takes precedence; otherwise
+            MUSE_PAM_CLOCK_UTC_OFFSET_MIN is used.
+
+    config MUSE_PAM_CLOCK_UTC_OFFSET_MIN
+        int "Default UTC offset in minutes when no offset is saved"
+        depends on MUSE_PAM_SNTP_SYNC
+        range -840 840
+        default 420
+        help
+            Fallback local UTC offset used by SNTP sync when no offset has
+            been saved in NVS or provided by the phone/console. 420 minutes
+            is Asia/Bangkok (UTC+7, no DST).
+
     config MUSE_SETTINGS_RESTART_HOOKS
         bool "The firmware reports the last reset and restarts for Settings"
         depends on MUSE_ENABLED && !MUSE_UI_FREEINK
