@@ -222,6 +222,29 @@ int main(void) {
                                        input=b''.join(units),check=True,capture_output=True).stdout
                 self.assertEqual(len(decoded),160*160*3)
                 self.assertGreater(decoded[0],180) if cover else self.assertLess(decoded[0],20)
+    def test_black_background_composite_keeps_enclosed_dark_details(self):
+        if not shutil.which('ffmpeg'): self.skipTest('ffmpeg required for composite integration')
+        with tempfile.TemporaryDirectory() as tmp:
+            src, bg, invalid = (Path(tmp)/name for name in ('subject.mp4', 'background.bmp', 'invalid.mp4'))
+            for path, source in (
+                (src, 'color=black:s=160x160:r=2,drawbox=x=40:y=40:w=80:h=80:color=red:t=fill,drawbox=x=70:y=70:w=20:h=20:color=black:t=fill'),
+                (invalid, 'color=white:s=160x160:r=2')):
+                subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i',source,
+                                '-t','1','-c:v','libx264','-pix_fmt','yuv420p',str(path)],check=True,capture_output=True)
+            subprocess.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','color=blue:s=160x160',
+                            '-frames:v','1',str(bg)],check=True,capture_output=True)
+            with self.assertRaisesRegex(ValueError, 'requires --cover'):
+                clips.convert_clip(src,edge=160,fps=2,background=bg)
+            with self.assertRaisesRegex(ValueError, 'black border'):
+                clips.convert_clip(invalid,edge=160,fps=2,cover=True,background=bg)
+            units=clips.convert_clip(src,edge=160,fps=2,cover=True,background=bg)
+            decoded=subprocess.run(['ffmpeg','-nostdin','-v','error','-f','h264','-i','pipe:0',
+                                    '-frames:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1'],
+                                   input=b''.join(units),check=True,capture_output=True).stdout
+            def pixel(x,y): return decoded[3*(y*160+x):3*(y*160+x)+3]
+            self.assertGreater(pixel(10,10)[2],180)   # outside is the new blue background
+            self.assertGreater(pixel(50,50)[0],180)   # the red subject remains
+            self.assertLess(max(pixel(80,80)),50)     # enclosed black detail is not keyed away
     def test_usb_export_busy_retry_and_exact_range_eof(self):
         data=bytes(range(256))*32
         class Board:

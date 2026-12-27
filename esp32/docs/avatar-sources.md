@@ -342,6 +342,15 @@ The CLI defaults to 192 pixels, 20 fps, and CRF 20, based on short Waveshare
 1.75C measurements. Use `--edge`, `--fps`, and `--crf` to tune other hardware or
 avatars. Requested frame rate is the source timeline, not a panel-rate guarantee.
 
+`convert --cover --background PHOTO` optionally composites a still behind
+black-bordered source clips before H.264 encoding. Every sampled frame must
+have dark top corners and a predominantly black border. Black connected to
+the top-left corner is removed; enclosed dark details are kept. This key is not a
+general matte: foreground touching dark background and enclosed background
+holes remain ambiguous, so inspect the clips. The resulting frames are opaque;
+the still fallback and other screens are unchanged. Keep personal clips and
+composites out of Git and use a photo whose license permits this use.
+
 The exporter requests only paths from the current avatar's allowlisted video
 variant fields. It reads authenticated 4 KiB ranges and verifies USB chunk
 checksums. It exports an opaque SHA-256 identity key, not device credentials or

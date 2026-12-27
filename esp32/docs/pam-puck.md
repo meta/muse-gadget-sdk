@@ -5,6 +5,12 @@ It adds live calls and personal still/clip playback to the normal Wi-Fi
 profile. On an awake screen, a short press of the top button starts or ends a
 realtime call; holding it records a voice note. Voice-note replies are text
 unless a separate speech provider is configured; this profile does not add one.
+The chat reply parser handles text fields and transcript text blocks; a native
+reply audio attachment payload and codec have not been verified. Outbound
+voice notes request `output_modality: text` and use base64-encoded PCM WAV,
+which does not establish a reply format. The Linux client separately documents
+a voice-modality TTS stream requested as `audio/mpeg`; it is not evidence of
+an audio attachment in a note reply.
 It disables Home Link OTA so a stock update cannot replace the custom app.
 It does not enable wake word or the optional pixel-pack renderer.
 
@@ -63,6 +69,15 @@ automatically when the avatar changes. They are prerecorded video, not the
 phone's interactive 3D rig, and there are no personal talking, listening,
 error or shutdown rigs. Call listening/speaking plays paced idle when a pack
 is available; voice notes retain the personal frame.
+
+For clips with a predominantly black border, the converter can bake an office
+photo into the animation with `--cover --background PHOTO`. It verifies
+the border on every output frame and removes black connected to the top-left
+corner offline; this is not general video segmentation and can damage dark
+details connected to that corner. Review every clip before installing. The
+resulting H.264 is opaque: a still fallback, a missing pack, or an avatar
+refresh does not acquire the office background. Settings and Latest Reply do
+not use the animation pack.
 
 The face canvas fills the 466-by-466 display. Personal stills are centre-cropped
 to cover it without stretching; use `--cover` on `avatar_clips.py convert` to
