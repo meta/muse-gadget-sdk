@@ -2470,6 +2470,7 @@ static void run_call(bool ptt, size_t waking_chunks)
     muse_vc_talk_reset(&c.talk);
     bool ended = false, local_hangup = false;
     int64_t caption_until = 0;
+    bool reply_turn = false;   /* Muse's reply turn: SPEAKING holds through its pauses */
     int64_t say_again_until = 0;   /* CAPTION_SAY_AGAIN shows (a hint) until then */
     unsigned say_again_press = 0;  /* the press it came in; a later one clears it */
 #if CONFIG_LV_USE_SNAPSHOT
@@ -2533,12 +2534,14 @@ static void run_call(bool ptt, size_t waking_chunks)
                 muse_state_set_caption(ptt ? "Hold yellow to talk" : "In a call, press to hang up");
                 break;
             case MUSE_VOICE_CALL_EV_HEARD:
+                reply_turn = false;   /* the caller has the floor again */
                 caption_until = 0;
                 say_again_until = 0;   /* its caption replaces the hint */
                 muse_state_set_caption("\"%s\"", text);
                 break;
             case MUSE_VOICE_CALL_EV_REPLY_START:
             case MUSE_VOICE_CALL_EV_REPLY:
+                reply_turn = true;
                 if (!ptt && c.live && !c.hung_up && !c.server_hold) {
                     /* Text can lead the first audible chunk. Give even a
                      * text-only phrase time to appear, independently of AEC. */
@@ -2551,6 +2554,7 @@ static void run_call(bool ptt, size_t waking_chunks)
                 }
                 break;
             case MUSE_VOICE_CALL_EV_HOLD:
+                reply_turn = false;
                 caption_until = 0;
                 say_again_until = 0;   /* its caption replaces the hint */
                 c.server_hold = true;
@@ -2591,6 +2595,16 @@ static void run_call(bool ptt, size_t waking_chunks)
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
                    !aec &&
 #endif
+                   /* Half duplex, turn level: the gate alone opens in
+                    * every pause of Muse's reply, offering a barge-in
+                    * window at each sentence gap. That flickers the mic
+                    * (and the ring) and invites talk-over fragments the
+                    * server then has to sort out. Keep the mic shut for
+                    * the whole reply turn, pauses included; it opens
+                    * when the turn ends (reply_turn clears below on
+                    * reply_done with the speaker drained). Full
+                    * duplex keeps its echo-cancelled barge-in. */
+                   (c.gate.full_duplex || !reply_turn) &&
                    muse_vc_gate_mic_open(&c.gate, now);
         bool duplex_gate = atomic_load(&s_duplex_gate);
         if (duplex_gate && captured && c.gate.full_duplex && muse_vc_gate_audible(&c.gate, now)) {
@@ -2621,10 +2635,16 @@ static void run_call(bool ptt, size_t waking_chunks)
          * silence, so none of it is sent in a later frame. */
         bool aec_mic = aec && captured && c.live && !c.hung_up && !c.server_hold &&
                        c.input_epoch == muse_input_call_epoch();
-        muse_mic_ring_set(mic || aec_mic);   /* AEC's open mic captures for Muse too: the ring */
+        bool ring_on = mic || aec_mic;   /* AEC's open mic captures for Muse too: the ring */
 #else
-        muse_mic_ring_set(mic);   /* the call's mic open: what goes to Muse this chunk */
+        bool ring_on = mic;   /* the call's mic open: what goes to Muse this chunk */
 #endif
+        /* The ring means the mic is open for the caller. In half
+         * duplex the mic now stays shut for the whole reply turn
+         * (above), so ring_on already carries turn semantics; the
+         * !reply_turn term keeps full duplex (mic open while she
+         * talks) from lighting it through her turn too. */
+        muse_mic_ring_set(ring_on && !reply_turn);
         if (ptt && mic) {
             c.awaiting = true;
             if (c.release_until) {
@@ -2698,6 +2718,21 @@ static void run_call(bool ptt, size_t waking_chunks)
         if (c.gate.full_duplex) muse_vc_talk_play(&c.talk, n ? muse_audio_dbfs(out, n) : -100.0f);
         /* Muse audible: SPEAKING (in full duplex the mic is open then too, so not "the mic shut") */
         bool speaking = muse_vc_gate_audible(&c.gate, now) && !(ptt && (c.held || c.release_until));
+        /* A pause between her sentences is still her turn: the gate
+         * goes inaudible and the view would flip to LISTENING (and the
+         * UI with it, and the mic ring) at every gap. The turn ends
+         * only on the server's own word -- reply_done (response.done
+         * or a nothing-pending settlement, no follow-up response
+         * open) -- with the speaker drained and the last caption
+         * shown. No silence heuristic: a sentence gap of any length
+         * holds SPEAKING, and delegated work after her last words
+         * still ends the turn at her response.done, showing WORKING
+         * with the mic open. (call_working cannot gate this: it is
+         * false for the whole reply.) */
+        bool reply_drained = !speaking && now >= caption_until;
+        bool speaking_hold = !ptt && reply_turn &&
+            !(reply_drained && muse_voice_call_reply_done());
+        if (!ptt && reply_turn && !speaking_hold) reply_turn = false;
         if (ptt && !c.held && !status.sending &&
             ((!status.heard && !status.reply_open) || (status.reply_done && !speaking))) c.awaiting = false;
         if (ptt && (status.heard || status.reply_open) && !status.reply_done) c.awaiting = true;
@@ -2705,7 +2740,7 @@ static void run_call(bool ptt, size_t waking_chunks)
             !c.live ? MUSE_VOICE_VIEW_CONNECTING :
             c.server_hold ? MUSE_VOICE_VIEW_THINKING :
             ptt && c.held ? (mic ? MUSE_VOICE_VIEW_LISTENING : MUSE_VOICE_VIEW_THINKING) :
-            (speaking || now < caption_until) ? MUSE_VOICE_VIEW_SPEAKING :
+            (speaking || speaking_hold || now < caption_until) ? MUSE_VOICE_VIEW_SPEAKING :
             !ptt ? (muse_voice_call_working() ? MUSE_VOICE_VIEW_WORKING : MUSE_VOICE_VIEW_LISTENING) :
             c.release_until || c.awaiting || status.sending ? MUSE_VOICE_VIEW_THINKING :
             status.working ? MUSE_VOICE_VIEW_WORKING : MUSE_VOICE_VIEW_READY;
