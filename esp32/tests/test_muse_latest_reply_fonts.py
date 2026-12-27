@@ -25,8 +25,10 @@ class LatestReplyFontsTest(unittest.TestCase):
         self.assertIn("#define REPLY_SCROLL_H      296", src)
         self.assertIn("#define REPLY_SCROLL_Y      82", src)
         self.assertIn("#define REPLY_SCROLL_PAD    4", src)
-        self.assertIn("REPLY_LABEL_W", src)
-        self.assertIn("lv_obj_set_style_text_line_space(s_label, 6, 0);", src)
+        self.assertIn("#define REPLY_LABEL_W       (REPLY_SCROLL_W - 2 * REPLY_SCROLL_PAD - 4)", src)
+        self.assertIn("lv_obj_set_width(lbl, REPLY_LABEL_W);", src)
+        self.assertIn("lv_obj_set_size(div, REPLY_LABEL_W, REPLY_DIVIDER_H);", src)
+        self.assertIn("lv_obj_set_style_text_line_space(lbl, 6, 0);", src)
         self.assertIn("lv_color_hex(0xd8d2ff)", src)
         self.assertIn("lv_color_hex(0x8b84a8)", src)
         self.assertIn("#define REPLY_PILL_Y        386", src)
@@ -40,6 +42,9 @@ class LatestReplyFontsTest(unittest.TestCase):
         self.assertIn("lv_obj_align(new_label, LV_ALIGN_CENTER, -12, 0);", src)
         self.assertIn("lv_obj_align(arrow, LV_ALIGN_CENTER, 54, 0);", src)
         self.assertIn("muse_ui_jump_face();", src)
+        self.assertNotIn("s_previous_display", src)
+        self.assertNotIn("s_transition", src)
+        self.assertNotIn("lv_anim_start", src)
 
         kconfig = (MUSE / "Kconfig").read_text()
         block = kconfig[kconfig.index("config MUSE_LATEST_REPLY"):]
@@ -84,6 +89,7 @@ static const lv_font_t fake_caption_latin = { 103, 16, 2, 1030, NULL };
 #define LV_OBJ_FLAG_CLICKABLE 2
 #define LV_DIR_RIGHT 1
 #define LV_DIR_VER 2
+#define LV_OPA_30 76
 #define LV_OPA_COVER 255
 #define LV_SCROLLBAR_MODE_OFF 0
 #define LV_SCROLLBAR_MODE_ACTIVE 1
@@ -100,26 +106,21 @@ static const lv_font_t fake_caption_latin = { 103, 16, 2, 1030, NULL };
 #define MALLOC_CAP_8BIT 2
 #define ESP_LOGW(...) ((void)0)
 #define ESP_LOGI(...) ((void)0)
-#define MUSE_REVIEW_CAP 256
+#define MUSE_REVIEW_HISTORY_MAX 10
+#define MUSE_REVIEW_ENTRY_CAP 256
+#define MUSE_REVIEW_CAP MUSE_REVIEW_ENTRY_CAP
 #include "muse_reply_pop.h"
 
 typedef struct lv_obj_t {
     int x, y, w, h, align, line_space, text_align, radius, shadow_w, opa, pad;
     uint32_t bg_color, text_color, flags;
     const lv_font_t *font;
-    char text[MUSE_REVIEW_CAP];
+    char text[MUSE_REVIEW_ENTRY_CAP];
     bool deleted;
     struct lv_obj_t *parent;
 } lv_obj_t;
 
 typedef struct lv_event_t { int unused; } lv_event_t;
-typedef struct lv_anim_t {
-    void *var;
-    void (*exec_cb)(void *, int32_t);
-    void (*completed_cb)(struct lv_anim_t *);
-    int32_t start, end;
-    uint32_t duration;
-} lv_anim_t;
 
 typedef struct {
     bool available;
@@ -131,6 +132,13 @@ typedef struct {
     uint32_t turn;
     uint32_t length;
 } muse_review_snapshot_t;
+
+typedef struct {
+    char *text;
+    size_t cap;
+    size_t len;
+    bool shortened;
+} muse_review_history_entry_t;
 
 static lv_obj_t objs[32];
 static unsigned obj_count;
@@ -144,13 +152,11 @@ static void muse_ui_jump_face(void) { jump_face_calls++; }
 static lv_obj_t *lv_label_create(lv_obj_t *p) { (void)p; return new_obj(); }
 static lv_obj_t *lv_obj_create(lv_obj_t *p) { (void)p; return new_obj(); }
 static lv_obj_t *lv_button_create(lv_obj_t *p) { (void)p; return new_obj(); }
-static void lv_obj_delete(lv_obj_t *o) { o->deleted = true; }
 static void lv_obj_remove_style_all(lv_obj_t *o) { (void)o; }
 static void lv_obj_set_size(lv_obj_t *o, int w, int h) { o->w = w; o->h = h; }
 static void lv_obj_set_width(lv_obj_t *o, int w) { o->w = w; }
 static void lv_obj_set_y(lv_obj_t *o, int y) { o->y = y; }
 static int lv_obj_get_height(lv_obj_t *o) { (void)o; return 40; }
-static int lv_obj_get_scroll_y(lv_obj_t *o) { (void)o; return 12; }
 static void lv_obj_scroll_to_y(lv_obj_t *o, int y, int anim) { (void)o; (void)y; (void)anim; }
 static void lv_obj_update_layout(lv_obj_t *o) { (void)o; }
 static void lv_obj_align(lv_obj_t *o, int a, int x, int y) { o->align = a; o->x = x; o->y = y; }
@@ -176,19 +182,7 @@ static uint32_t lv_color_black(void) { return 0; }
 static uint32_t lv_color_hex(uint32_t c) { return c; }
 static void muse_theme_set_style_bg_color(lv_obj_t *o, uint32_t c, int part) { (void)part; o->bg_color = c; }
 static void muse_theme_set_style_text_color(lv_obj_t *o, uint32_t c, int part) { (void)part; o->text_color = c; }
-static void lv_anim_init(lv_anim_t *a) { memset(a, 0, sizeof(*a)); }
-static void lv_anim_set_var(lv_anim_t *a, void *v) { a->var = v; }
-static void lv_anim_set_exec_cb(lv_anim_t *a, void (*cb)(void *, int32_t)) { a->exec_cb = cb; }
-static void lv_anim_set_values(lv_anim_t *a, int32_t s, int32_t e) { a->start = s; a->end = e; }
-static void lv_anim_set_duration(lv_anim_t *a, uint32_t d) { a->duration = d; }
-static void lv_anim_path_ease_in_out(void) {}
-static void lv_anim_set_path_cb(lv_anim_t *a, void (*p)(void)) { (void)a; (void)p; }
-static lv_anim_t last_anim;
-static void lv_anim_set_completed_cb(lv_anim_t *a, void (*cb)(lv_anim_t *)) { a->completed_cb = cb; }
-static void lv_anim_start(lv_anim_t *a) { last_anim = *a; }
-static void lv_anim_delete(void *v, void (*cb)(void *, int32_t)) { (void)v; (void)cb; }
-static void *heap_caps_malloc(size_t n, uint32_t caps) { (void)caps; return malloc(n); }
-static void heap_caps_free(void *p) { free(p); }
+static void *heap_caps_malloc(size_t n, uint32_t caps);
 
 static const char *muse_lang_menu(const char *s) { return s; }
 static const lv_font_t *muse_lang_montserrat(const lv_font_t *f) { return f; }
@@ -197,16 +191,53 @@ static void muse_text_strip_markdown(char *s, size_t n) { (void)s; (void)n; }
 static void muse_text_to_caption(char *s, size_t cap) { (void)s; (void)cap; }
 
 static muse_review_snapshot_t mock_snap;
-static char mock_text[MUSE_REVIEW_CAP];
+static char mock_texts[MUSE_REVIEW_HISTORY_MAX][MUSE_REVIEW_ENTRY_CAP];
+static size_t mock_count;
+static size_t last_alloc_bytes;
+static void *tracking_malloc(size_t n, uint32_t caps) {
+    (void)caps;
+    last_alloc_bytes = n;
+    return malloc(n);
+}
+static void *heap_caps_malloc(size_t n, uint32_t caps) { return tracking_malloc(n, caps); }
 static void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snap) {
     *snap = mock_snap;
-    if (mock_snap.available) snap->length = (uint32_t)strlen(mock_text);
-    if (out && cap) snprintf(out, cap, "%s", mock_text);
+    if (mock_snap.available && mock_count) {
+        snap->length = (uint32_t)strlen(mock_texts[0]);
+    } else {
+        snap->turn = 0;
+        snap->length = 0;
+    }
+    if (out && cap) snprintf(out, cap, "%s", mock_count ? mock_texts[0] : "");
+}
+static void muse_review_history_snapshot(muse_review_history_entry_t *entries, size_t max_entries,
+                                         size_t *out_count, muse_review_snapshot_t *snap) {
+    *snap = mock_snap;
+    if (mock_snap.available && mock_count) {
+        snap->length = (uint32_t)strlen(mock_texts[0]);
+    } else {
+        snap->turn = 0;
+        snap->length = 0;
+    }
+    size_t n = mock_count < max_entries ? mock_count : max_entries;
+    if (entries) {
+        for (size_t i = 0; i < n; i++) {
+            entries[i].len = (size_t)snprintf(entries[i].text, entries[i].cap, "%s", mock_texts[i]);
+            entries[i].shortened = false;
+        }
+    }
+    if (out_count) *out_count = n;
 }
 
 typedef const lv_font_t *(*muse_latest_reply_font_t)(const char *text);
-static const lv_font_t *next_fallback = &fake_caption_default;
-static const lv_font_t *fake_font_for(const char *text) { (void)text; return next_fallback; }
+static const lv_font_t *fake_wrapped_font;
+static const lv_font_t *fake_font_for(const char *text) {
+    if (fake_wrapped_font && strstr(text, "WRAP")) return fake_wrapped_font;
+    if (strstr(text, "CJK")) return &fake_caption_cjk;
+    if (strstr(text, "Latin")) return &fake_caption_latin;
+    if (strstr(text, "SELF")) return &lv_font_montserrat_18;
+    return &fake_caption_default;
+}
 
 #include "body.inc"
 
@@ -224,7 +255,8 @@ int main(void) {
     lv_obj_t tv = {0};
     muse_latest_reply_build(&tv, fake_font_for);
 
-    /* Object order: 0 tile, 1 title, 2 scroll, 3 body label, 4 new pill, 5 new_label, 6 arrow, 7 done pill, 8 done_label. */
+    /* Object order: 0 tile, 1 title, 2 scroll, 3..21 labels/dividers (10+9),
+     * 22 new pill, 23 new_label, 24 arrow, 25 done pill, 26 done_label. */
     assert(objs[1].font == &lv_font_montserrat_18);
     assert(objs[1].text_color == 0x8b84a8);
     assert(objs[1].align == LV_ALIGN_TOP_MID && objs[1].y == 44);
@@ -232,105 +264,152 @@ int main(void) {
     assert(objs[2].w == 330 && objs[2].h == 296);
     assert(objs[2].align == LV_ALIGN_TOP_MID && objs[2].y == 82);
 
-    assert_body_font(s_label->font, &fake_caption_default);
-    assert(s_label->w == 318 && s_label->line_space == 6);
-    assert(s_label->text_color == 0xd8d2ff && s_label->text_align == LV_TEXT_ALIGN_LEFT);
+    assert_body_font(s_labels[0]->font, &fake_caption_default);
+    assert(s_labels[0]->w == 318 && s_labels[0]->line_space == 6);
+    assert(s_labels[0]->text_color == 0xd8d2ff && s_labels[0]->text_align == LV_TEXT_ALIGN_LEFT);
+    for (size_t i = 0; i < MUSE_REVIEW_HISTORY_MAX; i++) {
+        assert(s_labels[i]->w == 318);
+    }
+    for (size_t i = 0; i < MUSE_REVIEW_HISTORY_MAX - 1; i++) {
+        assert(s_dividers[i]->w == 318 && s_dividers[i]->h == REPLY_DIVIDER_H);
+    }
 
     /* Hidden New pill: Done alone centered at y=386, 120x40. */
-    assert(objs[4].flags & LV_OBJ_FLAG_HIDDEN);
-    assert(objs[4].bg_color == 0x2e2552 || objs[4].bg_color == 0xa77dff);
-    assert(objs[4].bg_color == 0xa77dff && objs[4].radius == 20);
-    assert(objs[5].font == &lv_font_montserrat_20 && objs[5].x == -12);
-    assert(objs[6].font == &lv_font_montserrat_20 && objs[6].x == 54);
-    assert(objs[7].w == 120 && objs[7].h == 40 && objs[7].y == 386 && objs[7].x == 0);
-    assert(objs[7].bg_color == 0x2e2552 && objs[7].radius == 20);
-    assert(objs[8].font == &lv_font_montserrat_20 && objs[8].text_color == 0xf2efff);
+    assert(objs[22].flags & LV_OBJ_FLAG_HIDDEN);
+    assert(objs[22].bg_color == 0xa77dff && objs[22].radius == 20);
+    assert(objs[23].font == &lv_font_montserrat_20 && objs[23].x == -12);
+    assert(objs[24].font == &lv_font_montserrat_20 && objs[24].x == 54);
+    assert(objs[25].w == 120 && objs[25].h == 40 && objs[25].y == 386 && objs[25].x == 0);
+    assert(objs[25].bg_color == 0x2e2552 && objs[25].radius == 20);
+    assert(objs[26].font == &lv_font_montserrat_20 && objs[26].text_color == 0xf2efff);
 
     /* Side-by-side layout when New reply is visible: no overlap, symmetric around x=0. */
     set_new_pill_visible(true);
-    assert(!(objs[4].flags & LV_OBJ_FLAG_HIDDEN));
-    assert(objs[4].w == 152 && objs[4].h == 40 && objs[4].x == -47 && objs[4].y == 386);
-    assert(objs[7].w == 86 && objs[7].h == 40 && objs[7].x == 80 && objs[7].y == 386);
-    assert((objs[4].x + objs[4].w / 2) + 8 == (objs[7].x - objs[7].w / 2));
+    assert(!(objs[22].flags & LV_OBJ_FLAG_HIDDEN));
+    assert(objs[22].w == 152 && objs[22].h == 40 && objs[22].x == -47 && objs[22].y == 386);
+    assert(objs[25].w == 86 && objs[25].h == 40 && objs[25].x == 80 && objs[25].y == 386);
+    assert((objs[22].x + objs[22].w / 2) + 8 == (objs[25].x - objs[25].w / 2));
     set_new_pill_visible(false);
 
-    /* Dismiss button calls muse_ui_jump_face and marks turn seen. */
+    /* Three simultaneous entries keep independent font fallbacks and symmetric dividers. */
     mock_snap = (muse_review_snapshot_t){ .available = true, .revision = 1, .epoch = 1, .turn = 7 };
-    snprintf(mock_text, sizeof(mock_text), "Hello CJK");
-    next_fallback = &fake_caption_cjk;
+    mock_count = 3;
+    snprintf(mock_texts[0], sizeof(mock_texts[0]), "Hello CJK");
+    snprintf(mock_texts[1], sizeof(mock_texts[1]), "Hello Latin");
+    snprintf(mock_texts[2], sizeof(mock_texts[2]), "Hello SELF");
     muse_latest_reply_set_visible(true);
-    const lv_font_t *first_font = s_label->font;
-    assert_body_font(first_font, &fake_caption_cjk);
+    assert(last_alloc_bytes == REPLY_DISPLAY_BYTES);
+    assert_body_font(s_labels[0]->font, &fake_caption_cjk);
+    assert_body_font(s_labels[1]->font, &fake_caption_latin);
+    assert_body_font(s_labels[2]->font, NULL); /* self-cycle guard */
+    assert(s_labels[0]->font != s_labels[1]->font);
+    assert(s_labels[1]->font != s_labels[2]->font);
+    assert(s_labels[0]->y == 0);
+    assert(s_dividers[0]->y == 40 + REPLY_DIVIDER_GAP && !(s_dividers[0]->flags & LV_OBJ_FLAG_HIDDEN));
+    assert(s_labels[1]->y == 40 + 2 * REPLY_DIVIDER_GAP + REPLY_DIVIDER_H);
+    assert(s_dividers[1]->y == s_labels[1]->y + 40 + REPLY_DIVIDER_GAP);
+    assert(s_labels[2]->y == s_labels[1]->y + 40 + 2 * REPLY_DIVIDER_GAP + REPLY_DIVIDER_H);
+    assert(s_labels[3]->flags & LV_OBJ_FLAG_HIDDEN);
+    assert(s_dividers[2]->flags & LV_OBJ_FLAG_HIDDEN);
+    for (size_t i = 3; i < MUSE_REVIEW_HISTORY_MAX; i++) {
+        assert((s_labels[i]->flags & LV_OBJ_FLAG_HIDDEN) && s_labels[i]->y == 0);
+    }
+    for (size_t i = 2; i < MUSE_REVIEW_HISTORY_MAX - 1; i++) {
+        assert((s_dividers[i]->flags & LV_OBJ_FLAG_HIDDEN) && s_dividers[i]->y == 0);
+    }
 
+    /* Dismiss button calls muse_ui_jump_face and marks turn seen. */
     done_cb(NULL);
     assert(jump_face_calls == 1);
     assert(muse_reply_pop_is_seen(&s_pop_state, 7, 1));
 
-    /* Auto-pop fires on >90 bytes for a new turn while on Home, not for <=90 bytes. */
+    /* Shrinking from 10 entries to 3 (and to empty) resets hidden labels/dividers to y=0. */
+    mock_count = MUSE_REVIEW_HISTORY_MAX;
+    for (size_t i = 0; i < MUSE_REVIEW_HISTORY_MAX; i++) {
+        snprintf(mock_texts[i], sizeof(mock_texts[i]), "Entry %zu", i);
+    }
+    mock_snap.revision = 2;
+    new_reply_cb(NULL);
+    assert(s_labels[9]->y > 0 && !(s_labels[9]->flags & LV_OBJ_FLAG_HIDDEN));
+    assert(s_dividers[8]->y > 0 && !(s_dividers[8]->flags & LV_OBJ_FLAG_HIDDEN));
+
+    mock_count = 3;
+    mock_snap.revision = 3;
+    new_reply_cb(NULL);
+    for (size_t i = 3; i < MUSE_REVIEW_HISTORY_MAX; i++) {
+        assert((s_labels[i]->flags & LV_OBJ_FLAG_HIDDEN) && s_labels[i]->y == 0);
+    }
+    for (size_t i = 2; i < MUSE_REVIEW_HISTORY_MAX - 1; i++) {
+        assert((s_dividers[i]->flags & LV_OBJ_FLAG_HIDDEN) && s_dividers[i]->y == 0);
+    }
+
+    mock_count = 0;
+    mock_snap.available = false;
+    mock_snap.revision = 4;
+    new_reply_cb(NULL);
+    assert(!(s_labels[0]->flags & LV_OBJ_FLAG_HIDDEN) && s_labels[0]->y == 0);
+    for (size_t i = 1; i < MUSE_REVIEW_HISTORY_MAX; i++) {
+        assert((s_labels[i]->flags & LV_OBJ_FLAG_HIDDEN) && s_labels[i]->y == 0);
+    }
+    for (size_t i = 0; i < MUSE_REVIEW_HISTORY_MAX - 1; i++) {
+        assert((s_dividers[i]->flags & LV_OBJ_FLAG_HIDDEN) && s_dividers[i]->y == 0);
+    }
+
+    /* Auto-pop fires on >90 bytes for a new turn while on Home, not for <=90 bytes,
+     * and renders the FULL history list newest-first with scroll at top. */
     muse_latest_reply_set_visible(false);
     muse_reply_pop_guards_t home = { .on_home = true };
     last_tile_set = NULL;
-    mock_snap = (muse_review_snapshot_t){ .available = true, .revision = 2, .epoch = 1, .turn = 8 };
-    memset(mock_text, 'x', 90);
-    mock_text[90] = '\0';
+    mock_snap = (muse_review_snapshot_t){ .available = true, .revision = 5, .epoch = 1, .turn = 8 };
+    mock_count = 2;
+    memset(mock_texts[0], 'x', 90);
+    mock_texts[0][90] = '\0';
+    snprintf(mock_texts[1], sizeof(mock_texts[1]), "Older reply kept below");
     muse_latest_reply_tick_with_guards(&home);
     assert(last_tile_set == NULL);
-    memset(mock_text, 'x', 91);
-    mock_text[91] = '\0';
-    mock_snap.revision = 3;
+    memset(mock_texts[0], 'x', 91);
+    mock_texts[0][91] = '\0';
+    mock_snap.revision = 6;
     muse_latest_reply_tick_with_guards(&home);
     assert(last_tile_set == s_tile);
     assert(s_visible);
-    assert(strlen(s_label->text) == 91);
+    assert(s_shown_count == 2);
+    assert(strlen(s_labels[0]->text) == 91);
+    assert(strcmp(s_labels[1]->text, "Older reply kept below") == 0);
+    assert(!(s_dividers[0]->flags & LV_OBJ_FLAG_HIDDEN));
+    assert(s_labels[2]->flags & LV_OBJ_FLAG_HIDDEN);
 
     /* Same turn growing after dismiss does not re-pop. */
     done_cb(NULL);
     muse_latest_reply_set_visible(false);
     last_tile_set = NULL;
-    memset(mock_text, 'y', 140);
-    mock_text[140] = '\0';
-    mock_snap.revision = 4;
+    memset(mock_texts[0], 'y', 140);
+    mock_texts[0][140] = '\0';
+    mock_snap.revision = 7;
     muse_latest_reply_tick_with_guards(&home);
     assert(last_tile_set == NULL);
-
-    /* During new_reply_cb transition, outgoing label keeps its CJK fallback
-     * while the incoming label gets a distinct slot with the Latin fallback. */
-    mock_snap = (muse_review_snapshot_t){ .available = true, .revision = 5, .epoch = 1, .turn = 9 };
-    snprintf(mock_text, sizeof(mock_text), "Hello CJK");
-    next_fallback = &fake_caption_cjk;
-    load_reply();
-    mock_snap.revision = 6;
-    snprintf(mock_text, sizeof(mock_text), "Xin chao");
-    next_fallback = &fake_caption_latin;
-    new_reply_cb(NULL);
-    assert(s_previous_label != NULL);
-    assert(s_label->font != s_previous_label->font);
-    assert_body_font(s_previous_label->font, &fake_caption_cjk);
-    assert_body_font(s_label->font, &fake_caption_latin);
-    finish_transition(NULL);
-
-    /* Self-cycle guard: returning &lv_font_montserrat_18 clears fallback. */
-    mock_snap.revision = 7;
-    next_fallback = &lv_font_montserrat_18;
-    new_reply_cb(NULL);
-    assert_body_font(s_label->font, NULL);
-    finish_transition(NULL);
 
     /* Unwrap guard: a Montserrat 18 copy with fallback skips redundant lookup. */
     lv_font_t wrapped_m18 = lv_font_montserrat_18;
     wrapped_m18.fallback = &fake_caption_latin;
-    mock_snap.revision = 8;
-    next_fallback = &wrapped_m18;
+    mock_snap = (muse_review_snapshot_t){ .available = true, .revision = 8, .epoch = 1, .turn = 9 };
+    mock_count = 1;
+    snprintf(mock_texts[0], sizeof(mock_texts[0]), "WRAP");
+    s_font_for = NULL;
+    /* Use a dedicated callback returning wrapped_m18. */
+    fake_wrapped_font = &wrapped_m18;
+    s_font_for = fake_font_for;
     new_reply_cb(NULL);
-    assert_body_font(s_label->font, &fake_caption_latin);
-    finish_transition(NULL);
+    assert_body_font(s_labels[0]->font, &fake_caption_latin);
+    fake_wrapped_font = NULL;
 
     /* NULL callback guard. */
     s_font_for = NULL;
+    mock_count = 3;
+    mock_snap.available = true;
     mock_snap.revision = 9;
     new_reply_cb(NULL);
-    assert_body_font(s_label->font, NULL);
-    finish_transition(NULL);
+    assert_body_font(s_labels[0]->font, NULL);
 
     free(s_display);
     return 0;

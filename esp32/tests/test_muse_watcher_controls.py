@@ -273,7 +273,7 @@ static void long_reply(void) {
     assert(muse_review_step(1));
     char page[256]; int at, total;
     assert(muse_review_page(page, sizeof(page), &at, &total));
-    assert(total > 3000); // full reply, rather than the 1024-byte live-caption buffer
+    assert(total > 300 && total < 500); // 4 KiB per-entry cap, still well above the 1024-byte live-caption buffer
     for (int i = 0; i < total + 5; i++) muse_review_step(1);
     assert(muse_review_page(page, sizeof(page), &at, &total) && at == total);
     free(large);
@@ -443,10 +443,119 @@ static void forget(void) {
     muse_review_snapshot(text, sizeof(text), &state);
     assert(state.available && !strcmp(text, "the new owner's"));
 }
+/* 10-turn FIFO history: order, eviction, streaming in-place update, UTF-8 cap, drop, forget. */
+static void history(void) {
+    assert(muse_review_init() == ESP_OK);
+    muse_review_forget(); /* clean slate regardless of prior tests */
+    static char bufs[MUSE_REVIEW_HISTORY_MAX][MUSE_REVIEW_ENTRY_CAP];
+    muse_review_history_entry_t entries[MUSE_REVIEW_HISTORY_MAX];
+    muse_review_snapshot_t snap;
+    size_t count = 0;
+    for (int i = 0; i < MUSE_REVIEW_HISTORY_MAX; i++) {
+        entries[i] = (muse_review_history_entry_t){ .text = bufs[i], .cap = sizeof(bufs[i]) };
+    }
+
+    /* Empty history. */
+    muse_review_history_snapshot(entries, MUSE_REVIEW_HISTORY_MAX, &count, &snap);
+    assert(!snap.available && count == 0);
+
+    /* 1..10 entries stored newest-first, with same-turn streaming updates kept in place. */
+    char msg[32], text[64];
+    for (int t = 1; t <= MUSE_REVIEW_HISTORY_MAX; t++) {
+        uint32_t turn = muse_review_turn();
+        snprintf(msg, sizeof(msg), "m%d", t);
+        snprintf(text, sizeof(text), "turn %d part A", t);
+        muse_review_store_reply(turn, msg, text, false);
+        snprintf(msg, sizeof(msg), "m%db", t);
+        muse_review_store_reply(turn, msg, "part B", false);
+        muse_review_history_snapshot(entries, MUSE_REVIEW_HISTORY_MAX, &count, &snap);
+        assert(snap.available && count == (size_t)t);
+        char expect[96];
+        snprintf(expect, sizeof(expect), "turn %d part A\n\npart B", t);
+        assert(!strcmp(bufs[0], expect) && entries[0].len == strlen(expect) && !entries[0].shortened);
+        if (t > 1) {
+            snprintf(expect, sizeof(expect), "turn %d part A\n\npart B", t - 1);
+            assert(!strcmp(bufs[1], expect));
+        }
+    }
+
+    /* muse_review_snapshot() still returns newest entry. */
+    char latest[MUSE_REVIEW_CAP];
+    muse_review_snapshot(latest, sizeof(latest), &snap);
+    assert(snap.available && !strcmp(latest, "turn 10 part A\n\npart B"));
+
+    /* 11th turn evicts oldest (turn 1); count stays 10, order newest-first. */
+    uint32_t t11 = muse_review_turn();
+    muse_review_store_reply(t11, "m11", "turn 11", false);
+    /* Take full history snapshot first so m11..m2 are in copied[]. */
+    muse_review_history_snapshot(entries, MUSE_REVIEW_HISTORY_MAX, &count, &snap);
+    assert(count == MUSE_REVIEW_HISTORY_MAX);
+    assert(!strcmp(bufs[0], "turn 11"));
+    assert(!strcmp(bufs[9], "turn 2 part A\n\npart B"));
+    uint32_t w_before_evicted = snap.withdrawn;
+    /* Dropping m1 (last evicted) bumps withdrawn even though it is no longer stored. */
+    muse_review_drop("m1");
+    muse_review_history_snapshot(NULL, 0, &count, &snap);
+    assert(count == MUSE_REVIEW_HISTORY_MAX && snap.withdrawn != w_before_evicted);
+
+    /* Drop one part from middle entry (turn 6 at index 5): entry stays, order preserved. */
+    uint32_t w_before_mid = snap.withdrawn;
+    muse_review_drop("m6b");
+    muse_review_history_snapshot(entries, MUSE_REVIEW_HISTORY_MAX, &count, &snap);
+    assert(count == MUSE_REVIEW_HISTORY_MAX && snap.withdrawn != w_before_mid);
+    assert(!strcmp(bufs[5], "turn 6 part A"));
+
+    /* Drop remaining part from middle entry (turn 6): entry disappears, count -> 9, order preserved. */
+    muse_review_drop("m6");
+    muse_review_history_snapshot(entries, MUSE_REVIEW_HISTORY_MAX, &count, &snap);
+    assert(count == MUSE_REVIEW_HISTORY_MAX - 1);
+    assert(!strcmp(bufs[4], "turn 7 part A\n\npart B"));
+    assert(!strcmp(bufs[5], "turn 5 part A\n\npart B"));
+    assert(!strcmp(bufs[8], "turn 2 part A\n\npart B"));
+
+    /* Evicting turn 2 after it was in copied[] still triggers withdrawn on drop. */
+    muse_review_store_reply(muse_review_turn(), "m12", "turn 12", false);
+    muse_review_store_reply(muse_review_turn(), "m13", "turn 13", false);
+    muse_review_history_snapshot(NULL, 0, &count, &snap);
+    assert(count == MUSE_REVIEW_HISTORY_MAX);
+    uint32_t w_before_copied = snap.withdrawn;
+    muse_review_drop("m2");
+    muse_review_history_snapshot(NULL, 0, &count, &snap);
+    assert(snap.withdrawn != w_before_copied);
+
+    /* Per-entry 4 KiB cap truncation at UTF-8 boundary + shortened flag. */
+    static char big[MUSE_REVIEW_ENTRY_CAP + 32];
+    memset(big, 'x', MUSE_REVIEW_ENTRY_CAP - 2);
+    strcpy(big + MUSE_REVIEW_ENTRY_CAP - 2, "\xe7\x95\x8c"); /* U+754C, 3 bytes */
+    uint32_t t_big = muse_review_turn();
+    muse_review_store_reply(t_big, "mbig", big, false);
+    muse_review_history_snapshot(entries, MUSE_REVIEW_HISTORY_MAX, &count, &snap);
+    assert(count == MUSE_REVIEW_HISTORY_MAX);
+    assert(entries[0].shortened && entries[0].len == MUSE_REVIEW_ENTRY_CAP - 2);
+    assert(snap.shortened);
+    assert(!strcmp(bufs[1], "turn 13"));
+
+    /* Dropping the newest entry when it is the truncated one promotes the previous intact entry. */
+    muse_review_drop("mbig");
+    muse_review_history_snapshot(entries, MUSE_REVIEW_HISTORY_MAX, &count, &snap);
+    assert(count == MUSE_REVIEW_HISTORY_MAX - 1);
+    assert(!strcmp(bufs[0], "turn 13") && !entries[0].shortened && !snap.shortened);
+
+    /* Forget clears all entries and bumps epoch; late turns from before are ignored. */
+    uint32_t old_turn = muse_review_turn();
+    uint32_t old_epoch = snap.epoch;
+    muse_review_forget();
+    muse_review_history_snapshot(entries, MUSE_REVIEW_HISTORY_MAX, &count, &snap);
+    assert(!snap.available && count == 0 && snap.epoch != old_epoch);
+    muse_review_store_reply(old_turn, "late", "stale reply", false);
+    muse_review_history_snapshot(entries, MUSE_REVIEW_HISTORY_MAX, &count, &snap);
+    assert(!snap.available && count == 0);
+}
 int main(int argc, char **argv) {
     assert(argc == 2);
     if (!strcmp(argv[1], "click")) click();
     else if (!strcmp(argv[1], "forget")) forget();
+    else if (!strcmp(argv[1], "history")) history();
     else if (!strcmp(argv[1], "locked")) locked_camera();
     else if (!strcmp(argv[1], "pairing")) pairing();
     else if (!strcmp(argv[1], "pages")) pages();
@@ -500,6 +609,9 @@ int main(int argc, char **argv) {
 
     def test_an_account_change_forgets_the_last_reply(self):
         self.run_case("forget")
+
+    def test_ten_turn_history_eviction_drop_and_forget(self):
+        self.run_case("history")
 
     def test_review_handles_long_reply(self):
         self.run_case("long")

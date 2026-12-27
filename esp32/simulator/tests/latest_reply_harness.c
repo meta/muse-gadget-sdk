@@ -125,8 +125,8 @@ int main(int argc, char **argv)
     muse_ui_show_face();
     lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
     lv_obj_update_layout(lv_screen_active());
-    static char answer[6000];
-    for (int i = 0; i < 30; i++) strcat(answer, "A long answer stays available after its captions disappear. Scroll to read at your own pace.\n\n");
+    static char answer[3600];
+    for (int i = 0; i < 20; i++) strcat(answer, "A long answer stays available after its captions disappear. Scroll to read at your own pace.\n\n");
     uint32_t turn = muse_review_turn();
     muse_review_store(turn, answer);
     open_latest();
@@ -143,6 +143,9 @@ int main(int argc, char **argv)
     assert(lv_obj_get_style_text_font(lv_obj_get_child(s_tile, 0), 0) == &lv_font_montserrat_18);
     assert(lv_obj_get_style_text_font(lv_obj_get_child(s_new, 0), 0) == &lv_font_montserrat_20);
     assert(lv_obj_get_style_text_font(lv_obj_get_child(s_new, 1), 0) == &lv_font_montserrat_20);
+    assert(lv_obj_get_style_text_font(lv_obj_get_child(s_done, 0), 0) == &lv_font_montserrat_20);
+    assert(lv_obj_get_width(s_label) == REPLY_LABEL_W);
+    assert(lv_obj_get_width(s_dividers[0]) == REPLY_LABEL_W);
     assert(lv_obj_get_style_transform_scale_x(s_label, 0) == 256);
     /* The simulator's board has the v1.0 home: the latest reply, Status, the
      * home and Settings, four dots, the page on show's lit. */
@@ -186,26 +189,14 @@ int main(int argc, char **argv)
     assert(lv_obj_get_scroll_y(s_scroll) == scroll);
     assert(!lv_obj_has_flag(s_new, LV_OBJ_FLAG_HIDDEN));
     if (argc > 1) screenshot(argv[1]);
-    fail_display_alloc = true;
     lv_obj_send_event(s_new, LV_EVENT_CLICKED, NULL);
-    assert(!s_transition && !strcmp(lv_label_get_text(s_label), answer));
-    assert(lv_obj_get_scroll_y(s_scroll) == scroll);
-    fail_display_alloc = false;
-    lv_obj_send_event(s_new, LV_EVENT_CLICKED, NULL);
-    assert(s_transition && s_previous_label && s_previous_display);
-    assert(!strcmp(lv_label_get_text(s_previous_label), answer));
-    int start_y = lv_obj_get_scroll_y(s_scroll);
-    assert(start_y > scroll);
-    advance_reply(160);
-    assert(lv_obj_get_scroll_y(s_scroll) > 0 && lv_obj_get_scroll_y(s_scroll) < start_y);
-    advance_reply(260);
-    assert(!s_transition && !s_previous_label && !s_previous_display);
     assert(!strcmp(lv_label_get_text(s_label), "A new answer\n\nSecond paragraph."));
+    assert(s_shown_count == 2);
+    assert(!strcmp(lv_label_get_text(s_labels[1]), answer));
     assert(lv_obj_get_scroll_y(s_scroll) == 0);
     assert(lv_obj_has_flag(s_new, LV_OBJ_FLAG_HIDDEN));
     muse_review_store(muse_review_turn(), "“café” — a reply");
     lv_obj_send_event(s_new, LV_EVENT_CLICKED, NULL);
-    advance_reply(420);
     assert(!strcmp(lv_label_get_text(s_label), "\"cafe\" -- a reply"));
     char original[64];
     muse_review_snapshot_t original_info;
@@ -216,36 +207,31 @@ int main(int argc, char **argv)
     muse_review_store(turn, "Second part");
     muse_latest_reply_tick();
     lv_obj_send_event(s_new, LV_EVENT_CLICKED, NULL);
-    advance_reply(420);
     assert(!strcmp(lv_label_get_text(s_label), "First part\n\nSecond part"));
     muse_review_store(muse_review_turn(), "");
     muse_latest_reply_tick();
     assert(lv_obj_has_flag(s_new, LV_OBJ_FLAG_HIDDEN));
     muse_review_store_complete(muse_review_turn(), "A shortened reply", true);
     lv_obj_send_event(s_new, LV_EVENT_CLICKED, NULL);
-    advance_reply(420);
     assert(!strcmp(lv_label_get_text(s_label), "A shortened reply..."));
     muse_review_snapshot(original, sizeof(original), &original_info);
     assert(!strcmp(original, "A shortened reply"));
-    /* Navigating away during the animation safely completes the selection. */
+    /* Navigating away and back retains the list and scroll position. */
     muse_review_store(muse_review_turn(), "Selected before leaving");
     lv_obj_send_event(s_new, LV_EVENT_CLICKED, NULL);
-    assert(s_transition);
     lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
-    assert(!s_transition && !s_previous_label && !s_previous_display);
     open_latest();
     assert(!strcmp(lv_label_get_text(s_label), "Selected before leaving"));
     assert(lv_obj_get_scroll_y(s_scroll) == 0);
-    /* A full buffer must remain scrollable through its final line. */
+    /* A full entry buffer must truncate at MUSE_REVIEW_ENTRY_CAP and stay scrollable. */
     char *full = malloc(40000);
     for (int i = 0; i < 39999; i++) full[i] = i % 32 == 31 ? '\n' : 'a';
     full[39999] = 0;
     muse_review_store(muse_review_turn(), full);
     lv_obj_send_event(s_new, LV_EVENT_CLICKED, NULL);
-    advance_reply(420);
     lv_obj_update_layout(s_scroll);
-    assert(strlen(lv_label_get_text(s_label)) == MUSE_REVIEW_CAP - 1);
-    assert(!strcmp(lv_label_get_text(s_label) + MUSE_REVIEW_CAP - 4, "..."));
+    assert(strlen(lv_label_get_text(s_label)) == MUSE_REVIEW_ENTRY_CAP - 1);
+    assert(!strcmp(lv_label_get_text(s_label) + MUSE_REVIEW_ENTRY_CAP - 4, "..."));
     lv_obj_scroll_to_y(s_scroll, LV_COORD_MAX, LV_ANIM_OFF);
     assert(lv_obj_get_scroll_bottom(s_scroll) == 0);
     free(full);
@@ -255,8 +241,8 @@ int main(int argc, char **argv)
     muse_state_set_asleep(false);
     update_sleep();
     open_latest();
-    assert(strlen(lv_label_get_text(s_label)) == MUSE_REVIEW_CAP - 1);
-    assert(!strcmp(lv_label_get_text(s_label) + MUSE_REVIEW_CAP - 4, "..."));
+    assert(strlen(lv_label_get_text(s_label)) == MUSE_REVIEW_ENTRY_CAP - 1);
+    assert(!strcmp(lv_label_get_text(s_label) + MUSE_REVIEW_ENTRY_CAP - 4, "..."));
     muse_ui_show_face();
     s_next_settings_tick = 0;
     update_chrome(2.0f);
@@ -275,12 +261,11 @@ int main(int argc, char **argv)
     muse_ui_show_face();
     lv_obj_update_layout(lv_screen_active());
     assert(lv_tileview_get_tile_active(s_tv) == s_face);
-    /* The hardware bench fixture must truncate and keep the end reachable. */
+    /* The hardware bench fixture must truncate at MUSE_REVIEW_ENTRY_CAP and keep the end reachable. */
     assert(muse_latest_reply_bench("ui.reply=test-long"));
     muse_latest_reply_tick();
-    advance_reply(420);
-    assert(strlen(lv_label_get_text(s_label)) == MUSE_REVIEW_CAP - 1);
-    assert(!strcmp(lv_label_get_text(s_label) + MUSE_REVIEW_CAP - 4, "..."));
+    assert(strlen(lv_label_get_text(s_label)) == MUSE_REVIEW_ENTRY_CAP - 1);
+    assert(!strcmp(lv_label_get_text(s_label) + MUSE_REVIEW_ENTRY_CAP - 4, "..."));
     assert(muse_latest_reply_bench("ui.reply=end"));
     muse_latest_reply_tick();
     assert(lv_obj_get_scroll_bottom(s_scroll) == 0);
@@ -288,6 +273,29 @@ int main(int argc, char **argv)
     muse_ui_show_face();
     open_latest();
     assert(lv_obj_get_scroll_y(s_scroll) == full_y);
+    /* Seed 10 synthetic history entries via bench hook. */
+    assert(muse_latest_reply_bench("ui.reply=test-history"));
+    muse_latest_reply_tick();
+    assert(s_shown_count == MUSE_REVIEW_HISTORY_MAX);
+    assert(strstr(lv_label_get_text(s_labels[0]), "Newest reply") != NULL);
+    assert(strstr(lv_label_get_text(s_labels[9]), "Oldest reply") != NULL);
+    /* Auto-pop from Home on a >90-byte new turn lands on full history list at scroll 0. */
+    muse_ui_show_face();
+    lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
+    muse_latest_reply_set_visible(false);
+    char long_pop[128];
+    memset(long_pop, 'p', 100);
+    long_pop[100] = '\0';
+    muse_review_store(muse_review_turn(), long_pop);
+    muse_reply_pop_guards_t home = { .on_home = true };
+    muse_latest_reply_tick_with_guards(&home);
+    assert(lv_tileview_get_tile_active(s_tv) == s_tile);
+    assert(s_shown_count == MUSE_REVIEW_HISTORY_MAX);
+    assert(!strcmp(lv_label_get_text(s_labels[0]), long_pop));
+    assert(strstr(lv_label_get_text(s_labels[1]), "Newest reply") != NULL);
+    assert(lv_obj_get_scroll_y(s_scroll) == 0);
+    lv_obj_send_event(s_done, LV_EVENT_CLICKED, NULL);
+    assert(lv_tileview_get_tile_active(s_tv) == s_face);
     /* Snapshot copies must never mix two answers during a concurrent store. */
     memset(concurrent_text, 'a', sizeof(concurrent_text) - 1);
     muse_review_store(muse_review_turn(), concurrent_text);
