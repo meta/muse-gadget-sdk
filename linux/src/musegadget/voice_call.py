@@ -1062,8 +1062,9 @@ class VoiceCall:
             epoch = self._mic_epoch
             now = time.monotonic()
             rms = pcm_rms(pcm)
-            if rms >= max(300, self.mic_threshold):
-                self._activity = last_speech = now
+            speech = rms >= max(300, self.mic_threshold)
+            if speech:
+                self._activity = now
             below_threshold = rms < self.mic_threshold
             muted = eof or (below_threshold and now - last_speech > 0.4)
             if muted:
@@ -1092,6 +1093,9 @@ class VoiceCall:
             except _InputGated:
                 self._record_gated_input(pcm, eof)
                 continue  # Never replay a frame invalidated while it waited for the wire.
+            # Only sent speech gets a tail. Keep its original capture time.
+            if speech:
+                last_speech = now
             if self.mic_stats is not None and not eof:
                 samples = len(pcm) // 2
                 self.mic_stats.sent_samples += samples
