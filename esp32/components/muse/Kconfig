@@ -146,6 +146,7 @@ menu "Muse"
         bool "Latest reply screen"
         depends on MUSE_BOARD_WAVESHARE_S3_175C && SPIRAM && MUSE_VOICE_SESSION
         default y
+        select LV_FONT_MONTSERRAT_18
         help
             Swipe right from Main to reread the latest received answer.
             Keeps up to 32 KiB in PSRAM until reboot; receiver message slots

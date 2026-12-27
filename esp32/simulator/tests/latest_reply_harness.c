@@ -135,7 +135,14 @@ int main(int argc, char **argv)
     lv_obj_get_coords(s_scroll, &area);
     assert(area.x1 >= 70 && area.x2 <= 396 && area.y1 >= 100 && area.y2 <= 390);
     assert(lv_obj_get_scroll_bottom(s_scroll) > 0);
-    assert(lv_obj_get_style_text_font(s_label, 0) == caption_font());
+    const lv_font_t *reply_font = lv_obj_get_style_text_font(s_label, 0);
+    assert(reply_font != &lv_font_montserrat_18);
+    assert(reply_font->get_glyph_dsc == lv_font_montserrat_18.get_glyph_dsc);
+    assert(reply_font->line_height == lv_font_montserrat_18.line_height);
+    assert(reply_font->fallback == caption_font());
+    assert(lv_obj_get_style_text_font(lv_obj_get_child(s_tile, 0), 0) == &lv_font_montserrat_18);
+    assert(lv_obj_get_style_text_font(lv_obj_get_child(s_new, 0), 0) == &lv_font_montserrat_20);
+    assert(lv_obj_get_style_text_font(lv_obj_get_child(s_new, 1), 0) == &lv_font_montserrat_20);
     assert(lv_obj_get_style_transform_scale_x(s_label, 0) == 256);
     /* The simulator's board has the v1.0 home: the latest reply, Status, the
      * home and Settings, four dots, the page on show's lit. */

@@ -75,7 +75,19 @@ int main(void) {
     work_age(age, sizeof(age), true, 1704067200, 1704067199);
     assert(!age[0]);
     work_age(age, sizeof(age), true, 1704067201, 1704067200);
-    assert(!age[0]);
+    assert(!strcmp(age, "just now"));
+    work_age(age, sizeof(age), true, 1704067500, 1704067200);
+    assert(!strcmp(age, "just now"));
+    assert(work_has_recolor("#ff9ecb Sameer# Gemini key: secure transfer"));
+    assert(work_has_recolor("#7ee0d2 Seven Sums# billing: Railway secrets"));
+    assert(work_has_recolor("#ff9ecb A# #7ee0d2 B# ok"));
+    assert(work_has_recolor("#FF9ECB Upper# ok"));
+    assert(!work_has_recolor("PR #10 merged"));
+    assert(!work_has_recolor("fix #a1b2c3 thing"));
+    assert(!work_has_recolor("#ff9ecb #"));
+    assert(!work_has_recolor("#ff9ecb "));
+    assert(!work_has_recolor("#ff9ecb Sameer# PR #10"));
+    assert(!work_has_recolor("Plain title"));
     work_age(age, sizeof(age), true, 1704067200, 1704067259);
     assert(!strcmp(age, "just now"));
     work_age(age, sizeof(age), true, 1704067200, 1704068100);
@@ -158,9 +170,12 @@ static time_t fake_time(time_t *p) { if (p) *p = clock_seconds; return clock_sec
 typedef int lv_font_t;
 static const lv_font_t lv_font_montserrat_16 = 16, lv_font_montserrat_20 = 20;
 typedef struct obj {
-    int x, y, w, h, flags, mode, radius;
+    int x, y, w, h, flags, mode, radius, align;
     unsigned expand;
+    bool recolor;
     uint32_t color;
+    uint32_t text_color;
+    const lv_font_t *font;
     char text[128];
 } lv_obj_t;
 typedef lv_obj_t lv_label_t;
@@ -181,15 +196,14 @@ static void lv_obj_set_pos(lv_obj_t *o, int x, int y) { o->x=x; o->y=y; }
 static void lv_obj_set_size(lv_obj_t *o, int w, int h) { o->w=w; o->h=h; }
 static void lv_obj_set_width(lv_obj_t *o, int w) { o->w=w; }
 static void lv_obj_set_height(lv_obj_t *o, int h) { o->h=h; }
-static void lv_obj_set_y(lv_obj_t *o, int y) { o->y=y; }
 static void lv_obj_center(lv_obj_t *o) { (void)o; }
 static void lv_obj_set_style_bg_color(lv_obj_t *o, uint32_t c, int s) { (void)s; o->color=c; }
 static void lv_obj_set_style_bg_opa(lv_obj_t *o, int a, int s) { (void)o; (void)a; (void)s; }
 static void lv_obj_set_style_pad_all(lv_obj_t *o, int p, int s) { (void)o; (void)p; (void)s; }
 static void lv_obj_set_style_border_width(lv_obj_t *o, int p, int s) { (void)o; (void)p; (void)s; }
-static void lv_obj_set_style_text_color(lv_obj_t *o, uint32_t c, int s) { (void)o; (void)c; (void)s; }
-static void lv_obj_set_style_text_font(lv_obj_t *o, const lv_font_t *f, int s) { (void)o; (void)f; (void)s; }
-static void lv_obj_set_style_text_align(lv_obj_t *o, int a, int s) { (void)o; (void)a; (void)s; }
+static void lv_obj_set_style_text_color(lv_obj_t *o, uint32_t c, int s) { (void)s; o->text_color=c; }
+static void lv_obj_set_style_text_font(lv_obj_t *o, const lv_font_t *f, int s) { (void)s; o->font=f; }
+static void lv_obj_set_style_text_align(lv_obj_t *o, int a, int s) { (void)s; o->align=a; }
 static void lv_obj_set_style_radius(lv_obj_t *o, int r, int s) { (void)s; o->radius=r; }
 static void lv_obj_set_scrollbar_mode(lv_obj_t *o, int m) { (void)o; (void)m; }
 static void lv_obj_remove_flag(lv_obj_t *o, int f) { o->flags &= ~f; }
@@ -198,6 +212,7 @@ static void lv_obj_set_flag(lv_obj_t *o, int f, bool set) {
     if (set) lv_obj_add_flag(o, f); else lv_obj_remove_flag(o, f);
 }
 static void lv_label_set_long_mode(lv_obj_t *o, int mode) { o->mode=mode; o->expand=1; }
+static void lv_label_set_recolor(lv_obj_t *o, bool en) { o->recolor=en; }
 static void lv_label_set_text(lv_obj_t *o, const char *s) { strcpy(o->text, s); }
 static const char *lv_label_get_text(lv_obj_t *o) { return o->text; }
 static uint32_t lv_color_black(void) { return 0; }
@@ -216,45 +231,66 @@ int main(void) {
     assert(objects[3].y == 232 && objects[3].w == 466);
     assert(!strcmp(s_title[0]->text, "Awaiting Pam"));
     for (unsigned i=0; i<4; i++) {
-        lv_obj_t *t=s_title[i], *d=s_dot[i];
+        int qx = i % 2 ? 251 : 75;
+        int qy = i / 2 ? 281 : 75;
+        lv_obj_t *t=s_title[i], *d=s_dot[i], *a=s_age[i], *st=s_stale[i];
+        assert(t->x == qx && t->y == qy + 29 && t->w == 140 && t->h == 88);
+        assert(t->align == LV_TEXT_ALIGN_LEFT && t->text_color == 0xffffff && t->font == &lv_font_montserrat_20);
         assert(t->mode == LV_LABEL_LONG_MODE_SCROLL_CIRCULAR && !t->expand);
+        assert(!t->recolor);
         assert(d->radius == LV_RADIUS_CIRCLE && d->w == 12 && d->h == 12);
-        assert(d->color == 0xb9b2ca && (s_stale[i]->flags & LV_OBJ_FLAG_HIDDEN));
-        assert(!s_age[i]->text[0]);
-        assert(d->x + 6 == (i%2 ? 261 : 205) && d->y + 6 == (i/2 ? 261 : 205));
-        assert(i%2 ? s_age[i]->x > d->x+d->w : s_age[i]->x+s_age[i]->w < d->x);
-        assert(i/2 ? t->y > d->y+d->h : t->y+t->h < d->y);
+        assert(d->x == qx && d->y == qy + 3);
+        assert(d->color == 0xb9b2ca && (st->flags & LV_OBJ_FLAG_HIDDEN));
+        assert(a->x == qx + 20 && a->y == qy && a->w == 120 && a->align == LV_TEXT_ALIGN_LEFT);
+        assert(a->font == &lv_font_montserrat_16 && a->text_color == 0xb9b2ca);
+        assert(a->mode == LV_LABEL_LONG_MODE_SCROLL_CIRCULAR && a->expand);
+        assert(st->x == qx + 96 && st->y == qy && st->w == 44 && st->align == LV_TEXT_ALIGN_RIGHT);
+        assert(st->font == &lv_font_montserrat_16 && st->text_color == 0xb9b2ca);
+        assert(!a->text[0]);
         for (int x=t->x; x<=t->x+t->w; x+=t->w)
             for (int y=t->y; y<=t->y+t->h; y+=t->h)
                 assert((x-233)*(x-233)+(y-233)*(y-233) < 233*233);
         assert(i%2 ? t->x > 233 : t->x+t->w < 233);
         assert(i/2 ? t->y > 233 : t->y+t->h < 233);
+        assert(i/2 ? t->y+t->h < 420 : t->y+t->h < 232);
     }
     clock_seconds=1704067200;
-    assert(muse_work_status_receive("[{\"title\":\"A long title remains complete and scrolls inside its quadrant\","
-        "\"status\":\"in_progress\",\"updated_at\":1704067200},{\"title\":\"Waiting\",\"status\":\"waiting_for_utsav\"},"
-        "{\"title\":\"Finished\",\"status\":\"done\"},{\"title\":\"Blocked\",\"status\":\"blocked\"}]",
+    assert(muse_work_status_receive(
+        "[{\"title\":\"#ff9ecb Sameer# Gemini key: secure transfer\","
+        "\"status\":\"in_progress\",\"updated_at\":1704067200},"
+        "{\"title\":\"#7ee0d2 Seven Sums# billing: Railway secrets\","
+        "\"status\":\"waiting_for_utsav\",\"updated_at\":1704067260},"
+        "{\"title\":\"PR #10 merged\",\"status\":\"done\",\"updated_at\":1704067200},"
+        "{\"title\":\"fix #a1b2c3 thing\",\"status\":\"blocked\"}]",
         muse_work_status_epoch()));
     muse_work_status_tick();
-    assert(!strcmp(s_title[0]->text, "A long title remains complete and scrolls inside its quadrant"));
+    assert(!strcmp(s_title[0]->text, "#ff9ecb Sameer# Gemini key: secure transfer"));
+    assert(s_title[0]->recolor && s_title[1]->recolor);
+    assert(!s_title[2]->recolor && !s_title[3]->recolor);
+    assert(!strcmp(s_title[2]->text, "PR #10 merged"));
+    assert(!strcmp(s_title[3]->text, "fix #a1b2c3 thing"));
     assert(s_dot[0]->color == 0x8bc4ff && s_dot[1]->color == 0xffd184);
     assert(s_dot[2]->color == 0xa2e2ad && s_dot[3]->color == 0xffa4a4);
-    assert(!strcmp(s_age[0]->text, "just now") && !s_age[1]->text[0]);
+    assert(!strcmp(s_age[0]->text, "just now"));
+    assert(!strcmp(s_age[1]->text, "just now"));   /* future timestamp clamped */
+    assert(!strcmp(s_age[2]->text, "just now"));
+    assert(!s_age[3]->text[0]);
     clock_seconds+=900; muse_work_status_tick();
     assert(!strcmp(s_age[0]->text, "15m ago"));
     clock_seconds+=6300; muse_work_status_tick();
     assert(!strcmp(s_age[0]->text, "2h ago"));
     now=719999999; muse_work_status_tick();
-    assert(s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN);
+    assert((s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN) && s_age[0]->w == 120);
     now=720000000; muse_work_status_tick();
-    assert(!(s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN));
-    assert(s_title[0]->y == 98 && s_title[0]->h == 66);
+    assert(!(s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN) && s_age[0]->w == 72);
+    assert(s_age[0]->x + s_age[0]->w < s_stale[0]->x);
+    assert(s_title[0]->y == 104 && s_title[0]->h == 88);   /* does not shift down when stale */
     assert(muse_work_status_receive("[]", muse_work_status_epoch()));
     muse_work_status_tick();
-    assert(!strcmp(s_title[0]->text, "No item") && s_dot[0]->color == 0xb9b2ca && !s_age[0]->text[0]);
-    assert((s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN) && s_title[0]->y == 75);
+    assert(!strcmp(s_title[0]->text, "No item") && !s_title[0]->recolor && s_dot[0]->color == 0xb9b2ca && !s_age[0]->text[0]);
+    assert((s_stale[0]->flags & LV_OBJ_FLAG_HIDDEN) && s_title[0]->y == 104 && s_age[0]->w == 120);
     muse_work_status_forget(); muse_work_status_tick();
-    assert(!strcmp(s_title[0]->text, "Awaiting Pam"));
+    assert(!strcmp(s_title[0]->text, "Awaiting Pam") && !s_title[0]->recolor);
     return 0;
 }
 '''

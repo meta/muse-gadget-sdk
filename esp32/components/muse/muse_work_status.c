@@ -20,6 +20,14 @@
 #define WORK_JSON_MAX 1024
 #define WORK_CLOCK_SET_AFTER 1704067200LL
 #define WORK_MAX_EPOCH 253402300799LL
+#define WORK_QUAD_W 140
+#define WORK_DOT_PX 12
+#define WORK_AGE_OFFSET_X 20
+#define WORK_AGE_W_FULL (WORK_QUAD_W - WORK_AGE_OFFSET_X)
+#define WORK_STALE_W 44
+#define WORK_AGE_W_STALE (WORK_QUAD_W - WORK_AGE_OFFSET_X - WORK_STALE_W - 4)
+#define WORK_TITLE_OFFSET_Y 29
+#define WORK_TITLE_H 88
 
 typedef enum { WORK_PROGRESS, WORK_WAITING, WORK_DONE, WORK_BLOCKED } work_state_t;
 typedef struct {
@@ -126,11 +134,38 @@ static bool work_stale(bool received, int64_t then, int64_t now)
     return received && now >= then && now - then >= 720000000;
 }
 
+static bool work_is_hex(unsigned char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+}
+
+/* LVGL's recolor parser swallows any '#' through the next space, so enable
+ * recolor only when every '#' belongs to a complete #RRGGBB ...# span. */
+static bool work_has_recolor(const char *s)
+{
+    bool found = false;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p != '#') continue;
+        for (int i = 1; i <= 6; i++) {
+            if (!work_is_hex(p[i])) return false;
+        }
+        if (p[7] != ' ') return false;
+        const unsigned char *text = p + 8;
+        if (!*text || *text == '#') return false;
+        const unsigned char *end = text;
+        while (*end && *end != '#') end++;
+        if (*end != '#') return false;
+        found = true;
+        p = end;
+    }
+    return found;
+}
+
 static void work_age(char *out, size_t cap, bool has_time, int64_t updated_at, int64_t now)
 {
     out[0] = '\0';
-    if (!has_time || now < WORK_CLOCK_SET_AFTER || updated_at > now) return;
-    int64_t age = now - updated_at;
+    if (!has_time || now < WORK_CLOCK_SET_AFTER) return;
+    int64_t age = updated_at > now ? 0 : now - updated_at;
     if (age < 60) snprintf(out, cap, "just now");
     else if (age < 3600) snprintf(out, cap, "%lldm ago", (long long)(age / 60));
     else if (age < 86400) snprintf(out, cap, "%lldh ago", (long long)(age / 3600));
@@ -174,29 +209,31 @@ lv_obj_t *muse_work_status_build(lv_obj_t *tileview)
     for (unsigned i = 0; i < WORK_MAX; i++) {
         int x = i % 2 ? 251 : 75;
         int y = i / 2 ? 281 : 75;
-        s_title[i] = label(grid, x, y, 140, &lv_font_montserrat_20);
-        lv_obj_set_height(s_title[i], 110);
+        s_title[i] = label(grid, x, y + WORK_TITLE_OFFSET_Y, WORK_QUAD_W, &lv_font_montserrat_20);
+        lv_obj_set_height(s_title[i], WORK_TITLE_H);
         lv_label_set_long_mode(s_title[i], LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
         /* LVGL's scrolling mode otherwise disables wrapping. */
         ((lv_label_t *)s_title[i])->expand = 0;
-        lv_obj_set_style_text_align(s_title[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_align(s_title[i], LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_color(s_title[i], lv_color_white(), 0);
-        s_stale[i] = label(grid, x, y, 140, &lv_font_montserrat_16);
+        s_stale[i] = label(grid, x + WORK_QUAD_W - WORK_STALE_W, y, WORK_STALE_W, &lv_font_montserrat_16);
         lv_label_set_text(s_stale[i], muse_lang_menu("Stale"));
-        lv_obj_set_style_text_align(s_stale[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_text_align(s_stale[i], LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_set_style_text_color(s_stale[i], lv_color_hex(0xb9b2ca), 0);
         lv_obj_add_flag(s_stale[i], LV_OBJ_FLAG_HIDDEN);
         s_stale_visible[i] = false;
         s_dot[i] = lv_obj_create(grid);
         lv_obj_remove_style_all(s_dot[i]);
-        lv_obj_set_pos(s_dot[i], i % 2 ? 255 : 199, i / 2 ? 255 : 199);
-        lv_obj_set_size(s_dot[i], 12, 12);
+        lv_obj_set_pos(s_dot[i], x, y + 3);
+        lv_obj_set_size(s_dot[i], WORK_DOT_PX, WORK_DOT_PX);
         lv_obj_set_style_radius(s_dot[i], LV_RADIUS_CIRCLE, 0);
         lv_obj_set_style_bg_opa(s_dot[i], LV_OPA_COVER, 0);
         lv_obj_remove_flag(s_dot[i], LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         s_dot_color[i] = UINT32_MAX;
-        s_age[i] = label(grid, i % 2 ? 275 : 86, i / 2 ? 252 : 196, 106, &lv_font_montserrat_16);
-        lv_obj_set_style_text_align(s_age[i], i % 2 ? LV_TEXT_ALIGN_LEFT : LV_TEXT_ALIGN_RIGHT, 0);
+        s_age[i] = label(grid, x + WORK_AGE_OFFSET_X, y, WORK_AGE_W_FULL, &lv_font_montserrat_16);
+        lv_obj_set_height(s_age[i], lv_font_get_line_height(&lv_font_montserrat_16));
+        lv_label_set_long_mode(s_age[i], LV_LABEL_LONG_MODE_SCROLL_CIRCULAR);
+        lv_obj_set_style_text_align(s_age[i], LV_TEXT_ALIGN_LEFT, 0);
         lv_obj_set_style_text_color(s_age[i], lv_color_hex(0xb9b2ca), 0);
         lv_label_set_text(s_age[i], "");
     }
@@ -221,6 +258,7 @@ void muse_work_status_tick(void)
         const lv_font_t *font = muse_lang_label_font(title, &lv_font_montserrat_20);
         bool changed = strcmp(lv_label_get_text(s_title[i]), title) != 0;
         if (changed) {
+            lv_label_set_recolor(s_title[i], work_has_recolor(title));
             lv_obj_set_style_text_font(s_title[i], font, 0);
             lv_label_set_text(s_title[i], title);
         }
@@ -232,10 +270,9 @@ void muse_work_status_tick(void)
         bool show_stale = stale && (have || (!snapshot.count && i == 0));
         if (s_stale_visible[i] != show_stale || changed) {
             lv_obj_set_flag(s_stale[i], LV_OBJ_FLAG_HIDDEN, !show_stale);
-            lv_obj_set_y(s_title[i], (i / 2 ? 281 : 75) + (show_stale ? 23 : 0));
-            int height = show_stale ? 87 : 110;
+            lv_obj_set_width(s_age[i], show_stale ? WORK_AGE_W_STALE : WORK_AGE_W_FULL);
             int line = lv_font_get_line_height(font);
-            lv_obj_set_height(s_title[i], line > 0 && line <= height ? height - height % line : height);
+            lv_obj_set_height(s_title[i], line > 0 && line <= WORK_TITLE_H ? WORK_TITLE_H - WORK_TITLE_H % line : WORK_TITLE_H);
             s_stale_visible[i] = show_stale;
         }
         char age[24];

@@ -37,6 +37,20 @@ static uint32_t s_revision;
 static uint32_t s_epoch;   /* the account the copy shown is from (muse_review_snapshot_t.epoch) */
 static uint32_t s_withdrawn;   /* muse_review_snapshot_t.withdrawn when the copy shown was taken */
 static muse_latest_reply_font_t s_font_for;
+/* Alternating Montserrat 18 copies so each label gets a fresh font pointer
+ * and an outgoing reply keeps its fallback chain during the transition. */
+static lv_font_t s_body_fonts[2];
+static uint8_t s_body_font_slot;
+
+static const lv_font_t *body_font(const char *text)
+{
+    s_body_font_slot ^= 1;
+    lv_font_t *font = &s_body_fonts[s_body_font_slot];
+    *font = lv_font_montserrat_18;
+    const lv_font_t *fallback = s_font_for ? s_font_for(text) : NULL;
+    font->fallback = (fallback && fallback != &lv_font_montserrat_18) ? fallback : NULL;
+    return font;
+}
 #if LV_USE_SNAPSHOT
 static atomic_int s_bench_action;
 bool muse_latest_reply_bench(const char *command)
@@ -65,7 +79,7 @@ static void prepare_display(char *text, bool shortened)
     memcpy(text + end, "...", 4);
 }
 
-/* Keep the main screen's caption font and let LVGL measure the full label. */
+/* Let LVGL measure the full label in the body font. */
 static void layout_reply(void)
 {
     lv_obj_update_layout(s_scroll);
@@ -92,11 +106,11 @@ static void load_reply(void)
     s_withdrawn = snapshot.withdrawn;
     if (snapshot.available) {
         prepare_display(s_display, snapshot.shortened);
-        lv_obj_set_style_text_font(s_label, s_font_for(s_display), 0);
+        lv_obj_set_style_text_font(s_label, body_font(s_display), 0);
         lv_label_set_text_static(s_label, s_display);
     } else {
         const char *none = muse_lang_menu(snapshot.failed ? "Latest reply unavailable" : "No reply yet");
-        lv_obj_set_style_text_font(s_label, s_font_for(none), 0);
+        lv_obj_set_style_text_font(s_label, body_font(none), 0);
         lv_label_set_text(s_label, none);
     }
     lv_obj_add_flag(s_new, LV_OBJ_FLAG_HIDDEN);
@@ -147,7 +161,7 @@ static void new_reply_cb(lv_event_t *event)
     s_label = lv_label_create(s_scroll);
     lv_obj_set_width(s_label, 308);
     lv_label_set_long_mode(s_label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(s_label, s_font_for(s_display), 0);
+    lv_obj_set_style_text_font(s_label, body_font(s_display), 0);
     muse_theme_set_style_text_color(s_label, lv_color_hex(0xd8d2ff), 0);
     lv_obj_set_style_text_line_space(s_label, 6, 0);
     lv_obj_set_style_text_align(s_label, LV_TEXT_ALIGN_LEFT, 0);
@@ -181,7 +195,7 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
 
     lv_obj_t *title = lv_label_create(s_tile);
     lv_label_set_text(title, muse_lang_menu("LATEST REPLY"));
-    lv_obj_set_style_text_font(title, muse_lang_label_font(lv_label_get_text(title), &lv_font_unscii_16), 0);
+    lv_obj_set_style_text_font(title, muse_lang_label_font(lv_label_get_text(title), &lv_font_montserrat_18), 0);
     muse_theme_set_style_text_color(title, lv_color_hex(0x8b84a8), 0);
     lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 55);
 
@@ -200,11 +214,12 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
     s_label = lv_label_create(s_scroll);
     lv_obj_set_width(s_label, 308);
     lv_label_set_long_mode(s_label, LV_LABEL_LONG_WRAP);
-    lv_obj_set_style_text_font(s_label, s_font_for(muse_lang_menu("No reply yet")), 0);
+    const char *none = muse_lang_menu("No reply yet");
+    lv_obj_set_style_text_font(s_label, body_font(none), 0);
     muse_theme_set_style_text_color(s_label, lv_color_hex(0xd8d2ff), 0);
     lv_obj_set_style_text_line_space(s_label, 6, 0);
     lv_obj_set_style_text_align(s_label, LV_TEXT_ALIGN_LEFT, 0);
-    lv_label_set_text(s_label, muse_lang_menu("No reply yet"));
+    lv_label_set_text(s_label, none);
     lv_obj_remove_flag(s_label, LV_OBJ_FLAG_CLICKABLE);
 
 
@@ -216,7 +231,7 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
     lv_obj_set_style_shadow_width(s_new, 0, 0);
     lv_obj_t *new_label = lv_label_create(s_new);
     lv_label_set_text(new_label, muse_lang_menu("New reply"));
-    lv_obj_set_style_text_font(new_label, muse_lang_label_font(lv_label_get_text(new_label), &lv_font_unscii_16), 0);
+    lv_obj_set_style_text_font(new_label, muse_lang_label_font(lv_label_get_text(new_label), muse_lang_montserrat(&lv_font_montserrat_20)), 0);
     lv_obj_align(new_label, LV_ALIGN_CENTER, -16, 0);
     lv_obj_t *arrow = lv_label_create(s_new);
     lv_label_set_text(arrow, LV_SYMBOL_DOWN);
