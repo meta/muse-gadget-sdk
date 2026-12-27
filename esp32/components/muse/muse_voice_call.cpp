@@ -100,7 +100,8 @@ static const char *TAG = "muse_call";
 #define MIC_PIECE 320
 #define QUIET_STEP_US (1000000LL * MIC_PIECE / MUSE_VC_MIC_RATE)   /* one piece of quiet: 20 ms */
 #define LINES_PER_POLL 8
-#define EV_TEXT 72
+#define EV_TEXT 256
+#define CAPTION_PAGE_BYTES 240  /* a call caption page: fills a big screen's read box (the UI tail-trims overflow) */
 #if CONFIG_MUSE_REALTIME_VOICE_GREETING
 #define GREETING true
 #else
@@ -448,15 +449,18 @@ static void reveal_caption(int64_t now)
     s_caption_visible = end;
 }
 
-/* Find the next word boundary that fits the round speaker-on caption box. */
+/* Find the next word boundary that fits a caption page. The page is sized
+ * to fill a big screen's read box; smaller boxes tail-trim in the UI
+ * (live_caption_tail), so one budget serves every screen. At 32 bytes a
+ * page was one line of CJK or three of English on a 480 px panel. */
 static size_t caption_page_end(size_t from)
 {
     size_t end = s_caption_visible;
     if (from < s_caption_response && s_caption_response < end) end = s_caption_response;
-    if (end - from <= 32) return end;
-    size_t cut = from + 32;
+    if (end - from <= CAPTION_PAGE_BYTES) return end;
+    size_t cut = from + CAPTION_PAGE_BYTES;
     while (cut > from && (s_caption_text[cut] & 0xc0) == 0x80) --cut;
-    if (cut == from) cut = from + 32;   /* not UTF-8: cut at 32 bytes */
+    if (cut == from) cut = from + CAPTION_PAGE_BYTES;   /* not UTF-8: cut at the page size */
     size_t word = cut;
     while (word > from && s_caption_text[word] != ' ' && s_caption_text[word] != '\n') --word;
     return word > from ? word : cut;
@@ -476,7 +480,7 @@ static void pump_caption(int64_t now)
         if (from == s_caption_visible) return;
         end = caption_page_end(from);
     }
-    char phrase[33];
+    char phrase[CAPTION_PAGE_BYTES + 1];
     size_t n = end - from;
     memcpy(phrase, s_caption_text + from, n);
     phrase[n] = 0;
@@ -1077,6 +1081,16 @@ static void publish(void)
     if (!s_pending_gen && muse_vc_call_working(&s_call) &&
         (s_ptt || (!s_call.speaking && !s_call.awaiting_reply))) {
         st |= ST_WORKING;
+    }
+    /* Hands-free reply_done: no caller turn's reply is outstanding and no
+     * response is open. awaiting_reply clears on the awaited response's
+     * response.done (or a nothing-pending settlement); open_response covers
+     * a follow-up response after delegated work, whose turn never re-arms
+     * awaiting_reply. True before any reply too -- the voice task only
+     * consults it while a reply turn is on screen. */
+    if (!s_ptt && s_call.state == MUSE_VC_LIVE &&
+        !s_call.awaiting_reply && !s_call.open_response[0]) {
+        st |= ST_REPLY_DONE;
     }
     s_status.store((gen << 16) | st);
 }
@@ -2138,6 +2152,15 @@ extern "C" bool muse_voice_call_working(void)
 {
     uint32_t st;
     return s_inited && status_mine(&st) && !(st & ST_ENDED) && (st & ST_WORKING);
+}
+
+/* Hands-free: Muse finished the current reply (see publish). Generating
+ * done, not speaker drained: the caller combines it with its own audible
+ * check. False with no hands-free call live. */
+extern "C" bool muse_voice_call_reply_done(void)
+{
+    uint32_t st;
+    return s_inited && status_mine(&st) && !(st & ST_ENDED) && (st & ST_REPLY_DONE);
 }
 
 extern "C" void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *out)
