@@ -256,11 +256,17 @@ bool muse_clock_sntp_tick(bool wifi_connected)
 void muse_clock_get(int64_t *unix_ms, int16_t *offset_min, uint8_t *flags)
 {
     load();
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    *unix_ms = s_synced == SYNCED_MAGIC ? (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000 : INT64_MIN;
-    *offset_min = s_offset;
-    *flags = s_flags;
+    if (unix_ms) {
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        *unix_ms = s_synced == SYNCED_MAGIC ? (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000 : INT64_MIN;
+    }
+    if (offset_min) {
+        *offset_min = s_offset;
+    }
+    if (flags) {
+        *flags = s_flags;
+    }
 }
 
 bool muse_clock_local(struct tm *out)

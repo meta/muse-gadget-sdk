@@ -247,6 +247,70 @@ int main(void) {
         self.assertIn("Asia/Bangkok", doc)
         self.assertIn("420", doc)
 
+    def test_clock_get_allows_null_outputs(self):
+        clock_src = (ROOT / "components/muse/muse_clock.c").read_text()
+        func = clock_src[
+            clock_src.index("void muse_clock_get("):clock_src.index("bool muse_clock_local(")
+        ]
+
+        code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <sys/time.h>
+
+#define SYNCED_MAGIC 0x434C4B53u
+
+static uint32_t s_synced;
+static int16_t s_offset = 420;
+static uint8_t s_flags = 1;
+static int s_load_calls;
+static struct timeval s_fake_tv = { .tv_sec = 1798374960, .tv_usec = 123000 };
+
+static void load(void) { s_load_calls++; }
+static int fake_gettimeofday(struct timeval *tv, void *tz) {
+    (void)tz;
+    *tv = s_fake_tv;
+    return 0;
+}
+#define gettimeofday fake_gettimeofday
+''' + func + r'''
+int main(void) {
+    int64_t ms = 0;
+    int16_t off = -1;
+    uint8_t fl = 0xff;
+
+    /* Exact offline-note caller pattern: muse_clock_get(&unix_ms, NULL, NULL). */
+    s_synced = 0;
+    muse_clock_get(&ms, NULL, NULL);
+    assert(ms == INT64_MIN);
+    assert(s_load_calls == 1);
+
+    s_synced = SYNCED_MAGIC;
+    muse_clock_get(&ms, NULL, NULL);
+    assert(ms == 1798374960123LL);
+
+    muse_clock_get(NULL, &off, NULL);
+    assert(off == 420);
+
+    muse_clock_get(NULL, NULL, &fl);
+    assert(fl == 1);
+
+    muse_clock_get(NULL, NULL, NULL);
+
+    ms = 0; off = -1; fl = 0xff;
+    muse_clock_get(&ms, &off, &fl);
+    assert(ms == 1798374960123LL && off == 420 && fl == 1);
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / "t.c"
+            exe = Path(tmp) / "t"
+            src.write_text(code)
+            cc = shlex.split(os.environ.get("CC", "cc"))
+            subprocess.run(cc + ["-Wall", "-Wextra", "-Werror", str(src), "-o", str(exe)], check=True)
+            subprocess.run([str(exe)], check=True)
+
 
 if __name__ == "__main__":
     unittest.main()
