@@ -200,7 +200,7 @@ class AvatarMatte(unittest.TestCase):
                          [MUSE/'muse_avatar_matte.c',MUSE/'muse_pixel_art.c'],
                          '#define CONFIG_MUSE_AVATAR_WHITE_MATTE 1\n#define CONFIG_MUSE_PIXEL_AVATAR 1\n#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n')
 
-    def test_s3_18_refresh_rechecks_internal_ram_after_parking_a_clip(self):
+    def test_waveshare_refresh_rechecks_internal_ram_after_parking_a_clip(self):
         source=(ROOT/'main/avatar_sync.c').read_text()
         body='\n'.join(function(source, name) for name in
                        ('static bool busy_with_reserve(', 'static bool busy(', 'static bool begin_refresh('))
@@ -256,7 +256,9 @@ int main(void) {
     asleep=true;assert(!begin_refresh(&next) && !held);
 }
 """
-        self.compile_run(code)
+        for board in ("18", "175", "175C"):
+            with self.subTest(board=board):
+                self.compile_run(code.replace("WAVESHARE_S3_18", "WAVESHARE_S3_" + board))
 
     def test_actual_cache_load_backoff_is_not_marked_done_after_failure(self):
         source=(ROOT/'main/avatar_sync.c').read_text()
