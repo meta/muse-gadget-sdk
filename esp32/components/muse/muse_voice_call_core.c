@@ -1048,7 +1048,7 @@ void muse_vc_call_init(muse_vc_call_t *c, const muse_vc_limits_t *limits, muse_v
     memset(turns, 0, sizeof(*turns));
 }
 
-void muse_vc_call_begin(muse_vc_call_t *c, const char *call_id, int64_t now_us)
+void muse_vc_call_begin(muse_vc_call_t *c, const char *call_id, const char *thread_id, int64_t now_us)
 {
     muse_vc_limits_t limits = c->limits;
     muse_vc_turns_t *turns = c->turns;
@@ -1057,6 +1057,7 @@ void muse_vc_call_begin(muse_vc_call_t *c, const char *call_id, int64_t now_us)
     c->turns = turns;
     memset(turns, 0, sizeof(*turns));
     snprintf(c->call_id, sizeof(c->call_id), "%s", call_id);
+    snprintf(c->thread_id, sizeof(c->thread_id), "%s", thread_id ? thread_id : "");
     c->state = MUSE_VC_OPENING;
     c->start_us = now_us;
     c->media_open = true;
@@ -1733,14 +1734,19 @@ uint32_t muse_vc_call_event(muse_vc_call_t *c, const muse_vc_event_t *ev, int64_
         }
         /* The readiness fence: this call's exact id and a session id, or the
          * call fails. A thread id is optional (the primary thread), but one
-         * that's there has to be whole. */
-        char id[MUSE_VC_CALL_ID_MAX];
+         * that's there has to be whole, and a call that asked for a thread
+         * (c->thread_id, from muse_vc_call_begin) needs that exact one named:
+         * another thread, or none, isn't the chat it was placed in. A failed
+         * fence keeps the thread asked for, for the end-call. */
+        char id[MUSE_VC_CALL_ID_MAX], session[MUSE_VC_ID_MAX], thread[MUSE_VC_ID_MAX] = "";
         if (!take_id(ev->call_id, id, sizeof(id)) || strcmp(id, c->call_id) != 0 ||
-            !take_id(ev->session_id, c->session_id, sizeof(c->session_id)) ||
-            (ev->thread_id.p && !take_id(ev->thread_id, c->thread_id, sizeof(c->thread_id)))) {
-            c->session_id[0] = c->thread_id[0] = '\0';
+            !take_id(ev->session_id, session, sizeof(session)) ||
+            (ev->thread_id.p && !take_id(ev->thread_id, thread, sizeof(thread))) ||
+            (c->thread_id[0] && strcmp(thread, c->thread_id) != 0)) {
             return muse_vc_call_hang_up(c, MUSE_VC_END_FAILED, now_us);
         }
+        snprintf(c->session_id, sizeof(c->session_id), "%s", session);
+        snprintf(c->thread_id, sizeof(c->thread_id), "%s", thread);
         c->state = MUSE_VC_LIVE;
         c->live_us = c->activity_us = now_us;
         return MUSE_VC_ACT_READY;

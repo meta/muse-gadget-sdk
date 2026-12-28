@@ -447,7 +447,7 @@ class VoiceCallSession(unittest.TestCase):
              'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop',
              'device_barge_in_hold_unnamed', 'ptt_input_suppressed', 'ptt_input_suppressed_other',
              'hands_free_input_suppressed', 'ptt_gate_dropped', 'suppressed_turns',
-             'suppressed_before_turn', 'ptt_stale_say_again', 'suppressed_flood_keeps_alias']
+             'suppressed_before_turn', 'ptt_stale_say_again', 'suppressed_flood_keeps_alias', 'thread_identity']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -751,7 +751,7 @@ class VoiceCallSession(unittest.TestCase):
             self.assertEqual(record['proactive_greeting_enabled'], want)
 
     def test_thread_id_hook(self):
-        # A selected side chat (muse_voice_call_thread_id()) is sent as thread_id at admission; empty omits it.
+        # A selected side chat (muse_session_call_thread_id()) is sent as thread_id at admission; empty omits it.
         side = '00000000-0000-4000-8000-000000000002'
         media = self.run_case('happy', env={'HARNESS_THREAD_ID': side})[0]
         record = json.loads(media['body'].splitlines()[0])
@@ -1045,6 +1045,9 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_nothing_plays_or_uploads_before_exact_readiness(self):
         self.run_case('pre_ready_identity')
+
+    def test_a_side_chat_call_goes_live_only_on_a_readiness_naming_that_chat(self):
+        self.run_case('thread_identity')
 
     def test_hang_up_drops_a_partial_append(self):
         self.run_case('mute_partial')

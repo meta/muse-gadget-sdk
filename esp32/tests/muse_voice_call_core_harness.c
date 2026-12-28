@@ -312,8 +312,7 @@ static int mode_endcall(const char *id, const char *thread, long long wall_ms, l
     static const muse_vc_limits_t limits = { 1, 1, 1, 1, 1, 1 };
     muse_vc_call_t c;
     muse_vc_call_init(&c, &limits, &s_turns);
-    muse_vc_call_begin(&c, id, 1000000);
-    snprintf(c.thread_id, sizeof(c.thread_id), "%s", thread);
+    muse_vc_call_begin(&c, id, thread, 1000000);
     char out[MUSE_VC_END_CALL_MAX];
     if (!muse_vc_end_call_body(&c, wall_ms, 1000000 + elapsed_ms * 1000, out, sizeof(out))) {
         printf("!toolong\n");
@@ -370,7 +369,7 @@ static uint32_t feed(muse_vc_call_t *c, const char *json, int64_t now)
 static void go_live(muse_vc_call_t *c, int64_t *now)
 {
     muse_vc_call_init(c, &LIMITS, &s_turns);
-    muse_vc_call_begin(c, "11111111-2222-4333-8444-555555555555", *now);
+    muse_vc_call_begin(c, "11111111-2222-4333-8444-555555555555", NULL, *now);
     assert(c->state == MUSE_VC_OPENING && c->media_open && c->end_call_needed);
     assert(muse_vc_call_head(c, 200, *now += 1000) == 0 && c->state == MUSE_VC_CONNECTING);
     assert(feed(c, "{\"type\":\"session.created\",\"event_id\":\"e\"}", *now) == 0);
@@ -449,7 +448,7 @@ static void unit_lifecycle(void)
 
     /* Rejected before the head (HTTP 403): end-call anyway, no reset (the stream is gone). */
     muse_vc_call_init(&c, &LIMITS, &s_turns);
-    muse_vc_call_begin(&c, "id", now);
+    muse_vc_call_begin(&c, "id", NULL, now);
     acts = muse_vc_call_media_end(&c, false, 403, now);
     assert(c.reason == MUSE_VC_END_REJECTED && c.http_status == 403 && acts == MUSE_VC_ACT_END_CALL);
     finish(&c, acts, &now, log, sizeof(log));
@@ -457,7 +456,7 @@ static void unit_lifecycle(void)
 
     /* A stream dropped before any head: no phantom call either side. */
     muse_vc_call_init(&c, &LIMITS, &s_turns);
-    muse_vc_call_begin(&c, "id", now);
+    muse_vc_call_begin(&c, "id", NULL, now);
     acts = muse_vc_call_media_end(&c, false, 0, now);
     assert(c.reason == MUSE_VC_END_FAILED && (acts & MUSE_VC_ACT_END_CALL) && !(acts & MUSE_VC_ACT_RESET_MEDIA));
     finish(&c, acts, &now, log, sizeof(log));
@@ -466,7 +465,7 @@ static void unit_lifecycle(void)
     /* Before the call is live an error event fails it (reset + end-call). Once
      * live, only session_dead does; others are advisory. */
     muse_vc_call_init(&c, &LIMITS, &s_turns);
-    muse_vc_call_begin(&c, "id", now);
+    muse_vc_call_begin(&c, "id", NULL, now);
     muse_vc_call_head(&c, 200, now);
     acts = feed(&c, "{\"type\":\"error\",\"error\":{\"type\":\"backend_unavailable\",\"message\":\"m\"}}", now);
     assert(acts == (MUSE_VC_ACT_RESET_MEDIA | MUSE_VC_ACT_END_CALL) && c.reason == MUSE_VC_END_FAILED);
@@ -508,7 +507,7 @@ static void unit_lifecycle(void)
     };
     for (size_t i = 0; i < sizeof(bad_sessions) / sizeof(bad_sessions[0]); i++) {
         muse_vc_call_init(&c, &LIMITS, &s_turns);
-        muse_vc_call_begin(&c, "11111111-2222-4333-8444-555555555555", now);
+        muse_vc_call_begin(&c, "11111111-2222-4333-8444-555555555555", NULL, now);
         muse_vc_call_head(&c, 200, now);
         acts = feed(&c, bad_sessions[i], now);
         assert(!(acts & MUSE_VC_ACT_READY) && c.state == MUSE_VC_ENDING && c.reason == MUSE_VC_END_FAILED);
@@ -516,7 +515,7 @@ static void unit_lifecycle(void)
     }
     /* No thread id is fine (the primary thread). */
     muse_vc_call_init(&c, &LIMITS, &s_turns);
-    muse_vc_call_begin(&c, "id-1", now);
+    muse_vc_call_begin(&c, "id-1", NULL, now);
     muse_vc_call_head(&c, 200, now);
     assert(feed(&c, "{\"type\":\"hatch.voice.session\",\"call_id\":\"id-1\",\"session_id\":\"s\"}", now) ==
            MUSE_VC_ACT_READY && c.thread_id[0] == '\0');
@@ -704,12 +703,12 @@ static void unit_lifecycle(void)
 
     /* No head in time: reset the media, end-call. No session in time: the same. */
     muse_vc_call_init(&c, &LIMITS, &s_turns);
-    muse_vc_call_begin(&c, "id", now);
+    muse_vc_call_begin(&c, "id", NULL, now);
     assert(muse_vc_call_poll(&c, now + LIMITS.open_us) == 0);
     acts = muse_vc_call_poll(&c, now + LIMITS.open_us + 1);
     assert(acts == (MUSE_VC_ACT_RESET_MEDIA | MUSE_VC_ACT_END_CALL) && c.reason == MUSE_VC_END_NO_ANSWER);
     muse_vc_call_init(&c, &LIMITS, &s_turns);
-    muse_vc_call_begin(&c, "id", now);
+    muse_vc_call_begin(&c, "id", NULL, now);
     muse_vc_call_head(&c, 200, now);
     acts = muse_vc_call_poll(&c, now + LIMITS.ready_us + 1);
     assert(acts == (MUSE_VC_ACT_RESET_MEDIA | MUSE_VC_ACT_END_CALL) && c.reason == MUSE_VC_END_NO_ANSWER);
@@ -764,7 +763,7 @@ static void unit_lifecycle(void)
 
     /* A session for another call fails this one; it never goes live. */
     muse_vc_call_init(&c, &LIMITS, &s_turns);
-    muse_vc_call_begin(&c, "mine", now);
+    muse_vc_call_begin(&c, "mine", NULL, now);
     muse_vc_call_head(&c, 200, now);
     acts = feed(&c, "{\"type\":\"hatch.voice.session\",\"call_id\":\"theirs\",\"session_id\":\"s\"}", now);
     assert(!(acts & MUSE_VC_ACT_READY) && c.reason == MUSE_VC_END_FAILED);
