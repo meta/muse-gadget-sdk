@@ -22,7 +22,7 @@ class LatestReplyFontsTest(unittest.TestCase):
         self.assertIn("lv_font_montserrat_20", src)
         self.assertIn("#define REPLY_TITLE_Y       44", src)
         self.assertIn("#define REPLY_SCROLL_W      330", src)
-        self.assertIn("#define REPLY_SCROLL_H      296", src)
+        self.assertIn("#define REPLY_SCROLL_H      314", src)
         self.assertIn("#define REPLY_SCROLL_Y      82", src)
         self.assertIn("#define REPLY_SCROLL_PAD    4", src)
         self.assertIn("#define REPLY_LABEL_W       (REPLY_SCROLL_W - 2 * REPLY_SCROLL_PAD - 4)", src)
@@ -33,15 +33,21 @@ class LatestReplyFontsTest(unittest.TestCase):
         self.assertIn("lv_color_hex(0x8b84a8)", src)
         self.assertIn("#define REPLY_PILL_Y        386", src)
         self.assertIn("#define REPLY_PILL_H        40", src)
-        self.assertIn("#define REPLY_DONE_ALONE_W  120", src)
-        self.assertIn("#define REPLY_NEW_W         152", src)
-        self.assertIn("#define REPLY_DONE_SBS_W    86", src)
+        self.assertIn("#define REPLY_NEW_W         160", src)
+        self.assertIn("#define REPLY_NEW_EXT_CLICK 10", src)
+        self.assertNotIn("s_done", src)
+        self.assertNotIn("done_cb", src)
+        self.assertNotIn("REPLY_DONE_", src)
+        self.assertNotIn('"Done"', src)
+        self.assertIn("LV_STATE_PRESSED", src)
+        self.assertIn("lv_obj_set_ext_click_area(s_new, REPLY_NEW_EXT_CLICK);", src)
+        self.assertIn("lv_obj_move_foreground(s_new);", src)
+        self.assertIn("LV_OBJ_FLAG_SCROLL_CHAIN_VER", src)
         self.assertIn("lv_color_hex(0xa77dff)", src)
-        self.assertIn("lv_color_hex(0x2e2552)", src)
-        self.assertIn("lv_color_hex(0xf2efff)", src)
+        self.assertIn("lv_color_hex(0x8a5cf6)", src)
         self.assertIn("lv_obj_align(new_label, LV_ALIGN_CENTER, -12, 0);", src)
         self.assertIn("lv_obj_align(arrow, LV_ALIGN_CENTER, 54, 0);", src)
-        self.assertIn("muse_ui_jump_face();", src)
+        self.assertNotIn("muse_ui_jump_face();", src)
         self.assertNotIn("s_previous_display", src)
         self.assertNotIn("s_transition", src)
         self.assertNotIn("lv_anim_start", src)
@@ -87,6 +93,9 @@ static const lv_font_t fake_caption_latin = { 103, 16, 2, 1030, NULL };
 #define LV_SYMBOL_DOWN "\xef\x81\xb8"
 #define LV_OBJ_FLAG_HIDDEN 1
 #define LV_OBJ_FLAG_CLICKABLE 2
+#define LV_OBJ_FLAG_SCROLL_CHAIN_VER 8
+#define LV_OBJ_FLAG_SCROLL_ON_FOCUS 16
+#define LV_STATE_PRESSED 32
 #define LV_DIR_RIGHT 1
 #define LV_DIR_VER 2
 #define LV_OPA_30 76
@@ -112,8 +121,8 @@ static const lv_font_t fake_caption_latin = { 103, 16, 2, 1030, NULL };
 #include "muse_reply_pop.h"
 
 typedef struct lv_obj_t {
-    int x, y, w, h, align, line_space, text_align, radius, shadow_w, opa, pad;
-    uint32_t bg_color, text_color, flags;
+    int x, y, w, h, align, line_space, text_align, radius, shadow_w, opa, pad, ext_click, fg_count;
+    uint32_t bg_color, bg_color_pressed, text_color, flags;
     const lv_font_t *font;
     char text[MUSE_REVIEW_ENTRY_CAP];
     bool deleted;
@@ -143,15 +152,13 @@ typedef struct {
 static lv_obj_t objs[32];
 static unsigned obj_count;
 static lv_obj_t *last_tile_set;
-static int jump_face_calls;
 static lv_obj_t *new_obj(void) { assert(obj_count < 32); return &objs[obj_count++]; }
 static lv_obj_t *lv_tileview_add_tile(lv_obj_t *tv, int c, int r, int d) { (void)c; (void)r; (void)d; lv_obj_t *o = new_obj(); o->parent = tv; return o; }
 static lv_obj_t *lv_obj_get_parent(lv_obj_t *o) { return o ? o->parent : NULL; }
 static void lv_tileview_set_tile(lv_obj_t *tv, lv_obj_t *t, int anim) { (void)tv; (void)anim; last_tile_set = t; }
-static void muse_ui_jump_face(void) { jump_face_calls++; }
 static lv_obj_t *lv_label_create(lv_obj_t *p) { (void)p; return new_obj(); }
 static lv_obj_t *lv_obj_create(lv_obj_t *p) { (void)p; return new_obj(); }
-static lv_obj_t *lv_button_create(lv_obj_t *p) { (void)p; return new_obj(); }
+static lv_obj_t *lv_button_create(lv_obj_t *p) { (void)p; lv_obj_t *o = new_obj(); o->flags = LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLL_CHAIN_VER | LV_OBJ_FLAG_SCROLL_ON_FOCUS; return o; }
 static void lv_obj_remove_style_all(lv_obj_t *o) { (void)o; }
 static void lv_obj_set_size(lv_obj_t *o, int w, int h) { o->w = w; o->h = h; }
 static void lv_obj_set_width(lv_obj_t *o, int w) { o->w = w; }
@@ -170,6 +177,8 @@ static void lv_obj_set_style_pad_all(lv_obj_t *o, int p, int part) { (void)part;
 static void lv_obj_set_style_width(lv_obj_t *o, int w, int part) { (void)o; (void)w; (void)part; }
 static void lv_obj_set_style_radius(lv_obj_t *o, int r, int part) { (void)part; o->radius = r; }
 static void lv_obj_set_style_shadow_width(lv_obj_t *o, int w, int part) { (void)part; o->shadow_w = w; }
+static void lv_obj_set_ext_click_area(lv_obj_t *o, int px) { o->ext_click = px; }
+static void lv_obj_move_foreground(lv_obj_t *o) { o->fg_count++; }
 static void lv_obj_set_style_text_font(lv_obj_t *o, const lv_font_t *f, int part) { (void)part; o->font = f; }
 static void lv_obj_set_style_text_line_space(lv_obj_t *o, int s, int part) { (void)part; o->line_space = s; }
 static void lv_obj_set_style_text_align(lv_obj_t *o, int a, int part) { (void)part; o->text_align = a; }
@@ -180,7 +189,10 @@ static const char *lv_label_get_text(lv_obj_t *o) { return o->text; }
 static void lv_label_set_long_mode(lv_obj_t *o, int m) { (void)o; (void)m; }
 static uint32_t lv_color_black(void) { return 0; }
 static uint32_t lv_color_hex(uint32_t c) { return c; }
-static void muse_theme_set_style_bg_color(lv_obj_t *o, uint32_t c, int part) { (void)part; o->bg_color = c; }
+static void muse_theme_set_style_bg_color(lv_obj_t *o, uint32_t c, int part) {
+    if (part == LV_STATE_PRESSED) o->bg_color_pressed = c;
+    else o->bg_color = c;
+}
 static void muse_theme_set_style_text_color(lv_obj_t *o, uint32_t c, int part) { (void)part; o->text_color = c; }
 static void *heap_caps_malloc(size_t n, uint32_t caps);
 
@@ -256,12 +268,13 @@ int main(void) {
     muse_latest_reply_build(&tv, fake_font_for);
 
     /* Object order: 0 tile, 1 title, 2 scroll, 3..21 labels/dividers (10+9),
-     * 22 new pill, 23 new_label, 24 arrow, 25 done pill, 26 done_label. */
+     * 22 new pill, 23 new_label, 24 arrow. No Done pill. */
+    assert(obj_count == 25);
     assert(objs[1].font == &lv_font_montserrat_18);
     assert(objs[1].text_color == 0x8b84a8);
     assert(objs[1].align == LV_ALIGN_TOP_MID && objs[1].y == 44);
 
-    assert(objs[2].w == 330 && objs[2].h == 296);
+    assert(objs[2].w == 330 && objs[2].h == 314);
     assert(objs[2].align == LV_ALIGN_TOP_MID && objs[2].y == 82);
 
     assert_body_font(s_labels[0]->font, &fake_caption_default);
@@ -274,21 +287,20 @@ int main(void) {
         assert(s_dividers[i]->w == 318 && s_dividers[i]->h == REPLY_DIVIDER_H);
     }
 
-    /* Hidden New pill: Done alone centered at y=386, 120x40. */
+    /* New pill hidden initially, configured for reliable taps. */
     assert(objs[22].flags & LV_OBJ_FLAG_HIDDEN);
-    assert(objs[22].bg_color == 0xa77dff && objs[22].radius == 20);
+    assert(objs[22].flags & LV_OBJ_FLAG_CLICKABLE);
+    assert(!(objs[22].flags & (LV_OBJ_FLAG_SCROLL_CHAIN_VER | LV_OBJ_FLAG_SCROLL_ON_FOCUS)));
+    assert(objs[22].ext_click == REPLY_NEW_EXT_CLICK);
+    assert(objs[22].bg_color == 0xa77dff && objs[22].bg_color_pressed == 0x8a5cf6 && objs[22].radius == 20);
     assert(objs[23].font == &lv_font_montserrat_20 && objs[23].x == -12);
     assert(objs[24].font == &lv_font_montserrat_20 && objs[24].x == 54);
-    assert(objs[25].w == 120 && objs[25].h == 40 && objs[25].y == 386 && objs[25].x == 0);
-    assert(objs[25].bg_color == 0x2e2552 && objs[25].radius == 20);
-    assert(objs[26].font == &lv_font_montserrat_20 && objs[26].text_color == 0xf2efff);
 
-    /* Side-by-side layout when New reply is visible: no overlap, symmetric around x=0. */
+    /* Shown New reply pill sits alone, centered at y=386, 160x40, raised above scroll. */
     set_new_pill_visible(true);
     assert(!(objs[22].flags & LV_OBJ_FLAG_HIDDEN));
-    assert(objs[22].w == 152 && objs[22].h == 40 && objs[22].x == -47 && objs[22].y == 386);
-    assert(objs[25].w == 86 && objs[25].h == 40 && objs[25].x == 80 && objs[25].y == 386);
-    assert((objs[22].x + objs[22].w / 2) + 8 == (objs[25].x - objs[25].w / 2));
+    assert(objs[22].w == 160 && objs[22].h == 40 && objs[22].x == 0 && objs[22].y == 386);
+    assert(objs[22].fg_count >= 1);
     set_new_pill_visible(false);
 
     /* Three simultaneous entries keep independent font fallbacks and symmetric dividers. */
@@ -318,10 +330,12 @@ int main(void) {
         assert((s_dividers[i]->flags & LV_OBJ_FLAG_HIDDEN) && s_dividers[i]->y == 0);
     }
 
-    /* Dismiss button calls muse_ui_jump_face and marks turn seen. */
-    done_cb(NULL);
-    assert(jump_face_calls == 1);
-    assert(muse_reply_pop_is_seen(&s_pop_state, 7, 1));
+    /* Leaving Latest Reply (swipe exit) marks both shown turn and any newer arrived turn seen. */
+    mock_snap.turn = 11;
+    mock_snap.revision = 100;
+    muse_latest_reply_set_visible(false);
+    assert(muse_reply_pop_is_seen(&s_pop_state, 11, 1));
+    muse_latest_reply_set_visible(true);
 
     /* Shrinking from 10 entries to 3 (and to empty) resets hidden labels/dividers to y=0. */
     mock_count = MUSE_REVIEW_HISTORY_MAX;
@@ -379,9 +393,9 @@ int main(void) {
     assert(!(s_dividers[0]->flags & LV_OBJ_FLAG_HIDDEN));
     assert(s_labels[2]->flags & LV_OBJ_FLAG_HIDDEN);
 
-    /* Same turn growing after dismiss does not re-pop. */
-    done_cb(NULL);
+    /* Same turn growing after swipe exit does not re-pop. */
     muse_latest_reply_set_visible(false);
+    assert(muse_reply_pop_is_seen(&s_pop_state, 8, 1));
     last_tile_set = NULL;
     memset(mock_texts[0], 'y', 140);
     mock_texts[0][140] = '\0';

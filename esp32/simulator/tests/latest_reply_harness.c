@@ -133,7 +133,7 @@ int main(int argc, char **argv)
     assert(!strcmp(lv_label_get_text(s_label), answer));
     lv_area_t area;
     lv_obj_get_coords(s_scroll, &area);
-    assert(area.x1 >= 68 && area.x2 <= 398 && area.y1 >= 80 && area.y2 <= 382);
+    assert(area.x1 >= 68 && area.x2 <= 398 && area.y1 >= 80 && area.y2 <= 400);
     assert(lv_obj_get_scroll_bottom(s_scroll) > 0);
     const lv_font_t *reply_font = lv_obj_get_style_text_font(s_label, 0);
     assert(reply_font != &lv_font_montserrat_18);
@@ -141,9 +141,9 @@ int main(int argc, char **argv)
     assert(reply_font->line_height == lv_font_montserrat_18.line_height);
     assert(reply_font->fallback == caption_font());
     assert(lv_obj_get_style_text_font(lv_obj_get_child(s_tile, 0), 0) == &lv_font_montserrat_18);
+    assert(lv_obj_get_child_count(s_tile) == 3); /* title, scroll, new pill (no Done) */
     assert(lv_obj_get_style_text_font(lv_obj_get_child(s_new, 0), 0) == &lv_font_montserrat_20);
     assert(lv_obj_get_style_text_font(lv_obj_get_child(s_new, 1), 0) == &lv_font_montserrat_20);
-    assert(lv_obj_get_style_text_font(lv_obj_get_child(s_done, 0), 0) == &lv_font_montserrat_20);
     assert(lv_obj_get_width(s_label) == REPLY_LABEL_W);
     assert(lv_obj_get_width(s_dividers[0]) == REPLY_LABEL_W);
     assert(lv_obj_get_style_transform_scale_x(s_label, 0) == 256);
@@ -189,7 +189,23 @@ int main(int argc, char **argv)
     assert(lv_obj_get_scroll_y(s_scroll) == scroll);
     assert(!lv_obj_has_flag(s_new, LV_OBJ_FLAG_HIDDEN));
     if (argc > 1) screenshot(argv[1]);
-    lv_obj_send_event(s_new, LV_EVENT_CLICKED, NULL);
+    /* Verify a real pointer tap (with small thumb jitter) fires new_reply_cb. */
+    lv_area_t new_box;
+    lv_obj_get_coords(s_new, &new_box);
+    pointer.x = (new_box.x1 + new_box.x2) / 2;
+    pointer.y = (new_box.y1 + new_box.y2) / 2;
+    pointer_down = true;
+    sim_time_advance_us(20000);
+    lv_indev_read(s_indev);
+    lv_timer_handler();
+    pointer.y += 5; /* small jitter inside scroll_limit/ext_click_area */
+    sim_time_advance_us(30000);
+    lv_indev_read(s_indev);
+    lv_timer_handler();
+    pointer_down = false;
+    sim_time_advance_us(20000);
+    lv_indev_read(s_indev);
+    lv_timer_handler();
     assert(!strcmp(lv_label_get_text(s_label), "A new answer\n\nSecond paragraph."));
     assert(s_shown_count == 2);
     assert(!strcmp(lv_label_get_text(s_labels[1]), answer));
@@ -294,7 +310,14 @@ int main(int argc, char **argv)
     assert(!strcmp(lv_label_get_text(s_labels[0]), long_pop));
     assert(strstr(lv_label_get_text(s_labels[1]), "Newest reply") != NULL);
     assert(lv_obj_get_scroll_y(s_scroll) == 0);
-    lv_obj_send_event(s_done, LV_EVENT_CLICKED, NULL);
+    /* Swipe right from Latest Reply exits cleanly and marks the shown turn seen. */
+    uint32_t popped_turn = s_turn;
+    uint32_t popped_epoch = s_epoch;
+    swipe(100, 220, 350, 220);
+    assert(lv_tileview_get_tile_active(s_tv) == s_status);
+    assert(!s_visible);
+    assert(muse_reply_pop_is_seen(&s_pop_state, popped_turn, popped_epoch));
+    lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
     assert(lv_tileview_get_tile_active(s_tv) == s_face);
     /* Snapshot copies must never mix two answers during a concurrent store. */
     memset(concurrent_text, 'a', sizeof(concurrent_text) - 1);

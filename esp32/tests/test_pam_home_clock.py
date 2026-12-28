@@ -181,6 +181,8 @@ int main(void) {
         # Avatar canvas is flush with the bottom of the 466 px round screen (zero gutter).
         self.assertIn("s_big_y = (s_h - s_canvas_px) / 2;", ui)
         self.assertIn("lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);", ui)
+        self.assertIn("muse_avatar_blit_alpha_cover(", ui)
+        self.assertIn("#if !CONFIG_MUSE_AVATAR_FULL_BLEED\n    move_muse(", ui)
         self.assertIn("muse_font_digits_40", ui)
         s_h, s_canvas_px = 466, 384
         s_big_y = (s_h - s_canvas_px) // 2

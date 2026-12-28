@@ -4236,8 +4236,8 @@ static void build_pam_apps_page(lv_obj_t *tile);
 static void build_pam_calc_page(lv_obj_t *tile);
 static void build_pam_curr_page(lv_obj_t *tile);
 static const page_t APPS = { &s_pam_apps, build_pam_apps_page, NULL };
-static const page_t CALC = { &s_pam_calc, build_pam_calc_page, &APPS };
-static const page_t CURRENCY = { &s_pam_curr, build_pam_curr_page, &APPS };
+static const page_t CALC = { &s_pam_calc, build_pam_calc_page, NULL };
+static const page_t CURRENCY = { &s_pam_curr, build_pam_curr_page, NULL };
 static void on_open_pam_calc(lv_event_t *e) { (void)e; open_page(&CALC); }
 static void on_open_pam_curr(lv_event_t *e) { (void)e; open_page(&CURRENCY); }
 static void build_pam_apps_page(lv_obj_t *tile)
@@ -4399,8 +4399,18 @@ static lv_obj_t *hc_create_icon(lv_obj_t *parent, muse_icon_t icon, const char *
         return img;
     }
     lv_obj_t *l = lv_label_create(parent);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_20, 0);
+    const lv_font_t *font = &lv_font_montserrat_20;
+#if LV_FONT_MONTSERRAT_28
+    if (icon == MUSE_ICON_COUNT) {
+        font = &lv_font_montserrat_28;
+    }
+#endif
+    lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    if (icon == MUSE_ICON_COUNT) {
+        lv_obj_set_style_pad_ver(l, 6, 0);
+    }
     lv_obj_remove_flag(l, LV_OBJ_FLAG_CLICKABLE);
     lv_label_set_text(l, fallback_sym && fallback_sym[0] ? fallback_sym : muse_icon_symbol(icon));
     return l;
@@ -4592,8 +4602,10 @@ static void build_home_honeycomb(lv_obj_t *tile)
                             NULL, on_apps, NULL);
     lv_obj_set_flag(s_home_apps, LV_OBJ_FLAG_HIDDEN, !muse_settings_apps_on());
 #elif CONFIG_MUSE_PAM_BUILTIN_APPS
-    hc_bubble(MUSE_ICON_APPS, LV_SYMBOL_LIST, MUSE_HC_COLOR_APPS, "Apps",
-              NULL, on_nav, (void *)&APPS);
+    hc_bubble(MUSE_ICON_COUNT, "( )", MUSE_HC_COLOR_CALCULATOR, "Calculator",
+              NULL, on_nav, (void *)&CALC);
+    hc_bubble(MUSE_ICON_COUNT, "FX", MUSE_HC_COLOR_CURRENCY, "Currency",
+              NULL, on_nav, (void *)&CURRENCY);
 #endif
 #if CONFIG_MUSE_VIDEO
     if (muse_video_supported()) {
@@ -5047,7 +5059,6 @@ void muse_settings_ui_open(const char *name)
     }
 #if CONFIG_MUSE_PAM_BUILTIN_APPS && !CONFIG_MUSE_APP_VIEW
     if (!strcmp(name, "calculator") || !strcmp(name, "currency")) {
-        open_page(&APPS);
         open_page(name[1] == 'a' ? &CALC : &CURRENCY);
         return;
     }

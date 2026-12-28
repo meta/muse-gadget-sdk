@@ -295,6 +295,8 @@ int main(void) {
             "POWER": "0xef4444",
             "RESTART": "0xf97316",
             "DEVELOPER": "0x334155",
+            "CALCULATOR": "0x4f46e5",
+            "CURRENCY": "0x047857",
         }
         for key, hexval in expected_colors.items():
             self.assertIn(f"#define MUSE_HC_COLOR_{key}", hc)
@@ -326,8 +328,35 @@ int main(void) {
 
         # Verify row-wise item priority order matches the 3/2 spec.
         # CONFIG_MUSE_PAM_BUILTIN_APPS sits in an #elif branch of
-        # CONFIG_MUSE_APP_VIEW so the two "Apps" bubbles never collide.
+        # CONFIG_MUSE_APP_VIEW so Calculator/Currency replace Apps directly.
         self.assertIn("#elif CONFIG_MUSE_PAM_BUILTIN_APPS", hc_fn)
+        elif_block = re.search(
+            r"#elif CONFIG_MUSE_PAM_BUILTIN_APPS(.*?)#endif",
+            hc_fn,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(elif_block)
+        pam_bubbles = re.findall(
+            r'hc_bubble\(([^,]+),\s*"([^"]+)",\s*([^,]+),\s*"([^"]+)",\s*[^,]+,\s*on_nav,\s*\(void \*\)&([A-Z]+)\)',
+            elif_block.group(1),
+        )
+        self.assertEqual(pam_bubbles, [
+            ("MUSE_ICON_COUNT", "( )", "MUSE_HC_COLOR_CALCULATOR", "Calculator", "CALC"),
+            ("MUSE_ICON_COUNT", "FX", "MUSE_HC_COLOR_CURRENCY", "Currency", "CURRENCY"),
+        ])
+        self.assertNotIn("MUSE_ICON_APPS", elif_block.group(1))
+        self.assertNotIn("&APPS", elif_block.group(1))
+
+        # Calculator and Currency back/swipe straight to Settings honeycomb (parent NULL).
+        self.assertIn("static const page_t CALC = { &s_pam_calc, build_pam_calc_page, NULL };", settings_ui)
+        self.assertIn("static const page_t CURRENCY = { &s_pam_curr, build_pam_curr_page, NULL };", settings_ui)
+        open_fn = settings_ui[
+            settings_ui.index("void muse_settings_ui_open("):settings_ui.index("void muse_settings_ui_go_home(")
+        ]
+        self.assertIn('{ "apps", &APPS }', open_fn)
+        self.assertIn('open_page(name[1] == \'a\' ? &CALC : &CURRENCY);', open_fn)
+        self.assertNotIn('open_page(&APPS);\n        open_page(name[1]', open_fn)
+
         hc_no_elif = re.sub(
             r"#elif CONFIG_MUSE_PAM_BUILTIN_APPS.*?(?=#endif)",
             "",

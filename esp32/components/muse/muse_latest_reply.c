@@ -30,29 +30,28 @@
 #include "muse_text.h"
 #include "muse_ui.h"
 
-/* Full-screen round-safe geometry for 466x466 (R = 233). */
+/* Full-screen round-safe geometry for 466x466 (R = 233).
+ * Scroll box extends down to y=396 (+18 px reclaimed after removing Done);
+ * all 4 corners stay inside R=233 (hypot(165, 163) = 231.9 < 233).
+ * The floating "New reply" pill (y=386..426) overlays only when a newer reply
+ * is waiting, keeping 4 px clear of the page dots at y=430..438. */
 #define REPLY_TITLE_Y       44
 #define REPLY_SCROLL_W      330
-#define REPLY_SCROLL_H      296
+#define REPLY_SCROLL_H      314
 #define REPLY_SCROLL_Y      82
 #define REPLY_SCROLL_PAD    4
 #define REPLY_LABEL_W       (REPLY_SCROLL_W - 2 * REPLY_SCROLL_PAD - 4) /* 318: 4 px clear of 2 px scrollbar */
 #define REPLY_PILL_Y        386 /* bottom y=426: 4 px clear of page dots at y=430..438 */
 #define REPLY_PILL_H        40
 #define REPLY_PILL_R        (REPLY_PILL_H / 2)
-#define REPLY_PILL_GAP      8
-#define REPLY_DONE_ALONE_W  120
-#define REPLY_NEW_W         152
-#define REPLY_DONE_SBS_W    86
-/* Side-by-side total = 152 + 8 + 86 = 246 px, centred on x=233 (x=110..356). */
-#define REPLY_NEW_OFFSET_X  (-((REPLY_NEW_W + REPLY_PILL_GAP + REPLY_DONE_SBS_W) / 2 - REPLY_NEW_W / 2))
-#define REPLY_DONE_OFFSET_X ((REPLY_NEW_W + REPLY_PILL_GAP + REPLY_DONE_SBS_W) / 2 - REPLY_DONE_SBS_W / 2)
+#define REPLY_NEW_W         160
+#define REPLY_NEW_EXT_CLICK 10
 #define REPLY_PROBE_CAP     512
 #define REPLY_DIVIDER_H     1
 #define REPLY_DIVIDER_GAP   12
 #define REPLY_DISPLAY_BYTES (MUSE_REVIEW_HISTORY_MAX * MUSE_REVIEW_ENTRY_CAP)
 
-static lv_obj_t *s_tile, *s_scroll, *s_label, *s_new, *s_done;
+static lv_obj_t *s_tile, *s_scroll, *s_label, *s_new;
 static lv_obj_t *s_labels[MUSE_REVIEW_HISTORY_MAX];
 static lv_obj_t *s_dividers[MUSE_REVIEW_HISTORY_MAX - 1];
 static char *s_display;
@@ -121,12 +120,8 @@ static void layout_pills(bool show_new)
     lv_obj_set_flag(s_new, LV_OBJ_FLAG_HIDDEN, !show_new);
     if (show_new) {
         lv_obj_set_size(s_new, REPLY_NEW_W, REPLY_PILL_H);
-        lv_obj_align(s_new, LV_ALIGN_TOP_MID, REPLY_NEW_OFFSET_X, REPLY_PILL_Y);
-        lv_obj_set_size(s_done, REPLY_DONE_SBS_W, REPLY_PILL_H);
-        lv_obj_align(s_done, LV_ALIGN_TOP_MID, REPLY_DONE_OFFSET_X, REPLY_PILL_Y);
-    } else {
-        lv_obj_set_size(s_done, REPLY_DONE_ALONE_W, REPLY_PILL_H);
-        lv_obj_align(s_done, LV_ALIGN_TOP_MID, 0, REPLY_PILL_Y);
+        lv_obj_align(s_new, LV_ALIGN_TOP_MID, 0, REPLY_PILL_Y);
+        lv_obj_move_foreground(s_new);
     }
     s_new_shown = show_new;
 }
@@ -256,9 +251,8 @@ static void load_reply(void)
     layout_reply();
 }
 
-static void done_cb(lv_event_t *event)
+static void mark_current_and_latest_seen(void)
 {
-    (void)event;
     if (s_revision && s_turn) {
         muse_reply_pop_mark_seen(&s_pop_state, s_turn, s_epoch);
     }
@@ -268,7 +262,6 @@ static void done_cb(lv_event_t *event)
     if (snapshot.available) {
         muse_reply_pop_mark_seen(&s_pop_state, snapshot.turn, snapshot.epoch);
     }
-    muse_ui_jump_face();
 }
 
 static void new_reply_cb(lv_event_t *event)
@@ -338,10 +331,13 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
     }
     s_new = lv_button_create(s_tile);
     lv_obj_set_size(s_new, REPLY_NEW_W, REPLY_PILL_H);
-    lv_obj_align(s_new, LV_ALIGN_TOP_MID, REPLY_NEW_OFFSET_X, REPLY_PILL_Y);
+    lv_obj_align(s_new, LV_ALIGN_TOP_MID, 0, REPLY_PILL_Y);
     muse_theme_set_style_bg_color(s_new, lv_color_hex(0xa77dff), 0);
+    muse_theme_set_style_bg_color(s_new, lv_color_hex(0x8a5cf6), LV_STATE_PRESSED);
     lv_obj_set_style_radius(s_new, REPLY_PILL_R, 0);
     lv_obj_set_style_shadow_width(s_new, 0, 0);
+    lv_obj_remove_flag(s_new, LV_OBJ_FLAG_SCROLL_CHAIN_VER | LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_ext_click_area(s_new, REPLY_NEW_EXT_CLICK);
     lv_obj_t *new_label = lv_label_create(s_new);
     lv_label_set_text(new_label, muse_lang_menu("New reply"));
     lv_obj_set_style_text_font(new_label, muse_lang_label_font(lv_label_get_text(new_label), muse_lang_montserrat(&lv_font_montserrat_20)), 0);
@@ -351,19 +347,6 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
     lv_obj_set_style_text_font(arrow, &lv_font_montserrat_20, 0);
     lv_obj_align(arrow, LV_ALIGN_CENTER, 54, 0);
     lv_obj_add_event_cb(s_new, new_reply_cb, LV_EVENT_CLICKED, NULL);
-
-    s_done = lv_button_create(s_tile);
-    lv_obj_set_size(s_done, REPLY_DONE_ALONE_W, REPLY_PILL_H);
-    lv_obj_align(s_done, LV_ALIGN_TOP_MID, 0, REPLY_PILL_Y);
-    muse_theme_set_style_bg_color(s_done, lv_color_hex(0x2e2552), 0);
-    lv_obj_set_style_radius(s_done, REPLY_PILL_R, 0);
-    lv_obj_set_style_shadow_width(s_done, 0, 0);
-    lv_obj_t *done_label = lv_label_create(s_done);
-    lv_label_set_text(done_label, muse_lang_menu("Done"));
-    lv_obj_set_style_text_font(done_label, muse_lang_label_font(lv_label_get_text(done_label), muse_lang_montserrat(&lv_font_montserrat_20)), 0);
-    muse_theme_set_style_text_color(done_label, lv_color_hex(0xf2efff), 0);
-    lv_obj_align(done_label, LV_ALIGN_CENTER, 0, 0);
-    lv_obj_add_event_cb(s_done, done_cb, LV_EVENT_CLICKED, NULL);
 
     layout_pills(false);
 }
@@ -380,6 +363,11 @@ void muse_latest_reply_set_visible(bool visible)
         /* The kept replies forgotten (another account, muse_review_forget()) or withdrawn:
          * reload cleanly. */
         if (!s_display || !s_revision || snapshot.epoch != s_epoch || snapshot.withdrawn != s_withdrawn) load_reply();
+    } else if (!visible && s_visible) {
+        /* Swiping back to Home replaces the old Done pill: mark the shown turn
+         * and any newer snapshot that arrived while reading as seen so closing
+         * never immediately re-pops the same reply. */
+        mark_current_and_latest_seen();
     }
     s_visible = visible;
 }
