@@ -100,8 +100,7 @@ static const char *TAG = "muse_call";
 #define MIC_PIECE 320
 #define QUIET_STEP_US (1000000LL * MIC_PIECE / MUSE_VC_MIC_RATE)   /* one piece of quiet: 20 ms */
 #define LINES_PER_POLL 8
-#define EV_TEXT 256
-#define CAPTION_PAGE_BYTES 240  /* a call caption page: fills a big screen's read box (the UI tail-trims overflow) */
+#define EV_TEXT 72
 #if CONFIG_MUSE_REALTIME_VOICE_GREETING
 #define GREETING true
 #else
@@ -146,7 +145,7 @@ struct call_ev_t {
     uint32_t gen;
     uint32_t press;   /* presses requested when it was queued (say-again only) */
     bool local_hangup;
-    char text[EV_TEXT];
+    char text[MUSE_VOICE_CALL_PAGE_MAX + 1];   /* a reply page, the longest text an event carries */
 };
 
 /* Shared with the voice task. */
@@ -351,8 +350,22 @@ static size_t cue_index(size_t offset)
     return ((s_cue_origin + offset) / CUE_BYTES) % CUE_COUNT;
 }
 
+/* The caption page the UI asks for (muse_voice_call_set_page), and the one
+ * this call's pages keep: taken as captions start over (the call's start, a
+ * flush), so a page never changes size under its words. */
+static std::atomic<size_t> s_page_asked{MUSE_VOICE_CALL_PAGE};
+static size_t s_page_bytes = MUSE_VOICE_CALL_PAGE;
+
+extern "C" void muse_voice_call_set_page(size_t bytes)
+{
+    if (bytes < MUSE_VOICE_CALL_PAGE) bytes = MUSE_VOICE_CALL_PAGE;
+    if (bytes > MUSE_VOICE_CALL_PAGE_MAX) bytes = MUSE_VOICE_CALL_PAGE_MAX;
+    s_page_asked.store(bytes, std::memory_order_relaxed);
+}
+
 static void clear_captions()
 {
+    s_page_bytes = s_page_asked.load(std::memory_order_relaxed);
     s_caption_size = s_caption_page = s_caption_read = s_caption_response = s_caption_skipped = 0;
     s_caption_due = s_word_due_us = 0;
     s_caption_started = s_caption_final = false;
@@ -449,18 +462,15 @@ static void reveal_caption(int64_t now)
     s_caption_visible = end;
 }
 
-/* Find the next word boundary that fits a caption page. The page is sized
- * to fill a big screen's read box; smaller boxes tail-trim in the UI
- * (live_caption_tail), so one budget serves every screen. At 32 bytes a
- * page was one line of CJK or three of English on a 480 px panel. */
+/* Find the next word boundary that fits a caption page (s_page_bytes). */
 static size_t caption_page_end(size_t from)
 {
     size_t end = s_caption_visible;
     if (from < s_caption_response && s_caption_response < end) end = s_caption_response;
-    if (end - from <= CAPTION_PAGE_BYTES) return end;
-    size_t cut = from + CAPTION_PAGE_BYTES;
+    if (end - from <= s_page_bytes) return end;
+    size_t cut = from + s_page_bytes;
     while (cut > from && (s_caption_text[cut] & 0xc0) == 0x80) --cut;
-    if (cut == from) cut = from + CAPTION_PAGE_BYTES;   /* not UTF-8: cut at the page size */
+    if (cut == from) cut = from + s_page_bytes;   /* not UTF-8: cut at the page size */
     size_t word = cut;
     while (word > from && s_caption_text[word] != ' ' && s_caption_text[word] != '\n') --word;
     return word > from ? word : cut;
@@ -480,7 +490,7 @@ static void pump_caption(int64_t now)
         if (from == s_caption_visible) return;
         end = caption_page_end(from);
     }
-    char phrase[CAPTION_PAGE_BYTES + 1];
+    char phrase[MUSE_VOICE_CALL_PAGE_MAX + 1];
     size_t n = end - from;
     memcpy(phrase, s_caption_text + from, n);
     phrase[n] = 0;
