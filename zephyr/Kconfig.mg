@@ -904,6 +904,7 @@ config MG_NUS
 	default y
 	select BT_ZEPHYR_NUS
 	select RING_BUFFER
+	select LOG_OUTPUT if LOG
 
 config MG_SETTINGS_KEEP_ON_READ_ERROR
 	bool
