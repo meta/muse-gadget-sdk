@@ -568,6 +568,11 @@ uint32_t muse_vc_call_poll(muse_vc_call_t *c, int64_t now_us);
  * addressed to it, such as a call's opening sentences (#344). Without a
  * screen it adds "screen":false; with one it leaves the key out. */
 bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap);
+/* As muse_vc_admission, with an optional Muse thread id (Settings > Chat side
+ * chat): when thread_id is non-empty it adds "thread_id"; when NULL or empty
+ * the key is omitted and the call joins the main chat. */
+bool muse_vc_admission_for_thread(const char *call_id, const char *device_id, const char *thread_id, bool greeting,
+                                  bool screen, char *out, size_t cap);
 /* The kind of Muse client the admission record names, and the caller's IANA
  * time zone, for a platform whose calls join as another kind of client. Both
  * unset by default: the record names no kind and no zone, as above. Set them once,

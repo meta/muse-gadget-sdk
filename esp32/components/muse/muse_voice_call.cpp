@@ -566,6 +566,13 @@ extern "C" __attribute__((weak)) size_t muse_voice_call_load(char *out, size_t c
 }
 #endif
 
+extern "C" __attribute__((weak)) void muse_voice_call_thread_id(char *out, size_t cap)
+{
+    if (out && cap) {
+        out[0] = '\0';
+    }
+}
+
 /* The per-call hooks (CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS) have no defaults here: the firmware defines all three, in
  * any of its files (a default would satisfy the link, and hooks in a file nothing else needs would be left out). Off,
  * every call takes the settings and nothing asks for them. */
@@ -1509,12 +1516,15 @@ static bool begin_call(uint32_t gen)
     muse_vc_uuid(rnd, id);
     char admission[MUSE_VC_ADMISSION_MAX];
     const char *device = muse_voice_call_device_id();
+    char thread_id[MUSE_VC_ID_MAX] = "";
+    muse_voice_call_thread_id(thread_id, sizeof(thread_id));
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
     const bool greeting = muse_voice_call_greeting();
 #else
     const bool greeting = GREETING;
 #endif
-    if (!muse_vc_admission(id, device ? device : "", greeting, SCREEN, admission, sizeof(admission)) ||
+    if (!muse_vc_admission_for_thread(id, device ? device : "", thread_id, greeting, SCREEN, admission,
+                                      sizeof(admission)) ||
         strlcat(admission, MUSE_VC_CAPABILITY_OFFER, sizeof(admission)) >= sizeof(admission)) {
         emit(MUSE_VOICE_CALL_EV_ENDED, "CALL FAILED");
         return true;

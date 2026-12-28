@@ -306,6 +306,20 @@ class VoiceCallCore(unittest.TestCase):
             'proactive_greeting_enabled': False, 'screen': False})
         self.assertEqual(json.loads(self.run_mode('admission', 'a"b', 'x\\y', 0, 1))['device_id'], 'x\\y')
 
+    def test_admission_record_with_thread_id(self):
+        call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
+        thread_id = '00000000-0000-4000-8000-000000000002'
+        record = self.run_mode('admthread', call_id, 'gadget-00a1b2', thread_id, 1, 1)
+        self.assertTrue(record.endswith('\n') and record.count('\n') == 1)
+        self.assertEqual(json.loads(record), {
+            'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
+            'device_id': 'gadget-00a1b2', 'thread_id': thread_id, 'proactive_greeting_enabled': True})
+        # Empty or NULL thread_id omits the key (main chat).
+        for empty in ('', '-'):
+            rec = json.loads(self.run_mode('admthread', call_id, 'gadget-00a1b2', empty, 0, 1))
+            self.assertNotIn('thread_id', rec)
+        self.assertEqual(json.loads(self.run_mode('admthread', call_id, '', 't"1\\x', 0, 1))['thread_id'], 't"1\\x')
+
     def test_admission_kind_and_zone(self):
         call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
         base = {'type': 'hatch.voice.call.start', 'call_id': call_id, 'call_media_type': 'audio',
@@ -337,7 +351,9 @@ class VoiceCallCore(unittest.TestCase):
         # protocols/DEVICE.md, "A voice call's admission", names every field a record can carry.
         call_id = '0f0e0d0c-0b0a-4908-8706-050403020100'
         *_, full = self.run_mode('admkind', call_id, 'gadget-00a1b2', 'room-audio', 'UTC').splitlines()
-        fields = (set(json.loads(full)) | set(json.loads(self.run_mode('admission', call_id, '', 0, 0)))) - {'type'}
+        with_thread = self.run_mode('admthread', call_id, 'gadget-00a1b2', 'thread-1', 0, 1)
+        fields = (set(json.loads(full)) | set(json.loads(with_thread))
+                  | set(json.loads(self.run_mode('admission', call_id, '', 0, 0)))) - {'type'}
         doc = (ROOT.parent / 'protocols/DEVICE.md').read_text()
         self.assertTrue("## A voice call's admission" in doc, 'protocols/DEVICE.md has no admission section')
         section = doc.split("## A voice call's admission", 1)[1].split('\n## ', 1)[0]
@@ -733,6 +749,17 @@ class VoiceCallSession(unittest.TestCase):
             media = self.run_case('happy', env=env)[0]
             record = json.loads(media['body'].splitlines()[0])
             self.assertEqual(record['proactive_greeting_enabled'], want)
+
+    def test_thread_id_hook(self):
+        # A selected side chat (muse_voice_call_thread_id()) is sent as thread_id at admission; empty omits it.
+        side = '00000000-0000-4000-8000-000000000002'
+        media = self.run_case('happy', env={'HARNESS_THREAD_ID': side})[0]
+        record = json.loads(media['body'].splitlines()[0])
+        self.assertEqual(record['thread_id'], side)
+        for env in ({}, {'HARNESS_THREAD_ID': ''}):
+            media = self.run_case('happy', env=env)[0]
+            record = json.loads(media['body'].splitlines()[0])
+            self.assertNotIn('thread_id', record)
 
     def test_the_firmwares_call_hooks_link_from_any_of_its_files(self):
         # With MUSE_REALTIME_VOICE_CALL_HOOKS there are no defaults: the firmware's hooks, alone in an archive member

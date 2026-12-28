@@ -2024,21 +2024,32 @@ bool muse_vc_set_admission_kind(const char *kind, const char *timezone)
     return true;
 }
 
-bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap)
+bool muse_vc_admission_for_thread(const char *call_id, const char *device_id, const char *thread_id, bool greeting,
+                                  bool screen, char *out, size_t cap)
 {
     char id[MUSE_VC_CALL_ID_MAX * 6];
     char dev[MUSE_VC_ID_MAX * 6];
-    if (!muse_vc_json_escape(call_id, id, sizeof(id)) || !muse_vc_json_escape(device_id ? device_id : "", dev, sizeof(dev))) {
+    char thread[MUSE_VC_ID_MAX * 6];
+    if (!muse_vc_json_escape(call_id, id, sizeof(id)) ||
+        !muse_vc_json_escape(device_id ? device_id : "", dev, sizeof(dev)) ||
+        !muse_vc_json_escape(thread_id ? thread_id : "", thread, sizeof(thread))) {
         return false;
     }
     /* The kind and the zone hold only characters JSON needn't escape (muse_vc_set_admission_kind). */
     int n = snprintf(out, cap,
                      "{\"type\":\"hatch.voice.call.start\",\"call_id\":\"%s\",\"call_media_type\":\"audio\""
-                     "%s%s%s%s%s%s%s%s%s,\"proactive_greeting_enabled\":%s%s}\n",
+                     "%s%s%s%s%s%s%s%s%s%s%s%s,\"proactive_greeting_enabled\":%s%s}\n",
                      id, s_adm_kind[0] ? ",\"device\":\"" : "", s_adm_kind, s_adm_kind[0] ? "\"" : "",
-                     dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "", s_adm_tz[0] ? ",\"timezone\":\"" : "",
-                     s_adm_tz, s_adm_tz[0] ? "\"" : "", greeting ? "true" : "false", screen ? "" : ",\"screen\":false");
+                     dev[0] ? ",\"device_id\":\"" : "", dev, dev[0] ? "\"" : "",
+                     thread[0] ? ",\"thread_id\":\"" : "", thread, thread[0] ? "\"" : "",
+                     s_adm_tz[0] ? ",\"timezone\":\"" : "", s_adm_tz, s_adm_tz[0] ? "\"" : "",
+                     greeting ? "true" : "false", screen ? "" : ",\"screen\":false");
     return n > 0 && (size_t)n < cap;
+}
+
+bool muse_vc_admission(const char *call_id, const char *device_id, bool greeting, bool screen, char *out, size_t cap)
+{
+    return muse_vc_admission_for_thread(call_id, device_id, NULL, greeting, screen, out, cap);
 }
 
 static bool end_body(const char *call_id, const char *thread_id, int64_t started, int64_t ended_wall_ms, char *out,
