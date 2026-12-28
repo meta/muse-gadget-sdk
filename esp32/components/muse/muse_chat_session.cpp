@@ -418,10 +418,46 @@ struct pending_t {
     struct cJSON *replies;       /* its rows, held for the voice task (an array, at most MAX_MSGS) */
 };
 
+#if CONFIG_MUSE_LATEST_REPLY
+/*
+ * Bounded PSRAM watch list of Charm-asked requests (and their assistant reply
+ * ids) so late or handoff replies still enter Latest Reply even when the quick
+ * reply ended with agent_busy=false, s_pending expired after PENDING_IDLE_US,
+ * or another turn started in between. Foreign/other-chat rows never match.
+ */
+#define REVIEW_WATCH_REQS 4
+#define REVIEW_WATCH_MSGS 16
+#define REVIEW_WATCH_US   PENDING_US
+
+struct review_watch_req_t {
+    int64_t armed_us;
+    char sid[MUSE_CHAT_SESSION_MAX + 1];
+    char user_ids[2][80];
+};
+
+struct review_watch_msg_t {
+    int64_t armed_us;
+    char sid[MUSE_CHAT_SESSION_MAX + 1];
+    char id[80];
+    bool stored;
+    bool late_stored;
+};
+
+struct review_watch_t {
+    review_watch_req_t reqs[REVIEW_WATCH_REQS];
+    review_watch_msg_t msgs[REVIEW_WATCH_MSGS];
+    int next_req;
+    int next_msg;
+};
+#endif
+
 /* 10 KB, most of it the MP3 decoder: in PSRAM on boards that let static data go
  * there (the AIPI), so Wi-Fi setup and TLS have the internal RAM. */
 EXT_RAM_BSS_ATTR static turn_t s_turn;
 EXT_RAM_BSS_ATTR static pending_t s_pending;
+#if CONFIG_MUSE_LATEST_REPLY
+EXT_RAM_BSS_ATTR static review_watch_t s_review_watch;
+#endif
 static muse_options_t *s_option_send, *s_option_save;
 static bool s_option_sending;
 static int64_t s_option_state_us;
@@ -2465,6 +2501,143 @@ static bool foreign_msg(const msg_t &m)
 static void on_message(const char *event, cJSON *payload, cJSON *line);
 static const char *msg_id(cJSON *payload, cJSON *event);
 
+static void take_ack(cJSON *obj);
+#if CONFIG_MUSE_LATEST_REPLY
+static void review_watch_clear(void)
+{
+    memset(&s_review_watch, 0, sizeof(s_review_watch));
+}
+
+static bool review_watch_fresh(int64_t armed_us, int64_t t)
+{
+    return armed_us > 0 && t >= armed_us && t - armed_us <= REVIEW_WATCH_US;
+}
+
+static void review_watch_record_req(const char user_ids[2][80], const char *sid)
+{
+    if (!user_ids[0][0] && !user_ids[1][0]) {
+        return;
+    }
+    int64_t t = now_us();
+    const char *chat = sid ? sid : "";
+    for (int i = 0; i < REVIEW_WATCH_REQS; i++) {
+        review_watch_req_t &r = s_review_watch.reqs[i];
+        if (!review_watch_fresh(r.armed_us, t)) {
+            continue;
+        }
+        if (!strcmp(r.sid, chat) &&
+            ((user_ids[0][0] && (!strcmp(r.user_ids[0], user_ids[0]) || !strcmp(r.user_ids[1], user_ids[0]))) ||
+             (user_ids[1][0] && (!strcmp(r.user_ids[0], user_ids[1]) || !strcmp(r.user_ids[1], user_ids[1]))))) {
+            if (user_ids[0][0]) strlcpy(r.user_ids[0], user_ids[0], sizeof(r.user_ids[0]));
+            if (user_ids[1][0]) strlcpy(r.user_ids[1], user_ids[1], sizeof(r.user_ids[1]));
+            r.armed_us = t;
+            return;
+        }
+    }
+    review_watch_req_t &dst = s_review_watch.reqs[s_review_watch.next_req];
+    s_review_watch.next_req = (s_review_watch.next_req + 1) % REVIEW_WATCH_REQS;
+    dst = review_watch_req_t{};
+    dst.armed_us = t;
+    strlcpy(dst.sid, chat, sizeof(dst.sid));
+    strlcpy(dst.user_ids[0], user_ids[0], sizeof(dst.user_ids[0]));
+    strlcpy(dst.user_ids[1], user_ids[1], sizeof(dst.user_ids[1]));
+}
+
+static void review_watch_record_msg(const char *id, const char *sid, bool stored, bool late_stored = false)
+{
+    if (!id || !id[0] || strlen(id) >= sizeof(review_watch_msg_t::id) || !strcmp(id, "local-notice")) {
+        return;
+    }
+    int64_t t = now_us();
+    const char *chat = sid ? sid : "";
+    for (int i = 0; i < REVIEW_WATCH_MSGS; i++) {
+        review_watch_msg_t &m = s_review_watch.msgs[i];
+        if (!strcmp(m.id, id) && !strcmp(m.sid, chat)) {
+            m.armed_us = t;
+            m.stored = stored;
+            m.late_stored = late_stored;
+            return;
+        }
+    }
+    review_watch_msg_t &dst = s_review_watch.msgs[s_review_watch.next_msg];
+    s_review_watch.next_msg = (s_review_watch.next_msg + 1) % REVIEW_WATCH_MSGS;
+    dst = review_watch_msg_t{};
+    dst.armed_us = t;
+    strlcpy(dst.sid, chat, sizeof(dst.sid));
+    strlcpy(dst.id, id, sizeof(dst.id));
+    dst.stored = stored;
+    dst.late_stored = late_stored;
+}
+
+static bool review_watch_stored(const char *id)
+{
+    if (!id || !id[0]) {
+        return false;
+    }
+    int64_t t = now_us();
+    for (int i = 0; i < REVIEW_WATCH_MSGS; i++) {
+        const review_watch_msg_t &m = s_review_watch.msgs[i];
+        if (review_watch_fresh(m.armed_us, t) && m.stored && !strcmp(m.id, id)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool review_watch_take_late_stored(const char *id)
+{
+    if (!id || !id[0]) {
+        return false;
+    }
+    int64_t t = now_us();
+    for (int i = 0; i < REVIEW_WATCH_MSGS; i++) {
+        review_watch_msg_t &m = s_review_watch.msgs[i];
+        if (review_watch_fresh(m.armed_us, t) && m.late_stored && !strcmp(m.id, id)) {
+            m.late_stored = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void review_watch_mark_emptied(const char *id)
+{
+    if (!id || !id[0]) {
+        return;
+    }
+    for (int i = 0; i < REVIEW_WATCH_MSGS; i++) {
+        review_watch_msg_t &m = s_review_watch.msgs[i];
+        if (!strcmp(m.id, id)) {
+            m.stored = false;
+            m.late_stored = false;
+        }
+    }
+}
+
+static bool review_watch_matches_parent(const char *parent, const char *sid)
+{
+    if (!parent || !parent[0]) {
+        return false;
+    }
+    int64_t t = now_us();
+    const char *chat = sid ? sid : "";
+    for (int i = 0; i < REVIEW_WATCH_REQS; i++) {
+        const review_watch_req_t &r = s_review_watch.reqs[i];
+        if (review_watch_fresh(r.armed_us, t) && !strcmp(r.sid, chat) &&
+            (!strcmp(parent, r.user_ids[0]) || !strcmp(parent, r.user_ids[1]))) {
+            return true;
+        }
+    }
+    for (int i = 0; i < REVIEW_WATCH_MSGS; i++) {
+        const review_watch_msg_t &m = s_review_watch.msgs[i];
+        if (review_watch_fresh(m.armed_us, t) && !strcmp(m.sid, chat) && !strcmp(parent, m.id)) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
 /* The ack of our message: its ids. A reply bound before it that turns out to be another message's goes,
  * with the rest of it, while nothing of it has shown: the last ones only, so no message moves. */
 static void take_ack(cJSON *obj)
@@ -2477,6 +2650,11 @@ static void take_ack(cJSON *obj)
         }
     }
     s_turn.acked = true;
+#if CONFIG_MUSE_LATEST_REPLY
+    if (s_turn.user_ids[0][0] || s_turn.user_ids[1][0]) {
+        review_watch_record_req(s_turn.user_ids, s_turn.sid);
+    }
+#endif
     for (int i = 0; i < s_turn.nmsgs; i++) {   /* in order: a reply to one that is another's is another's too */
         msg_t &m = s_turn.msgs[i];
         if (m.foreign || !foreign_msg(m) || m.len || m.tts != TTS_NONE) {
@@ -2725,6 +2903,27 @@ static void empty_done_message(int i)
     }
 }
 
+#if CONFIG_MUSE_LATEST_REPLY
+static void store_review_reply(uint32_t turn, const char *id, const char *raw, bool truncated)
+{
+    if (!raw || !raw[0]) {
+        return;
+    }
+    const char *review = raw;
+    char *visible = nullptr;
+    if (strstr(review, "[[hatch_widget:")) {
+        visible = static_cast<char *>(psram_alloc(strlen(review) + 1));
+        if (visible) {
+            strlcpy(visible, review, strlen(review) + 1);
+            remove_widget_marker(visible);
+            review = visible;
+        }
+    }
+    muse_review_store_reply(turn, id, review, truncated);
+    free(visible);
+}
+#endif
+
 /* row: final_text is a message row's (persisted, upserted by id), not a live done event's. */
 static void message_done(int i, const char *final_text, bool row = false)
 {
@@ -2791,7 +2990,23 @@ static void message_done(int i, const char *final_text, bool row = false)
                 review_truncated = true;
             }
         }
+#if CONFIG_MUSE_LATEST_REPLY
+        if (!s_turn.incoming && s_turn.acked) {
+            review_watch_record_req(s_turn.user_ids, s_turn.sid);
+        }
+        if (review && review[0]) {
+            if (!review_watch_take_late_stored(m.id)) {
+                muse_review_store_reply(s_turn.review, m.id, review, review_truncated);
+            }
+            if (s_turn.acked) {
+                review_watch_record_msg(m.id, s_turn.sid, true);
+            }
+        } else if (s_turn.acked) {
+            review_watch_record_msg(m.id, s_turn.sid, false);
+        }
+#else
         muse_review_store_reply(s_turn.review, m.id, review, review_truncated);
+#endif
         free(visible);
     }
 #endif
@@ -3116,6 +3331,11 @@ static void pending_arm(void)
     s_pending.active = s_pending.ids[0][0] || s_pending.ids[1][0];
     s_pending.busy = s_turn.agent_busy;
     s_pending.status_us = now_us();
+#if CONFIG_MUSE_LATEST_REPLY
+    if (s_turn.acked && !s_turn.incoming) {
+        review_watch_record_req(s_turn.user_ids, s_turn.sid);
+    }
+#endif
 }
 
 /*
@@ -3190,6 +3410,46 @@ static void incoming_play(uint32_t gen)
         turn_fail("");   /* forgotten meanwhile: end the voice task's wait quietly */
     }
 }
+
+#if CONFIG_MUSE_LATEST_REPLY
+/* Captures late/handoff assistant rows parented to a remembered Charm request
+ * into Latest Reply without disturbing live turns or foreign chats. */
+static void review_watch_event(const char *event, cJSON *payload, cJSON *line)
+{
+    if (strcmp(event, "message.assistant") || cJSON_IsFalse(cJSON_GetObjectItem(payload, "display_text_ready"))) {
+        return;
+    }
+    const char *id = msg_id(payload, line);
+    if (!id || !id[0] || strlen(id) >= sizeof(review_watch_msg_t::id) || !strcmp(id, "local-notice")) {
+        return;
+    }
+    const char *ev_sid = cJSON_GetStringValue(cJSON_GetObjectItem(payload, "session_id"));
+    if (ev_sid && strcmp(ev_sid, s_sub_sid) != 0) {
+        return;
+    }
+    const char *parent = parent_id(payload);
+    if (!review_watch_matches_parent(parent, s_sub_sid)) {
+        return;
+    }
+    bool current_turn_msg = s_turn.phase == P_WAIT_REPLY &&
+                            (find_msg(id) >= 0 ||
+                             (s_turn.acked && !s_turn.incoming &&
+                              (is_user_id(parent) || find_msg(parent) >= 0)));
+    if (current_turn_msg || review_watch_stored(id)) {
+        return;
+    }
+    char *owned = nullptr;
+    const char *text = reply_text(payload, id, &owned);
+    if (!text || !text[0]) {
+        free(owned);
+        return;
+    }
+    store_review_reply(muse_review_turn(), id, text, false);
+    review_watch_record_msg(id, s_sub_sid, true, true);
+    ESP_LOGI(TAG, "late reply %s stored in Latest Reply (parent %s)", id, parent);
+    free(owned);
+}
+#endif
 
 static void on_event(cJSON *line)
 {
@@ -3267,6 +3527,9 @@ static void on_event(cJSON *line)
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
         if (emptied && row) {
             muse_review_drop(id);   /* also a message of a turn that ended: the reply kept for review */
+#if CONFIG_MUSE_LATEST_REPLY
+            review_watch_mark_emptied(id);
+#endif
         }
 #endif
         /* Emptied by this event, or before and not given text again by a row since: its text is no question. */
@@ -3287,6 +3550,9 @@ static void on_event(cJSON *line)
         }
     }
     pending_retract(event, payload, line);
+#if CONFIG_MUSE_LATEST_REPLY
+    review_watch_event(event, payload, line);
+#endif
     if (s_turn.phase == P_IDLE) {
         pending_event(event, payload, line);
         return;
@@ -4699,6 +4965,9 @@ static void handle(const cmd_t &cmd)
         disconnect("settings changed");
         s_side_missing[0] = '\0';   /* what another server or account has made isn't known */
         pending_clear();
+#if CONFIG_MUSE_LATEST_REPLY
+        review_watch_clear();
+#endif
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
         /* A reply the old session stored before this ran (one held back, then let through) goes with it: the turns
          * it took are before the floor this sets. */

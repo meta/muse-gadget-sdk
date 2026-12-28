@@ -4459,6 +4459,11 @@ mirror viewer's PySide6 and numpy, pyserial); check the summary for
 
 ## Before you hand back work
 
+- After changes are done, flash first and verify on glass; if something goes
+  wrong that is fine. Run tests in background after flashing, or once before
+  pushing commits — never the full suite as a gate before every flash
+  iteration.
+
 1. `idf.py build` (and the board build you touched) passes, with the size check
    under the slot limit.
 2. The host tests pass. Before a push, run the whole suite on

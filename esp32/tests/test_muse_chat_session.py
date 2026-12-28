@@ -85,6 +85,10 @@ static void tts_cancel(void);   /* defined with the muse_tts.h hook below; a ret
 ''' + constants + types + r'''
 static turn_t s_turn;
 static pending_t s_pending;
+#if CONFIG_MUSE_LATEST_REPLY
+static review_watch_t s_review_watch;
+static char s_sub_sid[MUSE_CHAT_SESSION_MAX + 1];
+#endif
 static std::atomic<bool> s_incoming{false};
 static std::atomic<bool> s_incoming_used{true};
 static char s_reply_shown[EV_TEXT];
@@ -187,7 +191,7 @@ static void *fail_one_malloc(size_t n) {
     return malloc(n);
 }
 static void disconnect(const char *) { disconnects++; }
-static bool open_note(void) { note_opens++; return true; }   /* the voice note's request (test_muse_voice_note.py) */
+static bool open_note(const char *message) { (void)message; note_opens++; return true; }   /* the voice note's request (test_muse_voice_note.py) */
 static bool send_reset(int64_t) { return true; }
 ''' + done + reset + handlers + start_tts + lookup + check + chat + begin_turn + r'''
 static void begin(bool typed = false) {
@@ -2325,6 +2329,218 @@ int main(int argc, char **argv) {
     case 98: shown_reply_emptied_after_two_newer_turns_reloads_a_copy(); break;
     case 103: typed_final_and_its_row_are_reviewed_once(); break;
 #endif
+#if CONFIG_MUSE_LATEST_REPLY
+    case 210: {   /* (1) instant reply >90 chars lands unchanged */
+        assert(muse_review_init() == 0);
+        review_watch_clear();
+        s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+        const char *long_reply = "Here is a full instant answer from Muse that definitely exceeds ninety characters so the auto-pop guard opens Latest Reply.";
+        begin();
+        reply("inst1", long_reply);
+        muse_review_snapshot_t snap;
+        muse_review_snapshot(nullptr, 0, &snap);
+        assert(snap.available && snap.length == strlen(long_reply));
+        assert(!strcmp(reviewed(), long_reply));
+        /* Replayed row for the same instant message must not duplicate history. */
+        event("message.assistant", "inst1", "note", long_reply);
+        size_t count = 0;
+        muse_review_history_snapshot(nullptr, 0, &count, &snap);
+        assert(count == 1);
+        free(s_turn.texts);
+        s_turn.texts = nullptr;
+        break;
+    }
+    case 211: {   /* (2) quick reply (agent idle, pending NOT armed) then real answer 2 min later */
+        assert(muse_review_init() == 0);
+        review_watch_clear();
+        pending_clear();
+        s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+        s_sub_sid[0] = '\0';
+        begin();
+        strlcpy(s_turn.user_ids[0], "rzp-note", sizeof(s_turn.user_ids[0]));
+        strlcpy(s_turn.user_ids[1], "rzp-note", sizeof(s_turn.user_ids[1]));
+        status("online");
+        event("delta.message_start", "rzp-quick", "rzp-note");
+        event("delta.text_append", "rzp-quick", "", "Checking Razorpay fresh now...");
+        event("delta.message_done", "rzp-quick");
+        settle();
+        assert(s_turn.phase == P_IDLE && !s_pending.active);   /* idle turn never armed s_pending */
+        /* 2 minutes later, real answer arrives parented to quick reply (also test widget strip). */
+        clock_us += 2 * 60 * 1000000LL;
+        const char *real = "Razorpay settled 14,500 THB today across 3 captured payments with zero refunds pending.";
+        event("message.assistant", "rzp-real", "rzp-quick", "Razorpay settled 14,500 THB today across 3 captured payments with zero refunds pending.\n\n[[hatch_widget:details]]");
+        /* Replaying quick reply and real answer must not create duplicates. */
+        event("message.assistant", "rzp-quick", "rzp-note", "Checking Razorpay fresh now...");
+        event("message.assistant", "rzp-real", "rzp-quick", real);
+        char e0[256], e1[256];
+        muse_review_history_entry_t entries[2] = { { e0, sizeof(e0), 0, false }, { e1, sizeof(e1), 0, false } };
+        muse_review_snapshot_t snap;
+        size_t count = 0;
+        muse_review_history_snapshot(entries, 2, &count, &snap);
+        assert(count == 2);
+        assert(!strcmp(e0, real) && !strstr(e0, "hatch_widget"));
+        assert(!strcmp(e1, "Checking Razorpay fresh now..."));
+        free(s_turn.texts);
+        s_turn.texts = nullptr;
+        break;
+    }
+    case 212: {   /* (3) slow >20s detach, s_pending expires after 10s idle, answer at 36s still lands */
+        assert(muse_review_init() == 0);
+        review_watch_clear();
+        s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+        s_sub_sid[0] = '\0';
+        detach();
+        status("online");
+        clock_us += PENDING_IDLE_US + 1;
+        pending_expire(clock_us);
+        assert(!s_pending.active);
+        clock_us += 16 * 1000000LL;
+        event("message.assistant", "pass-1", "note", "Passport renewal takes 2-3 business days in Bangkok.");
+        assert(!strcmp(reviewed(), "Passport renewal takes 2-3 business days in Bangkok."));
+        /* Also test when s_pending IS still active: incoming_play() must not duplicate in Latest Reply. */
+        detach();
+        event("message.assistant", "pass-2", "note", "Bring your old passport and Thai ID card.");
+        assert(s_pending.replies && s_incoming);
+        muse_review_snapshot_t before, after;
+        size_t c_before = 0, c_after = 0;
+        muse_review_history_snapshot(nullptr, 0, &c_before, &before);
+        incoming_play(s_turn.gen + 1);
+        muse_review_history_snapshot(nullptr, 0, &c_after, &after);
+        assert(c_after == c_before);
+        assert(!strcmp(reviewed(), "Bring your old passport and Thai ID card."));
+        free(s_turn.texts);
+        s_turn.texts = nullptr;
+        break;
+    }
+    case 213: {   /* (4) handoff 3 min later during a second active turn Q2 lands without polluting Q2 */
+        assert(muse_review_init() == 0);
+        review_watch_clear();
+        pending_clear();
+        s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+        s_sub_sid[0] = '\0';
+        begin();
+        strlcpy(s_turn.user_ids[0], "q1-note", sizeof(s_turn.user_ids[0]));
+        strlcpy(s_turn.user_ids[1], "q1-note", sizeof(s_turn.user_ids[1]));
+        event("delta.message_start", "q1-quick", "q1-note");
+        event("delta.text_append", "q1-quick", "", "Checking Q1...");
+        event("delta.message_done", "q1-quick");
+        settle();
+        clock_us += 3 * 60 * 1000000LL;
+        begin();
+        strlcpy(s_turn.user_ids[0], "q2-note", sizeof(s_turn.user_ids[0]));
+        strlcpy(s_turn.user_ids[1], "q2-note", sizeof(s_turn.user_ids[1]));
+        event("message.assistant", "q1-final", "q1-note", "Q1 final answer from background handoff.");
+        assert(s_turn.nmsgs == 0);   /* Q2 turn stays completely untouched */
+        assert(!strcmp(reviewed(), "Q1 final answer from background handoff."));
+        free(s_turn.texts);
+        s_turn.texts = nullptr;
+        break;
+    }
+    case 214: {   /* (5) pollution guards: foreign chat, parentless, wrong session_id, cleared, expired */
+        assert(muse_review_init() == 0);
+        review_watch_clear();
+        pending_clear();
+        s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+        strlcpy(s_sub_sid, "charm-side-chat", sizeof(s_sub_sid));
+        begin();
+        strlcpy(s_turn.sid, "charm-side-chat", sizeof(s_turn.sid));
+        strlcpy(s_turn.user_ids[0], "charm-note", sizeof(s_turn.user_ids[0]));
+        strlcpy(s_turn.user_ids[1], "charm-note", sizeof(s_turn.user_ids[1]));
+        event("delta.message_start", "charm-r1", "charm-note");
+        event("delta.text_append", "charm-r1", "", "Working on it");
+        event("delta.message_done", "charm-r1");
+        settle();
+        /* Foreign parent, empty parent, reply to foreign message, mismatched payload session_id. */
+        event("message.assistant", "f1", "phone-other-chat", "Other chat reply");
+        event("message.assistant", "f2", "", "Proactive unprompted message");
+        event("message.assistant", "f3", "f1", "Follow-up to foreign chat");
+        cJSON *bad_sid = cJSON_Parse(R"({"type":"event","event":"message.assistant","payload":{"message_id":"f4","reply_to_message_id":"charm-note","session_id":"different-chat","display_text":"Wrong session"}})");
+        on_event(bad_sid);
+        cJSON_Delete(bad_sid);
+        /* Subscription moved to another chat (main): charm-note from side chat must NOT match. */
+        s_sub_sid[0] = '\0';
+        event("message.assistant", "f5", "charm-note", "Cross-session reply");
+        assert(!strcmp(reviewed(), "Working on it"));
+        /* Account forget clears watched requests. */
+        strlcpy(s_sub_sid, "charm-side-chat", sizeof(s_sub_sid));
+        review_watch_clear();
+        event("message.assistant", "f6", "charm-note", "After forget");
+        assert(!strcmp(reviewed(), "Working on it"));
+        /* Expired request after REVIEW_WATCH_US (30 min) must not match. */
+        begin();
+        strlcpy(s_turn.sid, "charm-side-chat", sizeof(s_turn.sid));
+        strlcpy(s_turn.user_ids[0], "charm-old", sizeof(s_turn.user_ids[0]));
+        strlcpy(s_turn.user_ids[1], "charm-old", sizeof(s_turn.user_ids[1]));
+        event("delta.message_start", "charm-r2", "charm-old");
+        event("delta.text_append", "charm-r2", "", "Old reply");
+        event("delta.message_done", "charm-r2");
+        settle();
+        clock_us += REVIEW_WATCH_US + 1;
+        event("message.assistant", "f7", "charm-old", "Too old");
+        assert(!strcmp(reviewed(), "Old reply"));
+        free(s_turn.texts);
+        s_turn.texts = nullptr;
+        break;
+    }
+    case 215: {   /* (6) withdrawn/emptied late reply is removed and can be restored */
+        assert(muse_review_init() == 0);
+        review_watch_clear();
+        pending_clear();
+        s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+        s_sub_sid[0] = '\0';
+        begin();
+        strlcpy(s_turn.user_ids[0], "w-note", sizeof(s_turn.user_ids[0]));
+        strlcpy(s_turn.user_ids[1], "w-note", sizeof(s_turn.user_ids[1]));
+        event("delta.message_start", "w-quick", "w-note");
+        event("delta.text_append", "w-quick", "", "Checking...");
+        event("delta.message_done", "w-quick");
+        settle();
+        clock_us += 60 * 1000000LL;
+        event("message.assistant", "w-late", "w-note", "Draft late answer");
+        assert(!strcmp(reviewed(), "Draft late answer"));
+        event("message.assistant", "w-late", "w-note", "");   /* emptied/withdrawn */
+        assert(!strcmp(reviewed(), "Checking..."));
+        event("message.assistant", "w-late", "w-note", "Final late answer");   /* restored */
+        assert(!strcmp(reviewed(), "Final late answer"));
+        free(s_turn.texts);
+        s_turn.texts = nullptr;
+        break;
+    }
+    case 216: {   /* (7) last-10 FIFO holds 10 newest late replies in order */
+        assert(muse_review_init() == 0);
+        review_watch_clear();
+        pending_clear();
+        s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+        s_sub_sid[0] = '\0';
+        begin();
+        strlcpy(s_turn.user_ids[0], "fifo-note", sizeof(s_turn.user_ids[0]));
+        strlcpy(s_turn.user_ids[1], "fifo-note", sizeof(s_turn.user_ids[1]));
+        event("delta.message_start", "fifo-0", "fifo-note");
+        event("delta.text_append", "fifo-0", "", "Reply 0");
+        event("delta.message_done", "fifo-0");
+        settle();
+        for (int i = 1; i <= 11; i++) {
+            char mid[32], text[32];
+            snprintf(mid, sizeof(mid), "fifo-%d", i);
+            snprintf(text, sizeof(text), "Reply %d", i);
+            event("message.assistant", mid, "fifo-note", text);
+        }
+        char bufs[MUSE_REVIEW_HISTORY_MAX][32];
+        muse_review_history_entry_t entries[MUSE_REVIEW_HISTORY_MAX];
+        for (int i = 0; i < MUSE_REVIEW_HISTORY_MAX; i++) {
+            entries[i] = { bufs[i], sizeof(bufs[i]), 0, false };
+        }
+        muse_review_snapshot_t snap;
+        size_t count = 0;
+        muse_review_history_snapshot(entries, MUSE_REVIEW_HISTORY_MAX, &count, &snap);
+        assert(count == MUSE_REVIEW_HISTORY_MAX);
+        assert(!strcmp(bufs[0], "Reply 11"));
+        assert(!strcmp(bufs[MUSE_REVIEW_HISTORY_MAX - 1], "Reply 2"));
+        free(s_turn.texts);
+        s_turn.texts = nullptr;
+        break;
+    }
+#endif
     case 43: presence_follows_the_main_chat(); break;
     case 36: canonical_late_progress_and_completion(); break;
     case 37: canonical_reply_during_notice(); break;
@@ -2391,12 +2607,12 @@ int main(int argc, char **argv) {
         on_event(line); cJSON_Delete(line);
         chat_node = "";
         int failed = fail_events;
-        turn_begin(s_turn.gen + 1);
+        turn_begin(s_turn.gen + 1, nullptr);
         assert(note_opens == 0 && disconnects == 0 && fail_events == failed + 1 && s_turn.phase != P_LISTEN);
         muse_options_t q;
         assert(muse_options_snapshot(&q) && q.status == MUSE_OPTIONS_READY && muse_options_request(q.generation, 0));
         chat_node = "gadget-0a1b2c";
-        turn_begin(s_turn.gen + 1);
+        turn_begin(s_turn.gen + 1, nullptr);
         assert(note_opens == 1 && disconnects == 0 && s_turn.phase == P_LISTEN);
         break;
     }
@@ -2598,10 +2814,11 @@ int main(int argc, char **argv) {
                 raise AssertionError(result.stdout + result.stderr)
         cls.binary = out / 'session'
         cls.watcher_binary = out / 'session-watcher'
+        cls.latest_binary = out / 'session-latest'
         cls.asan_binary = out / 'session-asan'
 
-    def run_case(self, case, watcher=False, asan=False):
-        binary = self.watcher_binary if watcher else self.asan_binary if asan else self.binary
+    def run_case(self, case, watcher=False, asan=False, latest=False):
+        binary = self.latest_binary if latest else self.watcher_binary if watcher else self.asan_binary if asan else self.binary
         result = subprocess.run([str(binary), str(case)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
@@ -3002,6 +3219,27 @@ int main(int argc, char **argv) {
 
     def test_a_canonical_row_repeating_the_pickers_widget_keeps_its_answer(self):
         self.run_case(99)
+
+    def test_latest_reply_instant_reply_lands_without_duplicate(self):
+        self.run_case(210, latest=True)
+
+    def test_latest_reply_quick_reply_then_late_handoff_answer_lands(self):
+        self.run_case(211, latest=True)
+
+    def test_latest_reply_slow_detach_and_expired_pending_still_lands(self):
+        self.run_case(212, latest=True)
+
+    def test_latest_reply_handoff_during_next_turn_does_not_pollute_turn(self):
+        self.run_case(213, latest=True)
+
+    def test_latest_reply_ignores_foreign_other_chat_and_expired_rows(self):
+        self.run_case(214, latest=True)
+
+    def test_latest_reply_withdrawn_late_reply_is_removed_and_restored(self):
+        self.run_case(215, latest=True)
+
+    def test_latest_reply_late_replies_keep_last_ten_fifo(self):
+        self.run_case(216, latest=True)
 
     def test_a_stale_done_repeating_the_pickers_widget_keeps_its_question(self):
         self.run_case(100)
