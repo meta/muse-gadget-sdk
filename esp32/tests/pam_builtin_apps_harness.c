@@ -42,8 +42,7 @@ static void assert_box_in_circle(const char *name, int x, int y, int w, int h, d
 
 static void test_geometry_and_gestures(void)
 {
-    /* Shared keypad symmetry & exact bounds. */
-    assert(MUSE_PAM_KEYPAD_X == MUSE_PAM_APP_SCREEN_W - (MUSE_PAM_KEYPAD_X + MUSE_PAM_KEYPAD_W));
+    /* Apps menu (unchanged). */
     assert_box_in_circle("apps.title", MUSE_PAM_APPS_TITLE_X, MUSE_PAM_APPS_TITLE_Y,
                          MUSE_PAM_APPS_TITLE_W, MUSE_PAM_APPS_TITLE_H, 10.0);
     assert_box_in_circle("apps.card0", MUSE_PAM_APPS_CARD_X, MUSE_PAM_APPS_CARD0_Y,
@@ -51,58 +50,81 @@ static void test_geometry_and_gestures(void)
     assert_box_in_circle("apps.card1", MUSE_PAM_APPS_CARD_X, MUSE_PAM_APPS_CARD1_Y,
                          MUSE_PAM_APPS_CARD_W, MUSE_PAM_APPS_CARD_H, 10.0);
 
-    /* Calculator 4x5. */
-    assert_box_in_circle("calc.title", MUSE_PAM_SUB_TITLE_X, MUSE_PAM_SUB_TITLE_Y,
-                         MUSE_PAM_SUB_TITLE_W, MUSE_PAM_SUB_TITLE_H, 10.0);
+    /* Calculator edge-to-edge: 4x4 exact quarters + 1x3 exact thirds + full-bleed '=' teal dome. */
+    assert(MUSE_PAM_CALC_KEYPAD_X == 0);
+    assert(MUSE_PAM_CALC_KEYPAD_W == MUSE_PAM_APP_SCREEN_W);
+    assert(MUSE_PAM_CALC_KEY_COLS * MUSE_PAM_CALC_KEY_W +
+           (MUSE_PAM_CALC_KEY_COLS - 1) * MUSE_PAM_CALC_KEY_GAP_X == MUSE_PAM_APP_SCREEN_W);
+    assert(MUSE_PAM_CALC_ROW4_COLS * MUSE_PAM_CALC_ROW4_KEY_W +
+           (MUSE_PAM_CALC_ROW4_COLS - 1) * MUSE_PAM_CALC_ROW4_GAP_X == MUSE_PAM_APP_SCREEN_W);
+    assert(MUSE_PAM_CALC_ROW4_Y == MUSE_PAM_CALC_KEYPAD_Y + MUSE_PAM_CALC_TOP4_H + MUSE_PAM_CALC_KEY_GAP_Y);
+    assert(MUSE_PAM_CALC_EQ_Y == MUSE_PAM_CALC_ROW4_Y + MUSE_PAM_CALC_KEY_H + MUSE_PAM_CALC_KEY_GAP_Y);
+    assert(MUSE_PAM_CALC_EQ_Y + MUSE_PAM_CALC_EQ_H == MUSE_PAM_APP_SCREEN_H);
     assert_box_in_circle("calc.expr", MUSE_PAM_CALC_EXPR_X, MUSE_PAM_CALC_EXPR_Y,
                          MUSE_PAM_CALC_EXPR_W, MUSE_PAM_CALC_EXPR_H, 10.0);
     assert_box_in_circle("calc.disp", MUSE_PAM_CALC_DISP_X, MUSE_PAM_CALC_DISP_Y,
                          MUSE_PAM_CALC_DISP_W, MUSE_PAM_CALC_DISP_H, 10.0);
-    assert(MUSE_PAM_CALC_EXPR_X + MUSE_PAM_CALC_EXPR_W == MUSE_PAM_KEYPAD_X + MUSE_PAM_KEYPAD_W);
-    assert_box_in_circle("calc.keypad", MUSE_PAM_KEYPAD_X, MUSE_PAM_CALC_KEYPAD_Y,
-                         MUSE_PAM_KEYPAD_W, MUSE_PAM_CALC_KEYPAD_H, 10.0);
-    for (int r = 0; r < MUSE_PAM_CALC_KEY_ROWS; r++) {
-        for (int c = 0; c < MUSE_PAM_KEY_COLS; c++) {
-            int x = MUSE_PAM_KEYPAD_X + c * (MUSE_PAM_KEY_W + MUSE_PAM_KEY_GAP);
-            int y = MUSE_PAM_CALC_KEYPAD_Y + r * (MUSE_PAM_KEY_H + MUSE_PAM_KEY_GAP);
-            assert_box_in_circle("calc.key", x, y, MUSE_PAM_KEY_W, MUSE_PAM_KEY_H, 10.0);
-        }
-    }
+    assert(MUSE_PAM_CALC_EXPR_X == MUSE_PAM_APP_SCREEN_W - (MUSE_PAM_CALC_EXPR_X + MUSE_PAM_CALC_EXPR_W));
+    assert(MUSE_PAM_CALC_DISP_X == MUSE_PAM_APP_SCREEN_W - (MUSE_PAM_CALC_DISP_X + MUSE_PAM_CALC_DISP_W));
+    /* Expression and result flush right. */
+    assert(MUSE_PAM_CALC_EXPR_X + MUSE_PAM_CALC_EXPR_W == MUSE_PAM_CALC_DISP_X + MUSE_PAM_CALC_DISP_W);
+    assert(MUSE_PAM_CALC_DISP_Y + MUSE_PAM_CALC_DISP_H < MUSE_PAM_CALC_KEYPAD_Y);
+    /* Outer bottom row label centers (., backspace) after inset sit well inside the round display. */
+    int calc_row4_cy = MUSE_PAM_CALC_ROW4_Y + MUSE_PAM_CALC_KEY_H / 2;
+    int calc_left_lbl_cx = MUSE_PAM_CALC_ROW4_KEY_W / 2 + MUSE_PAM_CALC_EDGE_INSET_X;
+    int calc_right_lbl_cx = MUSE_PAM_APP_SCREEN_W - calc_left_lbl_cx;
+    assert_box_in_circle("calc.row4_left_lbl", calc_left_lbl_cx - 10, calc_row4_cy - 10, 20, 20, 15.0);
+    assert_box_in_circle("calc.row4_right_lbl", calc_right_lbl_cx - 10, calc_row4_cy - 10, 20, 20, 15.0);
 
-    /* Currency dual rollers + swap + 4x4. */
-    assert_box_in_circle("curr.title", MUSE_PAM_SUB_TITLE_X, MUSE_PAM_SUB_TITLE_Y,
-                         MUSE_PAM_SUB_TITLE_W, MUSE_PAM_CURR_TITLE_H, 10.0);
-    assert_box_in_circle("curr.amt", MUSE_PAM_CURR_AMT_X, MUSE_PAM_CURR_AMT_Y,
+    /* Currency edge-to-edge 3x4 + symmetric pills/amounts/swap + footer gap. */
+    assert(MUSE_PAM_CURR_KEYPAD_X == 0);
+    assert(MUSE_PAM_CURR_KEYPAD_W == MUSE_PAM_APP_SCREEN_W);
+    assert(MUSE_PAM_CURR_KEY_COLS * MUSE_PAM_CURR_KEY_W +
+           (MUSE_PAM_CURR_KEY_COLS - 1) * MUSE_PAM_CURR_KEY_GAP_X == MUSE_PAM_APP_SCREEN_W);
+    assert_box_in_circle("curr.from_pill", MUSE_PAM_CURR_FROM_PILL_X, MUSE_PAM_CURR_PILL_Y,
+                         MUSE_PAM_CURR_PILL_W, MUSE_PAM_CURR_PILL_H, 10.0);
+    assert_box_in_circle("curr.to_pill", MUSE_PAM_CURR_TO_PILL_X, MUSE_PAM_CURR_PILL_Y,
+                         MUSE_PAM_CURR_PILL_W, MUSE_PAM_CURR_PILL_H, 10.0);
+    assert(MUSE_PAM_CURR_FROM_PILL_X ==
+           MUSE_PAM_APP_SCREEN_W - (MUSE_PAM_CURR_TO_PILL_X + MUSE_PAM_CURR_PILL_W));
+    assert_box_in_circle("curr.from_amt", MUSE_PAM_CURR_FROM_AMT_X, MUSE_PAM_CURR_AMT_Y,
                          MUSE_PAM_CURR_AMT_W, MUSE_PAM_CURR_AMT_H, 10.0);
-    assert_box_in_circle("curr.res", MUSE_PAM_CURR_RES_X, MUSE_PAM_CURR_RES_Y,
-                         MUSE_PAM_CURR_RES_W, MUSE_PAM_CURR_RES_H, 10.0);
-    assert_box_in_circle("curr.from_roller", MUSE_PAM_CURR_FROM_X, MUSE_PAM_CURR_ROLLER_Y,
-                         MUSE_PAM_CURR_ROLLER_W, MUSE_PAM_CURR_ROLLER_H, 10.0);
+    assert_box_in_circle("curr.to_amt", MUSE_PAM_CURR_TO_AMT_X, MUSE_PAM_CURR_AMT_Y,
+                         MUSE_PAM_CURR_AMT_W, MUSE_PAM_CURR_AMT_H, 10.0);
     assert_box_in_circle("curr.swap", MUSE_PAM_CURR_SWAP_X, MUSE_PAM_CURR_SWAP_Y,
-                         MUSE_PAM_CURR_SWAP_W, MUSE_PAM_CURR_SWAP_H, 10.0);
-    assert_box_in_circle("curr.to_roller", MUSE_PAM_CURR_TO_X, MUSE_PAM_CURR_ROLLER_Y,
-                         MUSE_PAM_CURR_ROLLER_W, MUSE_PAM_CURR_ROLLER_H, 10.0);
-    /* Roller horizontal symmetry & exact flush with keypad edges. */
-    assert(MUSE_PAM_CURR_FROM_X == MUSE_PAM_KEYPAD_X);
-    assert(MUSE_PAM_CURR_TO_X + MUSE_PAM_CURR_ROLLER_W == MUSE_PAM_KEYPAD_X + MUSE_PAM_KEYPAD_W);
-    assert(MUSE_PAM_CURR_FROM_X == MUSE_PAM_APP_SCREEN_W - (MUSE_PAM_CURR_TO_X + MUSE_PAM_CURR_ROLLER_W));
-    assert(MUSE_PAM_CURR_SWAP_X - (MUSE_PAM_CURR_FROM_X + MUSE_PAM_CURR_ROLLER_W) ==
-           MUSE_PAM_CURR_TO_X - (MUSE_PAM_CURR_SWAP_X + MUSE_PAM_CURR_SWAP_W));
-    /* Selected row aligns horizontally with swap button midpoint. */
-    assert(MUSE_PAM_CURR_ROLLER_Y + MUSE_PAM_CURR_ROLLER_H / 2 ==
-           MUSE_PAM_CURR_SWAP_Y + MUSE_PAM_CURR_SWAP_H / 2);
-    assert_box_in_circle("curr.keypad", MUSE_PAM_KEYPAD_X, MUSE_PAM_CURR_KEYPAD_Y,
-                         MUSE_PAM_KEYPAD_W, MUSE_PAM_CURR_KEYPAD_H, 10.0);
+                         MUSE_PAM_CURR_SWAP_SIZE, MUSE_PAM_CURR_SWAP_SIZE, 10.0);
+    assert(MUSE_PAM_CURR_FROM_AMT_X == MUSE_PAM_CURR_FROM_PILL_X);
+    assert(MUSE_PAM_CURR_TO_AMT_X + MUSE_PAM_CURR_AMT_W ==
+           MUSE_PAM_CURR_TO_PILL_X + MUSE_PAM_CURR_PILL_W);
+    assert(MUSE_PAM_CURR_SWAP_X - (MUSE_PAM_CURR_FROM_AMT_X + MUSE_PAM_CURR_AMT_W) ==
+           MUSE_PAM_CURR_TO_AMT_X - (MUSE_PAM_CURR_SWAP_X + MUSE_PAM_CURR_SWAP_SIZE));
+    assert(MUSE_PAM_CURR_SWAP_Y + MUSE_PAM_CURR_SWAP_SIZE / 2 ==
+           MUSE_PAM_CURR_AMT_Y + MUSE_PAM_CURR_AMT_H / 2);
+    assert(MUSE_PAM_CURR_AMT_Y + MUSE_PAM_CURR_AMT_H < MUSE_PAM_CURR_KEYPAD_Y);
+
+    /* Outer bottom label centers (C, backspace) inside round display. */
+    int curr_row3_cy = MUSE_PAM_CURR_KEYPAD_Y +
+                       3 * (MUSE_PAM_CURR_KEY_H + MUSE_PAM_CURR_KEY_GAP_Y) +
+                       MUSE_PAM_CURR_KEY_H / 2;
+    int curr_left_lbl_cx = MUSE_PAM_CURR_KEY_W / 2 + MUSE_PAM_CURR_EDGE_INSET_X;
+    int curr_right_lbl_cx = MUSE_PAM_APP_SCREEN_W - curr_left_lbl_cx;
+    assert_box_in_circle("curr.row3_left_lbl", curr_left_lbl_cx - 10, curr_row3_cy - 10, 20, 20, 15.0);
+    assert_box_in_circle("curr.row3_right_lbl", curr_right_lbl_cx - 10, curr_row3_cy - 10, 20, 20, 15.0);
+
+    /* Footer separated cleanly below keypad and inside circle. */
+    assert(MUSE_PAM_CURR_RATE_Y - (MUSE_PAM_CURR_KEYPAD_Y + MUSE_PAM_CURR_KEYPAD_H) >= 10);
     assert_box_in_circle("curr.rate", MUSE_PAM_CURR_RATE_X, MUSE_PAM_CURR_RATE_Y,
                          MUSE_PAM_CURR_RATE_W, MUSE_PAM_CURR_RATE_H, 10.0);
     assert_box_in_circle("curr.date", MUSE_PAM_CURR_DATE_X, MUSE_PAM_CURR_DATE_Y,
                          MUSE_PAM_CURR_DATE_W, MUSE_PAM_CURR_DATE_H, 10.0);
+    assert(MUSE_PAM_CURR_RATE_X ==
+           MUSE_PAM_APP_SCREEN_W - (MUSE_PAM_CURR_RATE_X + MUSE_PAM_CURR_RATE_W));
+    assert(MUSE_PAM_CURR_DATE_X ==
+           MUSE_PAM_APP_SCREEN_W - (MUSE_PAM_CURR_DATE_X + MUSE_PAM_CURR_DATE_W));
 
-    /* Gesture routing: roller drags suppress swipe-right back. */
-    assert(muse_pam_apps_gesture_back_allowed(false, true));
-    assert(!muse_pam_apps_gesture_back_allowed(true, true));
-    assert(!muse_pam_apps_gesture_back_allowed(false, false));
-    assert(!muse_pam_apps_gesture_back_allowed(true, false));
+    /* Gesture routing: swipe-right always navigates back (no rollers remain). */
+    assert(muse_pam_apps_gesture_back_allowed(true));
+    assert(!muse_pam_apps_gesture_back_allowed(false));
 }
 
 static void press_seq(muse_calc_t *c, const char *seq)
@@ -277,11 +299,10 @@ static void test_currency(void)
     static const char FIXTURE[] =
         "{\"amount\":1.0,\"base\":\"THB\",\"date\":\"2026-12-24\",\"rates\":{\"INR\":2.7394,\"USD\":0.02949}}";
 
-    /* Roller option order matches enum exactly. */
-    assert(MUSE_CURR_INR == 0 && strcmp(muse_curr_code_name(MUSE_CURR_INR), "INR") == 0);
-    assert(MUSE_CURR_USD == 1 && strcmp(muse_curr_code_name(MUSE_CURR_USD), "USD") == 0);
-    assert(MUSE_CURR_THB == 2 && strcmp(muse_curr_code_name(MUSE_CURR_THB), "THB") == 0);
-    assert(strcmp(MUSE_CURR_ROLLER_OPTIONS, "INR\nUSD\nTHB") == 0);
+    /* Cycle order: THB -> INR -> USD -> THB. */
+    assert(MUSE_CURR_THB == 0 && strcmp(muse_curr_code_name(MUSE_CURR_THB), "THB") == 0);
+    assert(MUSE_CURR_INR == 1 && strcmp(muse_curr_code_name(MUSE_CURR_INR), "INR") == 0);
+    assert(MUSE_CURR_USD == 2 && strcmp(muse_curr_code_name(MUSE_CURR_USD), "USD") == 0);
 
     /* Fetch-on-every-open policy (no 6h gate). */
     assert(muse_curr_should_fetch_on_open(true, false));
@@ -317,45 +338,112 @@ static void test_currency(void)
         assert(memcmp(&r, &saved, sizeof(r)) == 0);
     }
 
-    /* Conversions via THB pivot. */
+    /* Default pair + cycle both sides with never-same swap rule. */
     muse_curr_t c;
     muse_curr_init(&c);
     assert(c.from == MUSE_CURR_THB && c.to == MUSE_CURR_INR);
-    muse_curr_press(&c, MUSE_CURR_KEY_1);
+    assert(strcmp(c.amount, "0") == 0);
+
+    muse_curr_cycle_from(&c); /* THB->INR hits INR: swaps to INR->THB */
+    assert(c.from == MUSE_CURR_INR && c.to == MUSE_CURR_THB);
+    muse_curr_cycle_from(&c); /* INR->USD */
+    assert(c.from == MUSE_CURR_USD && c.to == MUSE_CURR_THB);
+    muse_curr_cycle_from(&c); /* USD->THB hits THB: swaps to THB->USD */
+    assert(c.from == MUSE_CURR_THB && c.to == MUSE_CURR_USD);
+
+    muse_curr_cycle_to(&c); /* USD->THB hits THB: swaps to USD->THB */
+    assert(c.from == MUSE_CURR_USD && c.to == MUSE_CURR_THB);
+    muse_curr_cycle_to(&c); /* THB->INR */
+    assert(c.from == MUSE_CURR_USD && c.to == MUSE_CURR_INR);
+    muse_curr_cycle_to(&c); /* INR->USD hits USD: swaps to INR->USD */
+    assert(c.from == MUSE_CURR_INR && c.to == MUSE_CURR_USD);
+
+    /* Direct setters also enforce never-same. */
+    muse_curr_set_from(&c, MUSE_CURR_USD);
+    assert(c.from == MUSE_CURR_USD && c.to == MUSE_CURR_INR);
+    muse_curr_set_to(&c, MUSE_CURR_USD);
+    assert(c.from == MUSE_CURR_INR && c.to == MUSE_CURR_USD);
+
+    /* Reset to THB -> INR and test amount entry incl. hold-0 decimal. */
+    muse_curr_init(&c);
     muse_curr_press(&c, MUSE_CURR_KEY_0);
-    muse_curr_press(&c, MUSE_CURR_KEY_00);
-    assert(strcmp(c.amount, "1000") == 0);
+    assert(strcmp(c.amount, "0") == 0); /* no leading 00 */
+    muse_curr_hold_zero(&c);
+    assert(strcmp(c.amount, "0.") == 0);
+    muse_curr_hold_zero(&c);
+    assert(strcmp(c.amount, "0.") == 0); /* single decimal only */
+    muse_curr_press(&c, MUSE_CURR_KEY_5);
+    muse_curr_press(&c, MUSE_CURR_KEY_2);
+    muse_curr_press(&c, MUSE_CURR_KEY_9);
+    assert(strcmp(c.amount, "0.52") == 0); /* capped at 2 decimals */
+    muse_curr_press(&c, MUSE_CURR_KEY_BACKSPACE);
+    assert(strcmp(c.amount, "0.5") == 0);
+    muse_curr_press(&c, MUSE_CURR_KEY_BACKSPACE);
+    assert(strcmp(c.amount, "0.") == 0);
+    muse_curr_press(&c, MUSE_CURR_KEY_BACKSPACE);
+    assert(strcmp(c.amount, "0") == 0);
+    muse_curr_press(&c, MUSE_CURR_KEY_BACKSPACE);
+    assert(strcmp(c.amount, "0") == 0);
+
+    /* Type 1234 -> 3,380 (0 decimals >= 1000, matching approved mock). */
+    muse_curr_press(&c, MUSE_CURR_KEY_1);
+    muse_curr_press(&c, MUSE_CURR_KEY_2);
+    muse_curr_press(&c, MUSE_CURR_KEY_3);
+    muse_curr_press(&c, MUSE_CURR_KEY_4);
+    assert(strcmp(c.amount, "1234") == 0);
 
     double out = 0.0;
     assert(muse_curr_convert(&c, &r, &out));
-    assert_near(out, 2739.40, 1e-6);
+    assert_near(out, 3380.4196, 1e-4);
+    assert(muse_curr_converted_decimals(out) == 0);
+    assert(muse_curr_converted_decimals(999.99) == 2);
+    assert(muse_curr_converted_decimals(1000.0) == 0);
+    assert(muse_curr_converted_decimals(0.0) == 0);
 
     char money[32], rate_line[48], entry[32];
-    muse_curr_format_money(out, 2, money, sizeof(money));
-    assert(strcmp(money, "2,739.40") == 0);
+    muse_curr_format_money(out, muse_curr_converted_decimals(out), money, sizeof(money));
+    assert(strcmp(money, "3,380") == 0);
     muse_curr_format_entry(c.amount, entry, sizeof(entry));
-    assert(strcmp(entry, "1,000") == 0);
+    assert(strcmp(entry, "1,234") == 0);
     assert(muse_curr_format_rate_line(&r, MUSE_CURR_THB, MUSE_CURR_INR, rate_line, sizeof(rate_line)));
     assert(strcmp(rate_line, "1 THB = 2.7394 INR") == 0);
 
-    /* Swap & direct roller selection. */
+    /* Swap converts INR -> THB (450.46 < 1000 -> 2 decimals). */
     muse_curr_swap(&c);
     assert(c.from == MUSE_CURR_INR && c.to == MUSE_CURR_THB);
     assert(muse_curr_convert(&c, &r, &out));
-    assert_near(out, 1000.0 / 2.7394, 1e-6);
+    assert_near(out, 1234.0 / 2.7394, 1e-6);
+    assert(muse_curr_converted_decimals(out) == 2);
+    muse_curr_format_money(out, muse_curr_converted_decimals(out), money, sizeof(money));
+    assert(strcmp(money, "450.46") == 0);
 
+    /* Clear resets amount to "0". */
+    muse_curr_press(&c, MUSE_CURR_KEY_CLEAR);
+    assert(strcmp(c.amount, "0") == 0);
+
+    /* Length cap check (MUSE_CURR_AMOUNT_MAX_CHARS == 12). */
+    for (int i = 0; i < 20; i++) {
+        muse_curr_press(&c, MUSE_CURR_KEY_9);
+    }
+    assert(strlen(c.amount) == MUSE_CURR_AMOUNT_MAX_CHARS);
+
+    /* INR -> USD via THB pivot. */
+    muse_curr_press(&c, MUSE_CURR_KEY_CLEAR);
+    muse_curr_press(&c, MUSE_CURR_KEY_1);
+    muse_curr_press(&c, MUSE_CURR_KEY_0);
+    muse_curr_press(&c, MUSE_CURR_KEY_0);
+    muse_curr_press(&c, MUSE_CURR_KEY_0);
     muse_curr_set_to(&c, MUSE_CURR_USD);
     assert(c.from == MUSE_CURR_INR && c.to == MUSE_CURR_USD);
     assert(muse_curr_convert(&c, &r, &out));
     assert_near(out, 1000.0 * (0.02949 / 2.7394), 1e-6);
 
-    /* Same-currency works even without rates. */
+    /* Same-currency pair_rate still works directly even without rates. */
     muse_curr_rates_t empty;
     memset(&empty, 0, sizeof(empty));
-    muse_curr_set_from(&c, MUSE_CURR_USD);
-    muse_curr_set_to(&c, MUSE_CURR_USD);
-    assert(muse_curr_convert(&c, &empty, &out));
-    assert_near(out, 1000.0, 1e-9);
+    double same_rate = 0.0;
+    assert(muse_curr_pair_rate(&empty, MUSE_CURR_USD, MUSE_CURR_USD, &same_rate));
+    assert_near(same_rate, 1.0, 1e-9);
 
     /* Missing rates with different currencies must fail honestly. */
     muse_curr_set_from(&c, MUSE_CURR_THB);
@@ -370,7 +458,35 @@ static void test_currency(void)
     muse_curr_format_entry(".", entry, sizeof(entry));
     assert(strcmp(entry, "0.") == 0);
 
-    /* Honest status/age formatting. */
+    /* Combined two-line footer formatting (rate + bullet + date, honest status). */
+    char f1[64], f2[64];
+    assert(muse_curr_format_footer(&r, MUSE_CURR_THB, MUSE_CURR_INR, t0 + 12 * 60,
+                                   true, false, "", f1, sizeof(f1), f2, sizeof(f2)));
+    assert(strcmp(f1, "1 THB = 2.7394 INR \xE2\x80\xA2 24 Dec") == 0);
+    assert(strcmp(f2, "updated 12m ago") == 0);
+
+    /* Offline cached conversion still works and footer shows offline, cached. */
+    assert(muse_curr_format_footer(&r, MUSE_CURR_THB, MUSE_CURR_INR, t0 + 7200,
+                                   false, false, "", f1, sizeof(f1), f2, sizeof(f2)));
+    assert(strcmp(f1, "1 THB = 2.7394 INR \xE2\x80\xA2 24 Dec") == 0);
+    assert(strcmp(f2, "offline, cached") == 0);
+
+    assert(muse_curr_format_footer(&r, MUSE_CURR_THB, MUSE_CURR_INR, t0,
+                                   true, true, "", f1, sizeof(f1), f2, sizeof(f2)));
+    assert(strcmp(f2, "Updating...") == 0);
+
+    /* Clock unsynced: never invent an age. */
+    assert(muse_curr_format_footer(&r, MUSE_CURR_THB, MUSE_CURR_INR, 0,
+                                   true, false, "", f1, sizeof(f1), f2, sizeof(f2)));
+    assert(strcmp(f2, "") == 0);
+
+    /* No rates yet: honest error lines. */
+    assert(!muse_curr_format_footer(&empty, MUSE_CURR_THB, MUSE_CURR_INR, t0,
+                                    false, false, "", f1, sizeof(f1), f2, sizeof(f2)));
+    assert(strcmp(f1, "No rate loaded") == 0);
+    assert(strcmp(f2, "No rates yet - connect Wi-Fi") == 0);
+
+    /* Existing single-line status helper unchanged. */
     char st[64];
     muse_curr_format_status(&empty, t0, false, false, "", st, sizeof(st));
     assert(strcmp(st, "No rates yet - connect Wi-Fi") == 0);

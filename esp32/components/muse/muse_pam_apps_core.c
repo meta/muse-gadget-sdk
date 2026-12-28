@@ -521,9 +521,9 @@ const char *muse_calc_display(const muse_calc_t *c)
 const char *muse_curr_code_name(muse_curr_code_t code)
 {
     switch (code) {
+    case MUSE_CURR_THB: return "THB";
     case MUSE_CURR_INR: return "INR";
     case MUSE_CURR_USD: return "USD";
-    case MUSE_CURR_THB: return "THB";
     default: return "THB";
     }
 }
@@ -586,13 +586,6 @@ void muse_curr_press(muse_curr_t *c, muse_curr_key_t key)
             }
         }
         break;
-    case MUSE_CURR_KEY_00:
-        if (strcmp(c->amount, "0") == 0) {
-            return;
-        }
-        curr_append_digit(c, '0');
-        curr_append_digit(c, '0');
-        break;
     case MUSE_CURR_KEY_0: curr_append_digit(c, '0'); break;
     case MUSE_CURR_KEY_1: curr_append_digit(c, '1'); break;
     case MUSE_CURR_KEY_2: curr_append_digit(c, '2'); break;
@@ -603,24 +596,47 @@ void muse_curr_press(muse_curr_t *c, muse_curr_key_t key)
     case MUSE_CURR_KEY_7: curr_append_digit(c, '7'); break;
     case MUSE_CURR_KEY_8: curr_append_digit(c, '8'); break;
     case MUSE_CURR_KEY_9: curr_append_digit(c, '9'); break;
-    case MUSE_CURR_KEY_SWAP:
-        muse_curr_swap(c);
-        break;
-    case MUSE_CURR_KEY_REFRESH:
-        break;
     }
+}
+
+void muse_curr_hold_zero(muse_curr_t *c)
+{
+    muse_curr_press(c, MUSE_CURR_KEY_DOT);
+}
+
+static muse_curr_code_t next_code(muse_curr_code_t code)
+{
+    return (muse_curr_code_t)(((unsigned)code + 1u) % (unsigned)MUSE_CURR_COUNT);
 }
 
 void muse_curr_set_from(muse_curr_t *c, muse_curr_code_t code)
 {
     if (!c || (unsigned)code >= MUSE_CURR_COUNT) return;
+    if (code == c->to) {
+        c->to = c->from;
+    }
     c->from = code;
 }
 
 void muse_curr_set_to(muse_curr_t *c, muse_curr_code_t code)
 {
     if (!c || (unsigned)code >= MUSE_CURR_COUNT) return;
+    if (code == c->from) {
+        c->from = c->to;
+    }
     c->to = code;
+}
+
+void muse_curr_cycle_from(muse_curr_t *c)
+{
+    if (!c) return;
+    muse_curr_set_from(c, next_code(c->from));
+}
+
+void muse_curr_cycle_to(muse_curr_t *c)
+{
+    if (!c) return;
+    muse_curr_set_to(c, next_code(c->to));
 }
 
 void muse_curr_swap(muse_curr_t *c)
@@ -629,6 +645,14 @@ void muse_curr_swap(muse_curr_t *c)
     muse_curr_code_t tmp = c->from;
     c->from = c->to;
     c->to = tmp;
+}
+
+int muse_curr_converted_decimals(double v)
+{
+    if (!isfinite(v) || v == 0.0 || fabs(v) >= 1000.0) {
+        return 0;
+    }
+    return 2;
 }
 
 double muse_curr_parse_amount(const char *s)
@@ -1145,4 +1169,77 @@ void muse_curr_format_status(const muse_curr_rates_t *r, int64_t now_epoch,
         snprintf(age, sizeof(age), "%dd ago", (int)(age_s / 86400));
     }
     snprintf(out, cap, "Rates %s | updated %s", short_date, age);
+}
+
+bool muse_curr_format_footer(const muse_curr_rates_t *r, muse_curr_code_t from,
+                             muse_curr_code_t to, int64_t now_epoch,
+                             bool wifi_connected, bool fetching,
+                             const char *fetch_err,
+                             char *line1, size_t line1_cap,
+                             char *line2, size_t line2_cap)
+{
+    if (!line1 || line1_cap == 0 || !line2 || line2_cap == 0) {
+        return false;
+    }
+    line1[0] = '\0';
+    line2[0] = '\0';
+
+    char rate_buf[48];
+    bool have_rate = muse_curr_format_rate_line(r, from, to, rate_buf, sizeof(rate_buf));
+    if (!have_rate) {
+        snprintf(line1, line1_cap, "No rate loaded");
+        if (fetching) {
+            snprintf(line2, line2_cap, "Updating rates...");
+        } else if (!wifi_connected) {
+            snprintf(line2, line2_cap, "No rates yet - connect Wi-Fi");
+        } else if (fetch_err && fetch_err[0]) {
+            snprintf(line2, line2_cap, "Fetch failed: %s", fetch_err);
+        } else {
+            snprintf(line2, line2_cap, "Tap footer to refresh");
+        }
+        return false;
+    }
+
+    char short_date[12] = "";
+    if (r && r->valid) {
+        if (!muse_curr_format_short_date(r->date, short_date, sizeof(short_date))) {
+            snprintf(short_date, sizeof(short_date), "%s", r->date);
+        }
+    }
+    if (short_date[0]) {
+        /* U+2022 bullet (present in LVGL Montserrat 12/14/16) */
+        snprintf(line1, line1_cap, "%s \xE2\x80\xA2 %s", rate_buf, short_date);
+    } else {
+        snprintf(line1, line1_cap, "%s", rate_buf);
+    }
+
+    if (fetching) {
+        snprintf(line2, line2_cap, "Updating...");
+        return true;
+    }
+    if (!wifi_connected) {
+        snprintf(line2, line2_cap, "offline, cached");
+        return true;
+    }
+    if (fetch_err && fetch_err[0]) {
+        snprintf(line2, line2_cap, "cached (%s)", fetch_err);
+        return true;
+    }
+    bool have_age = (r && r->valid && now_epoch > 0 && r->fetched_epoch > 0 &&
+                     now_epoch >= r->fetched_epoch);
+    if (!have_age) {
+        line2[0] = '\0';
+        return true;
+    }
+    int64_t age_s = now_epoch - r->fetched_epoch;
+    if (age_s < 60) {
+        snprintf(line2, line2_cap, "updated just now");
+    } else if (age_s < 3600) {
+        snprintf(line2, line2_cap, "updated %dm ago", (int)(age_s / 60));
+    } else if (age_s < 86400) {
+        snprintf(line2, line2_cap, "updated %dh ago", (int)(age_s / 3600));
+    } else {
+        snprintf(line2, line2_cap, "updated %dd ago", (int)(age_s / 86400));
+    }
+    return true;
 }

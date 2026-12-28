@@ -65,12 +65,13 @@ static lv_event_cb_t s_settings_back_cb;
 static lv_obj_t *s_calc_expr_lbl;
 static lv_obj_t *s_calc_disp_lbl;
 
+static lv_obj_t *s_curr_from_lbl;
+static lv_obj_t *s_curr_to_lbl;
 static lv_obj_t *s_curr_amt_lbl;
 static lv_obj_t *s_curr_res_lbl;
-static lv_obj_t *s_curr_from_roller;
-static lv_obj_t *s_curr_to_roller;
 static lv_obj_t *s_curr_rate_lbl;
 static lv_obj_t *s_curr_date_lbl;
+static bool s_curr_zero_long_pressed;
 static uint32_t s_curr_shown_gen;
 static bool s_curr_shown_fetching;
 static bool s_curr_shown_wifi;
@@ -107,8 +108,6 @@ static const lv_font_t *fit_result_font(const char *text, int max_w, bool large_
     return &lv_font_montserrat_14;
 }
 
-/* Ignore swipe-right back when the active touch started on an lv_roller so
- * vertical currency scrolling never fights page back navigation. */
 static void on_app_gesture(lv_event_t *e)
 {
     (void)e;
@@ -116,20 +115,15 @@ static void on_app_gesture(lv_event_t *e)
     if (!indev) {
         return;
     }
-    lv_obj_t *active = lv_indev_get_active_obj();
-    bool is_roller = (active != NULL) && lv_obj_check_type(active, &lv_roller_class);
     bool is_right = (lv_indev_get_gesture_dir(indev) == LV_DIR_RIGHT);
-    if (muse_pam_apps_gesture_back_allowed(is_roller, is_right) && s_settings_back_cb) {
+    if (muse_pam_apps_gesture_back_allowed(is_right) && s_settings_back_cb) {
         lv_indev_wait_release(indev);
         s_settings_back_cb(NULL);
     }
 }
 
-static lv_obj_t *make_base_page(lv_obj_t *tile, const char *title,
-                                int tx, int ty, int tw, int th,
-                                lv_event_cb_t on_back, lv_event_cb_t on_gesture)
+static lv_obj_t *make_plain_page(lv_obj_t *tile, lv_event_cb_t on_back)
 {
-    (void)on_gesture;
     s_settings_back_cb = on_back;
 
     lv_obj_t *p = lv_obj_create(tile);
@@ -142,6 +136,14 @@ static lv_obj_t *make_base_page(lv_obj_t *tile, const char *title,
     /* Match muse_settings_ui.c catch_swipes() so swipe-right goes back cleanly. */
     lv_obj_remove_flag(p, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_event_cb(p, on_app_gesture, LV_EVENT_GESTURE, NULL);
+    return p;
+}
+
+static lv_obj_t *make_menu_page(lv_obj_t *tile, const char *title,
+                                int tx, int ty, int tw, int th,
+                                lv_event_cb_t on_back)
+{
+    lv_obj_t *p = make_plain_page(tile, on_back);
 
     lv_obj_t *hit = lv_obj_create(p);
     lv_obj_remove_style_all(hit);
@@ -166,12 +168,14 @@ static lv_obj_t *make_base_page(lv_obj_t *tile, const char *title,
     return p;
 }
 
-/* ---------- Shared keypad built on LVGL's lv_buttonmatrix (1 widget) ---------- */
+/* ---------- Shared edge-to-edge keypad (lv_buttonmatrix, 1 widget) ---------- */
 
 typedef struct {
     uint32_t bg_hex;
     uint32_t fg_hex;
     const lv_font_t *font;
+    int16_t ofs_x;
+    int16_t ofs_y;
 } pam_btn_style_t;
 
 typedef struct {
@@ -201,7 +205,7 @@ static void on_bm_draw_task(lv_event_t *e)
     if (fill) {
         fill->color = lv_color_hex(pressed ? MUSE_PAM_COLOR_KEY_PRESSED : st->bg_hex);
         fill->opa = LV_OPA_COVER;
-        fill->radius = MUSE_PAM_KEY_RADIUS;
+        fill->radius = 0; /* flat-top edge-to-edge cells separated by black gutters */
     }
     lv_draw_label_dsc_t *lbl = lv_draw_task_get_label_dsc(task);
     if (lbl) {
@@ -209,33 +213,39 @@ static void on_bm_draw_task(lv_event_t *e)
         if (st->font) {
             lbl->font = st->font;
         }
+        lbl->ofs_x = st->ofs_x;
+        lbl->ofs_y = st->ofs_y;
     }
 }
 
-static lv_obj_t *build_shared_buttonmatrix(lv_obj_t *parent, int y, int h,
-                                           const char *const *map,
-                                           const pam_bm_ctx_t *style_ctx,
-                                           lv_event_cb_t on_value_changed)
+static lv_obj_t *build_edge_buttonmatrix(lv_obj_t *parent, int x, int y, int w, int h,
+                                         int gap_x, int gap_y,
+                                         const char *const *map,
+                                         const pam_bm_ctx_t *style_ctx,
+                                         lv_event_cb_t on_value_changed)
 {
     lv_obj_t *bm = lv_buttonmatrix_create(parent);
     lv_obj_remove_style_all(bm);
-    lv_obj_set_pos(bm, MUSE_PAM_KEYPAD_X, y);
-    lv_obj_set_size(bm, MUSE_PAM_KEYPAD_W, h);
-    lv_obj_set_style_bg_opa(bm, LV_OPA_TRANSP, 0);
+    lv_obj_set_pos(bm, x, y);
+    lv_obj_set_size(bm, w, h);
+    /* Pure-black gutters between flat rectangular cells. */
+    lv_obj_set_style_bg_color(bm, lv_color_hex(MUSE_PAM_COLOR_BG), 0);
+    lv_obj_set_style_bg_opa(bm, LV_OPA_COVER, 0);
     lv_obj_set_style_pad_all(bm, 0, 0);
-    lv_obj_set_style_pad_row(bm, MUSE_PAM_KEY_GAP, 0);
-    lv_obj_set_style_pad_column(bm, MUSE_PAM_KEY_GAP, 0);
+    lv_obj_set_style_pad_column(bm, gap_x, 0);
+    lv_obj_set_style_pad_row(bm, gap_y, 0);
 
     lv_obj_set_style_bg_color(bm, lv_color_hex(MUSE_PAM_COLOR_KEY_NUM), LV_PART_ITEMS);
     lv_obj_set_style_bg_color(bm, lv_color_hex(MUSE_PAM_COLOR_KEY_PRESSED), LV_PART_ITEMS | LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(bm, LV_OPA_COVER, LV_PART_ITEMS);
-    lv_obj_set_style_radius(bm, MUSE_PAM_KEY_RADIUS, LV_PART_ITEMS);
+    lv_obj_set_style_radius(bm, 0, LV_PART_ITEMS);
     lv_obj_set_style_text_font(bm, &lv_font_montserrat_20, LV_PART_ITEMS);
     lv_obj_set_style_text_color(bm, lv_color_hex(MUSE_PAM_COLOR_TEXT), LV_PART_ITEMS);
 
     lv_buttonmatrix_set_map(bm, map);
     lv_buttonmatrix_set_button_ctrl_all(bm, LV_BUTTONMATRIX_CTRL_NO_REPEAT);
 
+    lv_obj_add_flag(bm, LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(bm, LV_OBJ_FLAG_SEND_DRAW_TASK_EVENTS);
     lv_obj_add_event_cb(bm, on_bm_draw_task, LV_EVENT_DRAW_TASK_ADDED, (void *)style_ctx);
     lv_obj_add_event_cb(bm, on_value_changed, LV_EVENT_VALUE_CHANGED, NULL);
@@ -420,7 +430,7 @@ static void fx_fetch_task(void *arg)
     vTaskDelete(NULL);
 }
 
-/* Fetch latest rates on EVERY open and explicit Refresh when Wi-Fi is up (single-flight). */
+/* Fetch latest rates on EVERY open and footer tap when Wi-Fi is up (single-flight). */
 static void start_fetch_if_online(void)
 {
     bool wifi = muse_wifi_connected();
@@ -447,7 +457,7 @@ static void start_fetch_if_online(void)
     }
 }
 
-/* ---------- Apps menu page ---------- */
+/* ---------- Apps menu page (unchanged) ---------- */
 
 static lv_obj_t *make_app_card(lv_obj_t *parent, int y, uint32_t badge_hex,
                                const char *badge_text, const char *title,
@@ -511,10 +521,11 @@ lv_obj_t *muse_pam_apps_ui_build_menu(lv_obj_t *tile,
                                       lv_event_cb_t on_open_calc,
                                       lv_event_cb_t on_open_currency)
 {
-    lv_obj_t *p = make_base_page(tile, "APPS",
+    (void)on_gesture;
+    lv_obj_t *p = make_menu_page(tile, "APPS",
                                  MUSE_PAM_APPS_TITLE_X, MUSE_PAM_APPS_TITLE_Y,
                                  MUSE_PAM_APPS_TITLE_W, MUSE_PAM_APPS_TITLE_H,
-                                 on_back, on_gesture);
+                                 on_back);
     make_app_card(p, MUSE_PAM_APPS_CARD0_Y, MUSE_PAM_COLOR_KEY_EQ,
                   "( )", "Calculator", "Brackets & arithmetic", on_open_calc);
     make_app_card(p, MUSE_PAM_APPS_CARD1_Y, MUSE_PAM_COLOR_KEY_OP,
@@ -522,7 +533,7 @@ lv_obj_t *muse_pam_apps_ui_build_menu(lv_obj_t *tile,
     return p;
 }
 
-/* ---------- Calculator page (4x5 bracket keypad via lv_buttonmatrix) ---------- */
+/* ---------- Calculator page (4x4 quarters + 1x3 thirds + full-bleed '=' teal dome) ---------- */
 
 static void refresh_calc_ui(void)
 {
@@ -539,14 +550,42 @@ static void refresh_calc_ui(void)
     lv_label_set_text(s_calc_disp_lbl, disp);
 }
 
-static void on_calc_bm_key(lv_event_t *e)
+static void on_calc_top4_key(lv_event_t *e)
 {
+    static const muse_calc_key_t TOP4_MAP[MUSE_PAM_CALC_KEY_ROWS_4 * MUSE_PAM_CALC_KEY_COLS] = {
+        MUSE_CALC_KEY_CLEAR, MUSE_CALC_KEY_LPAREN, MUSE_CALC_KEY_RPAREN, MUSE_CALC_KEY_DIV,
+        MUSE_CALC_KEY_7,     MUSE_CALC_KEY_8,      MUSE_CALC_KEY_9,      MUSE_CALC_KEY_MUL,
+        MUSE_CALC_KEY_4,     MUSE_CALC_KEY_5,      MUSE_CALC_KEY_6,      MUSE_CALC_KEY_SUB,
+        MUSE_CALC_KEY_1,     MUSE_CALC_KEY_2,      MUSE_CALC_KEY_3,      MUSE_CALC_KEY_ADD,
+    };
     lv_obj_t *bm = lv_event_get_target(e);
     uint32_t id = lv_buttonmatrix_get_selected_button(bm);
-    if (id > (uint32_t)MUSE_CALC_KEY_EQ) {
+    if (id >= (uint32_t)(MUSE_PAM_CALC_KEY_ROWS_4 * MUSE_PAM_CALC_KEY_COLS)) {
         return;
     }
-    muse_calc_press(&s_calc, (muse_calc_key_t)id);
+    muse_calc_press(&s_calc, TOP4_MAP[id]);
+    refresh_calc_ui();
+}
+
+static void on_calc_row4_key(lv_event_t *e)
+{
+    /* Bottom keypad row (exact thirds): . | 0 | backspace (red icon only, rightmost). */
+    static const muse_calc_key_t ROW4_MAP[MUSE_PAM_CALC_ROW4_COLS] = {
+        MUSE_CALC_KEY_DOT, MUSE_CALC_KEY_0, MUSE_CALC_KEY_BACKSPACE,
+    };
+    lv_obj_t *bm = lv_event_get_target(e);
+    uint32_t id = lv_buttonmatrix_get_selected_button(bm);
+    if (id >= (uint32_t)MUSE_PAM_CALC_ROW4_COLS) {
+        return;
+    }
+    muse_calc_press(&s_calc, ROW4_MAP[id]);
+    refresh_calc_ui();
+}
+
+static void on_calc_eq_tap(lv_event_t *e)
+{
+    (void)e;
+    muse_calc_press(&s_calc, MUSE_CALC_KEY_EQ);
     refresh_calc_ui();
 }
 
@@ -554,19 +593,18 @@ lv_obj_t *muse_pam_apps_ui_build_calc(lv_obj_t *tile,
                                       lv_event_cb_t on_back,
                                       lv_event_cb_t on_gesture)
 {
+    (void)on_gesture;
     if (!s_calc_ready) {
         muse_calc_init(&s_calc);
         s_calc_ready = true;
     }
-    lv_obj_t *p = make_base_page(tile, "CALC",
-                                 MUSE_PAM_SUB_TITLE_X, MUSE_PAM_SUB_TITLE_Y,
-                                 MUSE_PAM_SUB_TITLE_W, MUSE_PAM_SUB_TITLE_H,
-                                 on_back, on_gesture);
+    lv_obj_t *p = make_plain_page(tile, on_back);
 
+    /* No 'Calculator' label and no back button (swipe-right exits). */
     s_calc_expr_lbl = lv_label_create(p);
     lv_obj_set_pos(s_calc_expr_lbl, MUSE_PAM_CALC_EXPR_X, MUSE_PAM_CALC_EXPR_Y);
     lv_obj_set_size(s_calc_expr_lbl, MUSE_PAM_CALC_EXPR_W, MUSE_PAM_CALC_EXPR_H);
-    lv_obj_set_style_text_font(s_calc_expr_lbl, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_font(s_calc_expr_lbl, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(s_calc_expr_lbl, lv_color_hex(MUSE_PAM_COLOR_DIM), 0);
     lv_obj_set_style_text_align(s_calc_expr_lbl, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(s_calc_expr_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
@@ -579,49 +617,79 @@ lv_obj_t *muse_pam_apps_ui_build_calc(lv_obj_t *tile,
     lv_obj_set_style_text_align(s_calc_disp_lbl, LV_TEXT_ALIGN_RIGHT, 0);
     lv_label_set_long_mode(s_calc_disp_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
 
-    lv_obj_t *div = lv_obj_create(p);
-    lv_obj_remove_style_all(div);
-    lv_obj_set_pos(div, MUSE_PAM_CALC_DIV_X, MUSE_PAM_CALC_DIV_Y);
-    lv_obj_set_size(div, MUSE_PAM_CALC_DIV_W, 1);
-    lv_obj_set_style_bg_color(div, lv_color_hex(MUSE_PAM_COLOR_DIV), 0);
-    lv_obj_set_style_bg_opa(div, LV_OPA_COVER, 0);
-
-    static const char *const CALC_MAP[] = {
+    /* Top 4 rows: exact quarters (4 * 112 + 3 * 6 = 466), height 46 px per row. */
+    static const char *const TOP4_MAP[] = {
         "C", "(", ")", "/", "\n",
         "7", "8", "9", "x", "\n",
         "4", "5", "6", "-", "\n",
-        "1", "2", "3", "+", "\n",
-        LV_SYMBOL_BACKSPACE, "0", ".", "=", ""
+        "1", "2", "3", "+", ""
     };
-    static const pam_btn_style_t CALC_STYLES[MUSE_PAM_CALC_KEY_ROWS * MUSE_PAM_KEY_COLS] = {
-        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_WARN, &lv_font_montserrat_18 }, /* C */
-        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* ( */
-        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* ) */
-        { MUSE_PAM_COLOR_KEY_OP,  0xffffff,            &lv_font_montserrat_20 }, /* / */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 7 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 8 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 9 */
-        { MUSE_PAM_COLOR_KEY_OP,  0xffffff,            &lv_font_montserrat_20 }, /* x */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 4 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 5 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 6 */
-        { MUSE_PAM_COLOR_KEY_OP,  0xffffff,            &lv_font_montserrat_20 }, /* - */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 1 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 2 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 3 */
-        { MUSE_PAM_COLOR_KEY_OP,  0xffffff,            &lv_font_montserrat_20 }, /* + */
-        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_16 }, /* DEL */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 0 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* . */
-        { MUSE_PAM_COLOR_KEY_EQ,  0xffffff,            &lv_font_montserrat_20 }, /* = */
+    static const pam_btn_style_t TOP4_STYLES[MUSE_PAM_CALC_KEY_ROWS_4 * MUSE_PAM_CALC_KEY_COLS] = {
+        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_WARN,      &lv_font_montserrat_18, 0, 0 }, /* C */
+        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* ( */
+        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* ) */
+        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEAL_TEXT, &lv_font_montserrat_20, 0, 0 }, /* / */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* 7 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* 8 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* 9 */
+        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEAL_TEXT, &lv_font_montserrat_20, 0, 0 }, /* x */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* 4 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* 5 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* 6 */
+        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEAL_TEXT, &lv_font_montserrat_20, 0, 0 }, /* - */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* 1 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* 2 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,      &lv_font_montserrat_20, 0, 0 }, /* 3 */
+        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEAL_TEXT, &lv_font_montserrat_20, 0, 0 }, /* + */
     };
-    static const pam_bm_ctx_t CALC_CTX = {
-        .count = MUSE_PAM_CALC_KEY_ROWS * MUSE_PAM_KEY_COLS,
-        .styles = CALC_STYLES,
+    static const pam_bm_ctx_t TOP4_CTX = {
+        .count = MUSE_PAM_CALC_KEY_ROWS_4 * MUSE_PAM_CALC_KEY_COLS,
+        .styles = TOP4_STYLES,
     };
 
-    build_shared_buttonmatrix(p, MUSE_PAM_CALC_KEYPAD_Y, MUSE_PAM_CALC_KEYPAD_H,
-                              CALC_MAP, &CALC_CTX, on_calc_bm_key);
+    build_edge_buttonmatrix(p, MUSE_PAM_CALC_KEYPAD_X, MUSE_PAM_CALC_KEYPAD_Y,
+                            MUSE_PAM_CALC_KEYPAD_W, MUSE_PAM_CALC_TOP4_H,
+                            MUSE_PAM_CALC_KEY_GAP_X, MUSE_PAM_CALC_KEY_GAP_Y,
+                            TOP4_MAP, &TOP4_CTX, on_calc_top4_key);
+
+    /* Bottom keypad row: exact thirds (3 * 152 + 2 * 5 = 466), same 46 px height. */
+    static const char *const ROW4_MAP[] = {
+        ".", "0", LV_SYMBOL_BACKSPACE, ""
+    };
+    static const pam_btn_style_t ROW4_STYLES[MUSE_PAM_CALC_ROW4_COLS] = {
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20,  MUSE_PAM_CALC_EDGE_INSET_X, 0 }, /* . */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20,  0, 0 },                          /* 0 */
+        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_DANGER, &lv_font_montserrat_16, -MUSE_PAM_CALC_EDGE_INSET_X, 0 }, /* DEL */
+    };
+    static const pam_bm_ctx_t ROW4_CTX = {
+        .count = MUSE_PAM_CALC_ROW4_COLS,
+        .styles = ROW4_STYLES,
+    };
+
+    build_edge_buttonmatrix(p, MUSE_PAM_CALC_KEYPAD_X, MUSE_PAM_CALC_ROW4_Y,
+                            MUSE_PAM_CALC_KEYPAD_W, MUSE_PAM_CALC_KEY_H,
+                            MUSE_PAM_CALC_ROW4_GAP_X, 0,
+                            ROW4_MAP, &ROW4_CTX, on_calc_row4_key);
+
+    /* Full-bleed teal '=' segment filling the entire bottom dome (y=407..466). */
+    lv_obj_t *eq = lv_button_create(p);
+    lv_obj_remove_style_all(eq);
+    lv_obj_set_pos(eq, 0, MUSE_PAM_CALC_EQ_Y);
+    lv_obj_set_size(eq, MUSE_PAM_APP_SCREEN_W, MUSE_PAM_CALC_EQ_H);
+    lv_obj_set_style_radius(eq, 0, 0);
+    lv_obj_set_style_bg_color(eq, lv_color_hex(MUSE_PAM_COLOR_TEAL), 0);
+    lv_obj_set_style_bg_color(eq, lv_color_hex(MUSE_PAM_COLOR_TEAL_BG), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(eq, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(eq, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(eq, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(eq, on_calc_eq_tap, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *eq_lbl = lv_label_create(eq);
+    lv_obj_set_style_text_font(eq_lbl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(eq_lbl, lv_color_hex(0xffffff), 0);
+    lv_label_set_text_static(eq_lbl, "=");
+    lv_obj_center(eq_lbl);
+
     refresh_calc_ui();
     return p;
 }
@@ -632,7 +700,9 @@ void muse_pam_apps_ui_on_drop_calc(void)
     s_calc_disp_lbl = NULL;
 }
 
-/* ---------- Currency page (dual lv_roller + 4x4 lv_buttonmatrix) ---------- */
+/* ---------- Currency page (edge-to-edge 3x4 keypad, pills, hold-0 decimal) ---------- */
+
+#define CURR_BTN_0 10u
 
 static void refresh_curr_ui(void)
 {
@@ -658,60 +728,50 @@ static void refresh_curr_ui(void)
     s_curr_shown_wifi = wifi;
     s_curr_shown_min = now_s / 60;
 
-    char amt_fmt[32], amt_line[48];
-    muse_curr_format_entry(s_curr.amount, amt_fmt, sizeof(amt_fmt));
-    snprintf(amt_line, sizeof(amt_line), "%s %s =", amt_fmt, muse_curr_code_name(s_curr.from));
-    lv_label_set_text(s_curr_amt_lbl, amt_line);
+    lv_label_set_text_static(s_curr_from_lbl, muse_curr_code_name(s_curr.from));
+    lv_label_set_text_static(s_curr_to_lbl, muse_curr_code_name(s_curr.to));
 
-    char res_line[48];
+    char amt_fmt[32];
+    muse_curr_format_entry(s_curr.amount, amt_fmt, sizeof(amt_fmt));
+    const lv_font_t *af = fit_result_font(amt_fmt, MUSE_PAM_CURR_AMT_W, true);
+    lv_obj_set_style_text_font(s_curr_amt_lbl, af, 0);
+    lv_label_set_text(s_curr_amt_lbl, amt_fmt);
+
+    char res_fmt[32];
     double converted = 0.0;
     if (muse_curr_convert(&s_curr, &r, &converted)) {
-        char mfmt[32];
-        muse_curr_format_money(converted, 2, mfmt, sizeof(mfmt));
-        snprintf(res_line, sizeof(res_line), "%s %s", mfmt, muse_curr_code_name(s_curr.to));
-        lv_obj_set_style_text_color(s_curr_res_lbl, lv_color_hex(MUSE_PAM_COLOR_TEXT), 0);
+        int dec = muse_curr_converted_decimals(converted);
+        muse_curr_format_money(converted, dec, res_fmt, sizeof(res_fmt));
+        lv_obj_set_style_text_color(s_curr_res_lbl, lv_color_hex(MUSE_PAM_COLOR_TEAL_TEXT), 0);
     } else {
-        snprintf(res_line, sizeof(res_line), "-- %s", muse_curr_code_name(s_curr.to));
+        snprintf(res_fmt, sizeof(res_fmt), "--");
         lv_obj_set_style_text_color(s_curr_res_lbl, lv_color_hex(MUSE_PAM_COLOR_DIM), 0);
     }
-    const lv_font_t *rf = fit_result_font(res_line, MUSE_PAM_CURR_RES_W, false);
+    const lv_font_t *rf = fit_result_font(res_fmt, MUSE_PAM_CURR_AMT_W, true);
     lv_obj_set_style_text_font(s_curr_res_lbl, rf, 0);
-    lv_label_set_text(s_curr_res_lbl, res_line);
+    lv_label_set_text(s_curr_res_lbl, res_fmt);
 
-    char rate_line[48];
-    if (muse_curr_format_rate_line(&r, s_curr.from, s_curr.to, rate_line, sizeof(rate_line))) {
-        lv_obj_set_style_text_color(s_curr_rate_lbl, lv_color_hex(MUSE_PAM_COLOR_ACCENT), 0);
-        lv_label_set_text(s_curr_rate_lbl, rate_line);
-    } else {
-        lv_obj_set_style_text_color(s_curr_rate_lbl, lv_color_hex(MUSE_PAM_COLOR_WARN), 0);
-        lv_label_set_text_static(s_curr_rate_lbl, "No rate loaded");
-    }
-
-    char status_line[64];
-    muse_curr_format_status(&r, now_s, wifi, fetching, err, status_line, sizeof(status_line));
-    lv_label_set_text(s_curr_date_lbl, status_line);
+    char line1[64], line2[64];
+    bool have_rate = muse_curr_format_footer(&r, s_curr.from, s_curr.to, now_s,
+                                             wifi, fetching, err,
+                                             line1, sizeof(line1), line2, sizeof(line2));
+    lv_obj_set_style_text_color(s_curr_rate_lbl,
+                                lv_color_hex(have_rate ? MUSE_PAM_COLOR_TEAL_TEXT : MUSE_PAM_COLOR_WARN), 0);
+    lv_label_set_text(s_curr_rate_lbl, line1);
+    lv_label_set_text(s_curr_date_lbl, line2);
 }
 
-static void sync_rollers(bool animate)
+static void on_curr_from_tap(lv_event_t *e)
 {
-    lv_anim_enable_t anim = animate ? LV_ANIM_ON : LV_ANIM_OFF;
-    if (s_curr_from_roller) {
-        lv_roller_set_selected(s_curr_from_roller, (uint32_t)s_curr.from, anim);
-    }
-    if (s_curr_to_roller) {
-        lv_roller_set_selected(s_curr_to_roller, (uint32_t)s_curr.to, anim);
-    }
+    (void)e;
+    muse_curr_cycle_from(&s_curr);
+    refresh_curr_ui();
 }
 
-static void on_roller_changed(lv_event_t *e)
+static void on_curr_to_tap(lv_event_t *e)
 {
-    lv_obj_t *r = lv_event_get_target(e);
-    uint32_t sel = lv_roller_get_selected(r);
-    if (r == s_curr_from_roller) {
-        muse_curr_set_from(&s_curr, (muse_curr_code_t)sel);
-    } else if (r == s_curr_to_roller) {
-        muse_curr_set_to(&s_curr, (muse_curr_code_t)sel);
-    }
+    (void)e;
+    muse_curr_cycle_to(&s_curr);
     refresh_curr_ui();
 }
 
@@ -719,161 +779,230 @@ static void on_curr_swap(lv_event_t *e)
 {
     (void)e;
     muse_curr_swap(&s_curr);
-    sync_rollers(true);
     refresh_curr_ui();
+}
+
+static void on_curr_footer_tap(lv_event_t *e)
+{
+    (void)e;
+    start_fetch_if_online();
+    refresh_curr_ui();
+}
+
+static void on_curr_bm_pressed(lv_event_t *e)
+{
+    (void)e;
+    s_curr_zero_long_pressed = false;
+}
+
+static void on_curr_bm_long_pressed(lv_event_t *e)
+{
+    lv_obj_t *bm = lv_event_get_target(e);
+    if (lv_buttonmatrix_get_selected_button(bm) == CURR_BTN_0) {
+        muse_curr_hold_zero(&s_curr);
+        s_curr_zero_long_pressed = true;
+        refresh_curr_ui();
+    }
 }
 
 static void on_curr_bm_key(lv_event_t *e)
 {
+    static const muse_curr_key_t CURR_KEY_MAP[MUSE_PAM_CURR_KEY_ROWS * MUSE_PAM_CURR_KEY_COLS] = {
+        MUSE_CURR_KEY_7,     MUSE_CURR_KEY_8, MUSE_CURR_KEY_9,
+        MUSE_CURR_KEY_4,     MUSE_CURR_KEY_5, MUSE_CURR_KEY_6,
+        MUSE_CURR_KEY_1,     MUSE_CURR_KEY_2, MUSE_CURR_KEY_3,
+        MUSE_CURR_KEY_CLEAR, MUSE_CURR_KEY_0, MUSE_CURR_KEY_BACKSPACE,
+    };
     lv_obj_t *bm = lv_event_get_target(e);
     uint32_t id = lv_buttonmatrix_get_selected_button(bm);
-    if (id > (uint32_t)MUSE_CURR_KEY_REFRESH) {
+    if (id >= (uint32_t)(MUSE_PAM_CURR_KEY_ROWS * MUSE_PAM_CURR_KEY_COLS)) {
         return;
     }
-    if (id == (uint32_t)MUSE_CURR_KEY_REFRESH) {
-        start_fetch_if_online();
-        refresh_curr_ui();
-        return;
+    if (id == CURR_BTN_0 && s_curr_zero_long_pressed) {
+        s_curr_zero_long_pressed = false;
+        return; /* hold already inserted '.' */
     }
-    if (id == (uint32_t)MUSE_CURR_KEY_SWAP) {
-        on_curr_swap(NULL);
-        return;
-    }
-    muse_curr_press(&s_curr, (muse_curr_key_t)id);
+    muse_curr_press(&s_curr, CURR_KEY_MAP[id]);
     refresh_curr_ui();
 }
 
-static lv_obj_t *make_currency_roller(lv_obj_t *parent, int x, muse_curr_code_t initial)
+static lv_obj_t *make_currency_pill(lv_obj_t *parent, int x, uint32_t bg_hex,
+                                    uint32_t fg_hex, lv_event_cb_t on_tap,
+                                    lv_obj_t **lbl_out)
 {
-    lv_obj_t *r = lv_roller_create(parent);
-    lv_obj_remove_style_all(r);
-    lv_obj_set_pos(r, x, MUSE_PAM_CURR_ROLLER_Y);
-    lv_obj_set_size(r, MUSE_PAM_CURR_ROLLER_W, MUSE_PAM_CURR_ROLLER_H);
+    lv_obj_t *btn = lv_button_create(parent);
+    lv_obj_remove_style_all(btn);
+    lv_obj_set_pos(btn, x, MUSE_PAM_CURR_PILL_Y);
+    lv_obj_set_size(btn, MUSE_PAM_CURR_PILL_W, MUSE_PAM_CURR_PILL_H);
+    lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(bg_hex), 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(MUSE_PAM_COLOR_KEY_PRESSED), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(btn, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_ext_click_area(btn, 10);
+    lv_obj_add_event_cb(btn, on_tap, LV_EVENT_CLICKED, NULL);
 
-    lv_obj_set_style_bg_color(r, lv_color_hex(MUSE_PAM_COLOR_SURFACE), LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_radius(r, 14, LV_PART_MAIN);
-    lv_obj_set_style_text_font(r, &lv_font_montserrat_14, LV_PART_MAIN);
-    lv_obj_set_style_text_color(r, lv_color_hex(MUSE_PAM_COLOR_DIM), LV_PART_MAIN);
-    lv_obj_set_style_text_opa(r, 160, LV_PART_MAIN);
-    lv_obj_set_style_text_align(r, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
-    lv_obj_set_style_text_line_space(r, 8, LV_PART_MAIN);
+    lv_obj_t *lbl = lv_label_create(btn);
+    lv_obj_set_style_text_font(lbl, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(lbl, lv_color_hex(fg_hex), 0);
+    lv_obj_center(lbl);
+    *lbl_out = lbl;
+    return btn;
+}
 
-    lv_obj_set_style_bg_color(r, lv_color_hex(MUSE_PAM_COLOR_ROLLER_SEL), LV_PART_SELECTED);
-    lv_obj_set_style_bg_opa(r, LV_OPA_COVER, LV_PART_SELECTED);
-    lv_obj_set_style_text_font(r, &lv_font_montserrat_18, LV_PART_SELECTED);
-    lv_obj_set_style_text_color(r, lv_color_hex(MUSE_PAM_COLOR_TEXT), LV_PART_SELECTED);
-    lv_obj_set_style_text_opa(r, LV_OPA_COVER, LV_PART_SELECTED);
+static void add_line(lv_obj_t *parent, const lv_point_precise_t *pts, uint32_t cnt)
+{
+    lv_obj_t *ln = lv_line_create(parent);
+    lv_obj_remove_style_all(ln);
+    lv_line_set_points(ln, pts, cnt);
+    lv_obj_set_style_line_width(ln, 2, 0);
+    lv_obj_set_style_line_color(ln, lv_color_hex(0xffffff), 0);
+    lv_obj_set_style_line_rounded(ln, true, 0);
+    lv_obj_remove_flag(ln, LV_OBJ_FLAG_CLICKABLE);
+}
 
-    /* Infinite mode keeps both other currencies visible above and below. */
-    lv_roller_set_options(r, MUSE_CURR_ROLLER_OPTIONS, LV_ROLLER_MODE_INFINITE);
-    lv_roller_set_visible_row_count(r, 3);
-    lv_roller_set_selected(r, (uint32_t)initial, LV_ANIM_OFF);
+static lv_obj_t *make_swap_circle(lv_obj_t *parent, lv_event_cb_t on_tap)
+{
+    lv_obj_t *swap = lv_button_create(parent);
+    lv_obj_remove_style_all(swap);
+    lv_obj_set_pos(swap, MUSE_PAM_CURR_SWAP_X, MUSE_PAM_CURR_SWAP_Y);
+    lv_obj_set_size(swap, MUSE_PAM_CURR_SWAP_SIZE, MUSE_PAM_CURR_SWAP_SIZE);
+    lv_obj_set_style_radius(swap, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(swap, lv_color_hex(MUSE_PAM_COLOR_TEAL), 0);
+    lv_obj_set_style_bg_color(swap, lv_color_hex(MUSE_PAM_COLOR_TEAL_BG), LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(swap, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(swap, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(swap, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_ext_click_area(swap, 10);
+    lv_obj_add_event_cb(swap, on_tap, LV_EVENT_CLICKED, NULL);
 
-    /* Do not bubble gesture events out of the roller to prevent fighting swipe-back. */
-    lv_obj_remove_flag(r, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_add_event_cb(r, on_roller_changed, LV_EVENT_VALUE_CHANGED, NULL);
-    return r;
+    /* Crisp white up-down arrows (zero extra font glyphs) inside 36x36 circle. */
+    static const lv_point_precise_t UP_SHAFT[]   = { {13, 10}, {13, 25} };
+    static const lv_point_precise_t UP_HEAD[]    = { { 9, 14}, {13, 10}, {17, 14} };
+    static const lv_point_precise_t DOWN_SHAFT[] = { {23, 11}, {23, 26} };
+    static const lv_point_precise_t DOWN_HEAD[]  = { {19, 22}, {23, 26}, {27, 22} };
+    add_line(swap, UP_SHAFT, 2);
+    add_line(swap, UP_HEAD, 3);
+    add_line(swap, DOWN_SHAFT, 2);
+    add_line(swap, DOWN_HEAD, 3);
+    return swap;
 }
 
 lv_obj_t *muse_pam_apps_ui_build_currency(lv_obj_t *tile,
                                           lv_event_cb_t on_back,
                                           lv_event_cb_t on_gesture)
 {
+    (void)on_gesture;
     if (!s_curr_ready) {
         muse_curr_init(&s_curr);
         s_curr_ready = true;
     }
     nvs_load_once();
+    s_curr_zero_long_pressed = false;
 
-    lv_obj_t *p = make_base_page(tile, "CURRENCY",
-                                 MUSE_PAM_SUB_TITLE_X, MUSE_PAM_SUB_TITLE_Y,
-                                 MUSE_PAM_SUB_TITLE_W, MUSE_PAM_CURR_TITLE_H,
-                                 on_back, on_gesture);
+    lv_obj_t *p = make_plain_page(tile, on_back);
 
+    /* Top currency toggle pills: dark FROM (white text), teal-tinted TO (teal text). */
+    make_currency_pill(p, MUSE_PAM_CURR_FROM_PILL_X,
+                       MUSE_PAM_COLOR_SURFACE, MUSE_PAM_COLOR_TEXT,
+                       on_curr_from_tap, &s_curr_from_lbl);
+    make_currency_pill(p, MUSE_PAM_CURR_TO_PILL_X,
+                       MUSE_PAM_COLOR_TEAL_BG, MUSE_PAM_COLOR_TEAL_TEXT,
+                       on_curr_to_tap, &s_curr_to_lbl);
+
+    /* Left-aligned white amount, right-aligned teal converted amount, circular teal swap. */
     s_curr_amt_lbl = lv_label_create(p);
-    lv_obj_set_pos(s_curr_amt_lbl, MUSE_PAM_CURR_AMT_X, MUSE_PAM_CURR_AMT_Y);
+    lv_obj_set_pos(s_curr_amt_lbl, MUSE_PAM_CURR_FROM_AMT_X, MUSE_PAM_CURR_AMT_Y);
     lv_obj_set_size(s_curr_amt_lbl, MUSE_PAM_CURR_AMT_W, MUSE_PAM_CURR_AMT_H);
-    lv_obj_set_style_text_font(s_curr_amt_lbl, &lv_font_montserrat_12, 0);
-    lv_obj_set_style_text_color(s_curr_amt_lbl, lv_color_hex(MUSE_PAM_COLOR_DIM), 0);
-    lv_obj_set_style_text_align(s_curr_amt_lbl, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(s_curr_amt_lbl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(s_curr_amt_lbl, lv_color_hex(MUSE_PAM_COLOR_TEXT), 0);
+    lv_obj_set_style_text_align(s_curr_amt_lbl, LV_TEXT_ALIGN_LEFT, 0);
     lv_label_set_long_mode(s_curr_amt_lbl, LV_LABEL_LONG_CLIP);
 
+    make_swap_circle(p, on_curr_swap);
+
     s_curr_res_lbl = lv_label_create(p);
-    lv_obj_set_pos(s_curr_res_lbl, MUSE_PAM_CURR_RES_X, MUSE_PAM_CURR_RES_Y);
-    lv_obj_set_size(s_curr_res_lbl, MUSE_PAM_CURR_RES_W, MUSE_PAM_CURR_RES_H);
-    lv_obj_set_style_text_font(s_curr_res_lbl, &lv_font_montserrat_20, 0);
-    lv_obj_set_style_text_color(s_curr_res_lbl, lv_color_hex(MUSE_PAM_COLOR_TEXT), 0);
-    lv_obj_set_style_text_align(s_curr_res_lbl, LV_TEXT_ALIGN_CENTER, 0);
-    lv_label_set_long_mode(s_curr_res_lbl, LV_LABEL_LONG_SCROLL_CIRCULAR);
+    lv_obj_set_pos(s_curr_res_lbl, MUSE_PAM_CURR_TO_AMT_X, MUSE_PAM_CURR_AMT_Y);
+    lv_obj_set_size(s_curr_res_lbl, MUSE_PAM_CURR_AMT_W, MUSE_PAM_CURR_AMT_H);
+    lv_obj_set_style_text_font(s_curr_res_lbl, &lv_font_montserrat_28, 0);
+    lv_obj_set_style_text_color(s_curr_res_lbl, lv_color_hex(MUSE_PAM_COLOR_TEAL_TEXT), 0);
+    lv_obj_set_style_text_align(s_curr_res_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+    lv_label_set_long_mode(s_curr_res_lbl, LV_LABEL_LONG_CLIP);
 
-    /* Symmetric scrolling selectors (lv_roller) + centered Swap button */
-    s_curr_from_roller = make_currency_roller(p, MUSE_PAM_CURR_FROM_X, s_curr.from);
-    s_curr_to_roller = make_currency_roller(p, MUSE_PAM_CURR_TO_X, s_curr.to);
-
-    lv_obj_t *swap = lv_button_create(p);
-    lv_obj_remove_style_all(swap);
-    lv_obj_set_pos(swap, MUSE_PAM_CURR_SWAP_X, MUSE_PAM_CURR_SWAP_Y);
-    lv_obj_set_size(swap, MUSE_PAM_CURR_SWAP_W, MUSE_PAM_CURR_SWAP_H);
-    lv_obj_set_style_radius(swap, 12, 0);
-    lv_obj_set_style_bg_color(swap, lv_color_hex(MUSE_PAM_COLOR_KEY_OP), 0);
-    lv_obj_set_style_bg_color(swap, lv_color_hex(MUSE_PAM_COLOR_KEY_PRESSED), LV_STATE_PRESSED);
-    lv_obj_set_style_bg_opa(swap, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(swap, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_t *sl = lv_label_create(swap);
-    lv_obj_set_style_text_font(sl, &lv_font_montserrat_16, 0);
-    lv_obj_set_style_text_color(sl, lv_color_hex(0xffffff), 0);
-    lv_label_set_text_static(sl, LV_SYMBOL_SHUFFLE);
-    lv_obj_center(sl);
-    lv_obj_add_event_cb(swap, on_curr_swap, LV_EVENT_CLICKED, NULL);
-
+    /* Edge-to-edge 3x4 keypad with flat top and pure-black spacing gutters. */
     static const char *const CURR_MAP[] = {
-        "7", "8", "9", "C", "\n",
-        "4", "5", "6", LV_SYMBOL_BACKSPACE, "\n",
-        "1", "2", "3", "00", "\n",
-        "0", ".", LV_SYMBOL_SHUFFLE, LV_SYMBOL_REFRESH, ""
+        "7", "8", "9", "\n",
+        "4", "5", "6", "\n",
+        "1", "2", "3", "\n",
+        "C", "0", LV_SYMBOL_BACKSPACE, ""
     };
-    static const pam_btn_style_t CURR_STYLES[MUSE_PAM_CURR_KEY_ROWS * MUSE_PAM_KEY_COLS] = {
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 7 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 8 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 9 */
-        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_WARN, &lv_font_montserrat_18 }, /* C */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 4 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 5 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 6 */
-        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_16 }, /* DEL */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 1 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 2 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 3 */
-        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_18 }, /* 00 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* 0 */
-        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_20 }, /* . */
-        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_TEXT, &lv_font_montserrat_16 }, /* SWAP */
-        { MUSE_PAM_COLOR_KEY_OP,  0xffffff,            &lv_font_montserrat_16 }, /* REF */
+    static const pam_btn_style_t CURR_STYLES[MUSE_PAM_CURR_KEY_ROWS * MUSE_PAM_CURR_KEY_COLS] = {
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20, 0, 0 }, /* 7 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20, 0, 0 }, /* 8 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20, 0, 0 }, /* 9 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20, 0, 0 }, /* 4 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20, 0, 0 }, /* 5 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20, 0, 0 }, /* 6 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20, 0, 0 }, /* 1 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20, 0, 0 }, /* 2 */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20, 0, 0 }, /* 3 */
+        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_WARN,   &lv_font_montserrat_20,  MUSE_PAM_CURR_EDGE_INSET_X, 0 }, /* C */
+        { MUSE_PAM_COLOR_KEY_NUM, MUSE_PAM_COLOR_TEXT,   &lv_font_montserrat_20, 0, MUSE_PAM_CURR_ZERO_OFS_Y },    /* 0 */
+        { MUSE_PAM_COLOR_KEY_FN,  MUSE_PAM_COLOR_DANGER, &lv_font_montserrat_16, -MUSE_PAM_CURR_EDGE_INSET_X, 0 }, /* DEL */
     };
     static const pam_bm_ctx_t CURR_CTX = {
-        .count = MUSE_PAM_CURR_KEY_ROWS * MUSE_PAM_KEY_COLS,
+        .count = MUSE_PAM_CURR_KEY_ROWS * MUSE_PAM_CURR_KEY_COLS,
         .styles = CURR_STYLES,
     };
 
-    build_shared_buttonmatrix(p, MUSE_PAM_CURR_KEYPAD_Y, MUSE_PAM_CURR_KEYPAD_H,
-                              CURR_MAP, &CURR_CTX, on_curr_bm_key);
+    lv_obj_t *bm = build_edge_buttonmatrix(p, MUSE_PAM_CURR_KEYPAD_X, MUSE_PAM_CURR_KEYPAD_Y,
+                                           MUSE_PAM_CURR_KEYPAD_W, MUSE_PAM_CURR_KEYPAD_H,
+                                           MUSE_PAM_CURR_KEY_GAP_X, MUSE_PAM_CURR_KEY_GAP_Y,
+                                           CURR_MAP, &CURR_CTX, on_curr_bm_key);
+    lv_obj_add_event_cb(bm, on_curr_bm_pressed, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(bm, on_curr_bm_long_pressed, LV_EVENT_LONG_PRESSED, NULL);
 
-    s_curr_rate_lbl = lv_label_create(p);
-    lv_obj_set_pos(s_curr_rate_lbl, MUSE_PAM_CURR_RATE_X, MUSE_PAM_CURR_RATE_Y);
+    /* Tiny muted "hold ." hint centered under '0' in row 3, col 1. */
+    lv_obj_t *hold_hint = lv_label_create(p);
+    lv_obj_set_pos(hold_hint,
+                   MUSE_PAM_CURR_KEY_W + MUSE_PAM_CURR_KEY_GAP_X,
+                   MUSE_PAM_CURR_KEYPAD_Y + 3 * (MUSE_PAM_CURR_KEY_H + MUSE_PAM_CURR_KEY_GAP_Y) + 28);
+    lv_obj_set_size(hold_hint, MUSE_PAM_CURR_KEY_W, 14);
+    lv_obj_set_style_text_font(hold_hint, &lv_font_montserrat_12, 0);
+    lv_obj_set_style_text_color(hold_hint, lv_color_hex(MUSE_PAM_COLOR_DIM), 0);
+    lv_obj_set_style_text_align(hold_hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text_static(hold_hint, "hold .");
+    lv_obj_remove_flag(hold_hint, LV_OBJ_FLAG_CLICKABLE);
+
+    /* Clickable footer (gap below keypad): tap to refresh rates. */
+    lv_obj_t *footer = lv_obj_create(p);
+    lv_obj_remove_style_all(footer);
+    lv_obj_set_pos(footer, MUSE_PAM_CURR_RATE_X, MUSE_PAM_CURR_RATE_Y);
+    lv_obj_set_size(footer, MUSE_PAM_CURR_RATE_W,
+                    (MUSE_PAM_CURR_DATE_Y + MUSE_PAM_CURR_DATE_H) - MUSE_PAM_CURR_RATE_Y);
+    lv_obj_remove_flag(footer, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(footer, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_add_event_cb(footer, on_curr_footer_tap, LV_EVENT_CLICKED, NULL);
+
+    s_curr_rate_lbl = lv_label_create(footer);
+    lv_obj_set_pos(s_curr_rate_lbl, 0, 0);
     lv_obj_set_size(s_curr_rate_lbl, MUSE_PAM_CURR_RATE_W, MUSE_PAM_CURR_RATE_H);
     lv_obj_set_style_text_font(s_curr_rate_lbl, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(s_curr_rate_lbl, lv_color_hex(MUSE_PAM_COLOR_ACCENT), 0);
+    lv_obj_set_style_text_color(s_curr_rate_lbl, lv_color_hex(MUSE_PAM_COLOR_TEAL_TEXT), 0);
     lv_obj_set_style_text_align(s_curr_rate_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(s_curr_rate_lbl, LV_LABEL_LONG_CLIP);
+    lv_obj_remove_flag(s_curr_rate_lbl, LV_OBJ_FLAG_CLICKABLE);
 
-    s_curr_date_lbl = lv_label_create(p);
-    lv_obj_set_pos(s_curr_date_lbl, MUSE_PAM_CURR_DATE_X, MUSE_PAM_CURR_DATE_Y);
+    s_curr_date_lbl = lv_label_create(footer);
+    lv_obj_set_pos(s_curr_date_lbl, MUSE_PAM_CURR_DATE_X - MUSE_PAM_CURR_RATE_X,
+                   MUSE_PAM_CURR_DATE_Y - MUSE_PAM_CURR_RATE_Y);
     lv_obj_set_size(s_curr_date_lbl, MUSE_PAM_CURR_DATE_W, MUSE_PAM_CURR_DATE_H);
     lv_obj_set_style_text_font(s_curr_date_lbl, &lv_font_montserrat_12, 0);
     lv_obj_set_style_text_color(s_curr_date_lbl, lv_color_hex(MUSE_PAM_COLOR_DIM), 0);
     lv_obj_set_style_text_align(s_curr_date_lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(s_curr_date_lbl, LV_LABEL_LONG_CLIP);
+    lv_obj_remove_flag(s_curr_date_lbl, LV_OBJ_FLAG_CLICKABLE);
 
     /* Fetch latest rates every time Currency opens (when Wi-Fi is connected). */
     start_fetch_if_online();
@@ -903,12 +1032,13 @@ void muse_pam_apps_ui_tick_currency(void)
 
 void muse_pam_apps_ui_on_drop_currency(void)
 {
+    s_curr_from_lbl = NULL;
+    s_curr_to_lbl = NULL;
     s_curr_amt_lbl = NULL;
     s_curr_res_lbl = NULL;
-    s_curr_from_roller = NULL;
-    s_curr_to_roller = NULL;
     s_curr_rate_lbl = NULL;
     s_curr_date_lbl = NULL;
+    s_curr_zero_long_pressed = false;
 }
 
 #endif /* CONFIG_MUSE_PAM_BUILTIN_APPS */

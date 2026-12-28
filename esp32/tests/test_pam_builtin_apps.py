@@ -59,11 +59,18 @@ class PamBuiltinAppsTest(unittest.TestCase):
 
         ui = (MUSE / "muse_pam_apps_ui.c").read_text()
         self.assertNotIn("muse_font_digits_40", ui)
+        self.assertNotIn("lv_roller_create", ui)
+        self.assertNotIn("lv_roller_class", ui)
         self.assertIn("esp_crt_bundle_attach", ui)
         self.assertIn("disable_auto_redirect = true", ui)
-        self.assertIn("lv_roller_create", ui)
         self.assertIn("lv_buttonmatrix_create", ui)
+        self.assertIn("LV_EVENT_LONG_PRESSED", ui)
+        self.assertIn("hold .", ui)
         self.assertIn("start_fetch_if_online", ui)
+        self.assertNotIn("MUSE_PAM_CALC_TITLE", ui)
+        self.assertNotIn('lv_label_set_text_static(title, "Calculator")', ui)
+        self.assertIn('".", "0", LV_SYMBOL_BACKSPACE, ""', ui)
+        self.assertIn("MUSE_PAM_CALC_EQ_Y", ui)
 
 
 if __name__ == "__main__":
