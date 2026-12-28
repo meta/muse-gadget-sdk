@@ -10,7 +10,7 @@
  */
 #undef NDEBUG   /* its checks hold in every build type, Release included */
 #include <assert.h>
-#ifdef TEST_S3_18_RING
+#ifdef TEST_AVATAR_RING
 /* The host defaults to the BLE home, which has no progress ring. */
 #include "muse_home_ui.h"
 #undef MUSE_HOME_UI
@@ -46,7 +46,7 @@ const muse_avatar_image_t *muse_avatar_acquire(void) {
 }
 void muse_avatar_release(const muse_avatar_image_t *image) { if(image) { assert((image == &personal || image == &moving) && refs); refs--; } }
 
-#ifdef TEST_S3_18_RING
+#ifdef TEST_AVATAR_RING
 static const uint8_t *matte;
 const uint8_t *muse_avatar_image_alpha(const muse_avatar_image_t *im) {
     (void)im;
@@ -187,9 +187,13 @@ static void touch(int x,int y,bool pressed) {
 }
 int main(void) {
     sim_time_reset(); sim_services_reset(); lv_init(); muse_state_init();
-#ifdef TEST_S3_18_RING
+#ifdef TEST_AVATAR_RING
     muse_board_t board=*sim_board_get();
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    board.width=board.height=466;board.round=true;board.no_ring=false;board.diagonal_in=1.75f;
+#else
     board.width=368;board.height=448;board.round=false;board.no_ring=false;board.diagonal_in=1.8f;   /* whatever MUSE_SIM_BOARD */
+#endif
     muse_board=&board;
 #else
     muse_board=sim_board_get();
@@ -198,10 +202,36 @@ int main(void) {
     muse_state_set_asleep(false); muse_state_set_mode(MUSE_MODE_IDLE);
     lv_indev_set_read_cb(s_indev,read_touch);lv_obj_update_layout(lv_screen_active());
     frame_tick(NULL); assert(!s_avatar_visible && !refs);
-#ifdef TEST_S3_18_RING
+#ifdef TEST_AVATAR_RING
     check_ring_mask_follows_the_renderer();
-    check_ring();
-    check_ring_letterbox();
+    if (board.round) {
+        /* Compare two snapshots to find a bare arc and a foreground
+         * stroke at the same height. The round panel has a larger arc. */
+        pixels[0]=0x0821; pixels[1]=0xfd00; pixels[2]=0; pixels[3]=0xfd00;
+        muse_avatar_select(MUSE_AVATAR_PERSONAL);
+        frame_tick(NULL);
+        assert(s_ring && lv_obj_get_index(s_ring)<lv_obj_get_index(s_canvas));
+        lv_arc_set_value(s_ring,RING_RANGE);
+        lv_draw_buf_t *on=lv_snapshot_take(lv_screen_active(),LV_COLOR_FORMAT_RGB565);
+        lv_obj_set_hidden(s_ring,true);
+        lv_draw_buf_t *off=lv_snapshot_take(lv_screen_active(),LV_COLOR_FORMAT_RGB565);
+        assert(on && off && on->header.w==466 && on->header.h==466);
+        unsigned covered=0;
+        for(int y=0;y<233;y++) {
+            const uint16_t *a=(const uint16_t *)(on->data+y*on->header.stride);
+            const uint16_t *b=(const uint16_t *)(off->data+y*off->header.stride);
+            for(int x=0;x<233;x++) {
+                int hand=465-x;
+                if(a[x]!=b[x] && b[hand]==0xfd00 && a[hand]==b[hand]) covered++;
+            }
+        }
+        assert(covered>0);
+        lv_draw_buf_destroy(on);
+        lv_draw_buf_destroy(off);
+    } else {
+        check_ring();
+        check_ring_letterbox();
+    }
     lv_deinit();
     return 0;
 #endif
