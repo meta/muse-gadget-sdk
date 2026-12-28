@@ -23,6 +23,7 @@
  * ({"op", "id", "path", "body", "end"}) for Python to check.
  */
 
+#include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstdarg>
@@ -165,6 +166,20 @@ void muse_chat_tail_words(const char *src, char *out, size_t cap)
 const char *muse_voice_call_device_id(void)
 {
     return "gadget-00a1b2";
+}
+
+/* Settings > Chat's side chat (HARNESS_THREAD_ID; unset, the main chat), and the thread the session last heard a call
+ * is live on. */
+void muse_session_call_thread_id(char *out, size_t cap)
+{
+    const char *t = getenv("HARNESS_THREAD_ID");
+    strlcpy(out, t ? t : "", cap);
+}
+
+static std::string s_thread_live;
+void muse_session_call_thread_live(const char *thread_id)
+{
+    s_thread_live = thread_id;
 }
 
 /* The per-call hooks (MUSE_REALTIME_VOICE_CALL_HOOKS), as a firmware would define them: HARNESS_GREETING=1 asks
@@ -1429,6 +1444,77 @@ static void pre_ready_identity(void)
     answer_end(end_call_id());
     poll();
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+}
+
+static void thread_identity(void)
+{
+    /* A call placed in a side chat (the admission's thread_id) goes live only on a readiness naming that chat: one
+     * naming another chat (SESSION_EVENT's, ...0002) or none fails the call, with nothing played and no mic sent, and
+     * its end-call names the chat it asked for. The one naming it goes live, and the session hears the call is on
+     * it (a side chat Muse hadn't made, it has now). */
+    const char *asked = "00000000-0000-4000-8000-000000000003";
+    setenv("HARNESS_THREAD_ID", asked, 1);
+    char text[96];
+    for (int variant = 0; variant < 2; variant++) {
+        s_ops.clear();
+        s_thread_live.clear();
+        muse_voice_call_start();
+        poll();
+        int64_t id = media_id();
+        assert(id && is_open(id));
+        for (const op_t &o : s_ops) {
+            if (o.op == "media") {   /* the admission asks for the side chat */
+                assert(o.body.find(std::string("\"thread_id\":\"") + asked + "\"") != std::string::npos);
+            }
+        }
+        head(id, 200);
+        char ev[512];
+        snprintf(ev, sizeof(ev), SESSION_EVENT, call_id_of(id).c_str());
+        std::string readiness = ev;
+        if (variant == 1) {   /* no thread named */
+            size_t at = readiness.find(",\"thread_id\"");
+            readiness.erase(at, readiness.find(',', at + 1) - at);
+        }
+        line(id, readiness);
+        line(id, cavd(9000));
+        mic(3200);
+        poll(20, 10000);
+        for (const op_t &o : s_ops) {
+            assert(!(o.op == "send" && o.body.find("input_audio_buffer.append") != std::string::npos));
+        }
+        assert(read_all() == 0);
+        assert(count("reset", id) == 1 && count("end_call") == 1);
+        for (const op_t &o : s_ops) {
+            if (o.op == "end_call") {
+                assert(o.body.find(std::string("\"thread_id\":\"") + asked + "\"") != std::string::npos);
+            }
+        }
+        answer_end(end_call_id());
+        poll();
+        expect_event(MUSE_VOICE_CALL_EV_ENDED, text);   /* no READY before it */
+        assert(!strcmp(text, "CALL FAILED") && s_thread_live.empty() && !muse_voice_call_busy());
+    }
+    /* Asked for the chat the readiness names: live, the mic goes up, and the end-call names it. */
+    const char *named = "00000000-0000-4000-8000-000000000002";
+    setenv("HARNESS_THREAD_ID", named, 1);
+    s_ops.clear();
+    int64_t id = live_call();
+    assert(s_thread_live == named);
+    mic(16000);
+    for (int i = 0; i < 100; i++) {
+        poll(1, 10000);
+    }
+    assert(count("send", id) == 25);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(count("end_call") == 1);
+    for (const op_t &o : s_ops) {
+        if (o.op == "end_call") {
+            assert(o.body.find(std::string("\"thread_id\":\"") + named + "\"") != std::string::npos);
+        }
+    }
+    unsetenv("HARNESS_THREAD_ID");
 }
 
 static void mute_partial(void)
@@ -3632,36 +3718,80 @@ static void hands_free_early_media_and_keep_cap(void)
 }
 
 /* The final can be the first complete text, or repeat a burst of deltas.
- * All words are shown in order, including those beyond the old 255-byte cap. */
+ * All words are shown in order, including those beyond the old 255-byte cap,
+ * a page at a time: pages of MUSE_VOICE_CALL_PAGE bytes unless the UI asks
+ * for longer ones (muse_voice_call_set_page), which then fill up. */
 static void long_call_captions(void)
 {
-    int64_t id = live_call();
     const std::string delta = R"({"type":"response.output_audio_transcript.delta","delta":")";
     const std::string done = R"({"type":"response.output_audio_transcript.done","transcript":")";
-    char text[96];
-    for (bool incremental : {false, true}) {
-        line(id, R"({"type":"response.created","response":{"id":"r1"}})");
-        std::string transcript;
-        for (int i = 0; i < 120; ++i) {
-            std::string word = (i ? " " : "") + std::to_string(i);
-            transcript += word;
-            if (incremental) line(id, delta + word + R"("})");
+    char text[MUSE_VOICE_CALL_PAGE_MAX + 1];
+    for (size_t asked : {(size_t)0, (size_t)MUSE_VOICE_CALL_PAGE_MAX}) {
+        if (asked) muse_voice_call_set_page(asked);
+        const size_t page_max = asked ? asked : MUSE_VOICE_CALL_PAGE;
+        int64_t id = live_call();
+        for (bool incremental : {false, true}) {
+            line(id, R"({"type":"response.created","response":{"id":"r1"}})");
+            std::string transcript;
+            for (int i = 0; i < 120; ++i) {
+                std::string word = (i ? " " : "") + std::to_string(i);
+                transcript += word;
+                if (incremental) line(id, delta + word + R"("})");
+            }
+            line(id, done + transcript + R"( fin\u00e9"})");
+            expect_event(MUSE_VOICE_CALL_EV_REPLY_START);
+            std::string shown, page;
+            size_t longest = 0;
+            for (int i = 0; i < 240; ++i) {
+                poll(1, 400000);
+                if (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_REPLY) continue;
+                assert(strlen(text) <= page_max);
+                longest = std::max(longest, strlen(text));
+                if (!page.empty() && std::string(text).compare(0, page.size(), page) != 0) shown += page + " ";
+                page = text;
+                if (shown + page == transcript + " finé") break;
+            }
+            assert(shown + page == transcript + " finé");
+            assert(longest + 4 >= page_max);   /* a page fills to within a word ("119 ") */
         }
-        line(id, done + transcript + R"( fin\u00e9"})");
+        muse_voice_call_end();
+        serve_ending(id);
+        expect_event(MUSE_VOICE_CALL_EV_ENDED);
+    }
+}
+
+/* A run of CJK has no spaces: its pages break between characters, never
+ * inside one, and a longer page asked for holds that many bytes of it. */
+static void cjk_call_captions(void)
+{
+    std::string transcript;
+    for (int i = 0; i < 100; ++i) transcript += "\xe8\xaa\x9e";   /* U+8A9E, three bytes in UTF-8 */
+    char text[MUSE_VOICE_CALL_PAGE_MAX + 1];
+    for (size_t asked : {(size_t)0, (size_t)MUSE_VOICE_CALL_PAGE_MAX}) {
+        if (asked) muse_voice_call_set_page(asked);
+        const size_t page_max = asked ? asked : MUSE_VOICE_CALL_PAGE;
+        int64_t id = live_call();
+        line(id, R"({"type":"response.created","response":{"id":"r1"}})");
+        line(id, R"({"type":"response.output_audio_transcript.done","transcript":")" + transcript + R"("})");
         expect_event(MUSE_VOICE_CALL_EV_REPLY_START);
         std::string shown, page;
+        size_t longest = 0;
         for (int i = 0; i < 240; ++i) {
             poll(1, 400000);
             if (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_REPLY) continue;
-            if (!page.empty() && std::string(text).compare(0, page.size(), page) != 0) shown += page + " ";
+            size_t n = strlen(text);
+            assert(n <= page_max && n % 3 == 0 && ((unsigned char)text[0] & 0xc0) != 0x80);
+            longest = std::max(longest, n);
+            if (!page.empty() && std::string(text).compare(0, page.size(), page) != 0) shown += page;
             page = text;
-            if (shown + page == transcript + " finé") break;
+            if (shown + page == transcript) break;
         }
-        assert(shown + page == transcript + " finé");
+        assert(shown + page == transcript);
+        assert(longest == page_max / 3 * 3);   /* whole characters up to the page */
+        muse_voice_call_end();
+        serve_ending(id);
+        expect_event(MUSE_VOICE_CALL_EV_ENDED);
     }
-    muse_voice_call_end();
-    serve_ending(id);
-    expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
 /* Text for the next words arrives behind 800 ms of already queued PCM.
@@ -3699,25 +3829,33 @@ static void caption_waits_for_speaker(void)
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
-/* Transcript bytes that aren't UTF-8 still page within the caption's 32 bytes. */
+/* Transcript bytes that aren't UTF-8 still page within the caption's page,
+ * the default MUSE_VOICE_CALL_PAGE or a longer one asked for, cut at it. */
 static void caption_not_utf8(void)
 {
-    int64_t id = live_call();
-    char text[96];
-    line(id, R"({"type":"response.created","response":{"id":"r1"}})");
-    line(id, R"({"type":"response.output_audio_transcript.done","transcript":" )" + std::string(40, '\x80') + R"("})");
-    expect_event(MUSE_VOICE_CALL_EV_REPLY_START);
-    int pages = 0;
-    for (int i = 0; i < 20; ++i) {
-        poll(1, 400000);
-        if (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_REPLY) continue;
-        assert(strlen(text) <= 32);
-        ++pages;
+    char text[MUSE_VOICE_CALL_PAGE_MAX + 1];
+    for (size_t asked : {(size_t)0, (size_t)MUSE_VOICE_CALL_PAGE_MAX}) {
+        if (asked) muse_voice_call_set_page(asked);
+        const size_t page_max = asked ? asked : MUSE_VOICE_CALL_PAGE;
+        int64_t id = live_call();
+        line(id, R"({"type":"response.created","response":{"id":"r1"}})");
+        line(id, R"({"type":"response.output_audio_transcript.done","transcript":" )" + std::string(page_max + 8, '\x80') +
+                     R"("})");
+        expect_event(MUSE_VOICE_CALL_EV_REPLY_START);
+        int pages = 0;
+        size_t longest = 0;
+        for (int i = 0; i < 20; ++i) {
+            poll(1, 400000);
+            if (next_event(text, sizeof(text)) != MUSE_VOICE_CALL_EV_REPLY) continue;
+            assert(strlen(text) <= page_max);
+            longest = std::max(longest, strlen(text));
+            ++pages;
+        }
+        assert(pages && longest == page_max);
+        muse_voice_call_end();
+        serve_ending(id);
+        expect_event(MUSE_VOICE_CALL_EV_ENDED);
     }
-    assert(pages);
-    muse_voice_call_end();
-    serve_ending(id);
-    expect_event(MUSE_VOICE_CALL_EV_ENDED);
 }
 
 static void hands_free_playout(void)
@@ -4514,7 +4652,9 @@ int main(int argc, char **argv)
                                     device_barge_in_hold_stale_stop, device_barge_in_hold_unnamed,
                                     ptt_input_suppressed, ptt_input_suppressed_other,
                                     hands_free_input_suppressed, ptt_gate_dropped, suppressed_turns,
-                                    suppressed_before_turn, ptt_stale_say_again, suppressed_flood_keeps_alias };
+                                    suppressed_before_turn, ptt_stale_say_again, suppressed_flood_keeps_alias,
+                                    cjk_call_captions,
+                                     thread_identity };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;
