@@ -538,6 +538,10 @@ size_t muse_voice_call_read(int16_t *p,size_t n,bool *flushed) {
         for(size_t i=0;i<n;i++) p[i]=25000;
         return n;
     }
+    if(scenario==390 && ready_event) {   /* the server's silent keepalive frames, all call long: they hold nothing */
+        for(size_t i=0;i<n;i++) p[i]=(int16_t)(i%2 ? 40 : -40);
+        return n;
+    }
     if(scenario==94 && frame==6) snprintf(caption_after_flush,sizeof(caption_after_flush),"%s",caption);
     assert(!muse_voice_ptt_call() || !held);
     if(scenario==141 && ready_event && !held && tail_reads<150) {
@@ -3934,8 +3938,8 @@ int main(int argc,char **argv) {
         for(int f=1;f<120;f++) assert(ring_at[f]==(mic_at[f]>0));
         assert(scenario==393 ? mic_at[2] && ring_at[2] : mic_at[5] && ring_at[5]);   /* before Muse's reply */
         if(scenario==390) {
-            /* Audio with no words (10-29, 50-69), over only at 75: SPEAKING and the mic shut through the pause,
-             * open again once it's over and the speaker quiet. */
+            /* Audio with no words (10-29, 50-69), silent keepalive frames around it, over only at 75: SPEAKING
+             * and the mic shut through the pause, open again once it's over and the speaker quiet. */
             assert(half_duplex_lines==1);
             for(int f=12;f<76;f++) assert(views[f]==MUSE_VOICE_VIEW_SPEAKING && !mic_at[f]);
             for(int f=90;f<118;f++) assert(views[f]==MUSE_VOICE_VIEW_LISTENING && mic_at[f]);

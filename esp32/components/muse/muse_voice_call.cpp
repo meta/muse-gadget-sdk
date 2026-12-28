@@ -265,6 +265,7 @@ enum class audio_format { unknown, continuous, legacy };
 static audio_format s_format;
 static unsigned s_duplicate_audio, s_retired_audio;
 static uint32_t s_pcm_written;
+static uint32_t s_audible_end;       /* hands-free: s_pcm_written just past the last audible packet queued */
 static std::atomic<uint32_t> s_spoken_frames{0};
 static uint32_t s_bad_lines, s_bad_audio, s_dropped_audio, s_frames_out;
 
@@ -475,6 +476,15 @@ static size_t caption_page_end(size_t from)
     size_t word = cut;
     while (word > from && s_caption_text[word] != ' ' && s_caption_text[word] != '\n') --word;
     return word > from ? word : cut;
+}
+
+/* Every audible sample queued has been taken for the speaker: the silent
+ * keepalive frames the server streams all call long may still be queued
+ * behind it (and needn't ever empty). */
+static bool audible_played(void)
+{
+    uint32_t queued = s_out ? (uint32_t)(xStreamBufferBytesAvailable(s_out) / sizeof(int16_t)) : 0;
+    return (int32_t)(s_pcm_written - queued - s_audible_end) >= 0;
 }
 
 /* Words of the reply not shown yet: past the last page sent, anything but
@@ -1110,10 +1120,11 @@ static void publish(void)
     /* Hands-free: Muse's reply is over. No caller turn's reply is awaited
      * (its response.done, or its turn settled), no response is open (a
      * follow-up after delegated work never re-arms awaiting_reply), every
-     * sample of it has gone to the speaker and every word to a caption page.
-     * True before any reply too: the voice task asks only while one shows. */
+     * audible sample of it has gone to the speaker (keepalive silence behind
+     * it may stay queued) and every word to a caption page. True before any
+     * reply too: the voice task asks only while one shows. */
     if (!s_ptt && s_call.state == MUSE_VC_LIVE && !s_call.awaiting_reply && !s_call.open_response[0] &&
-        (!s_out || !xStreamBufferBytesAvailable(s_out)) && !caption_pending()) {
+        audible_played() && !caption_pending()) {
         st |= ST_REPLY_OVER;
     }
     s_status.store((gen << 16) | st);
@@ -1237,6 +1248,9 @@ static void play(const muse_vc_event_t &ev, int64_t now)
     }
     s_last_pcm_us = now;
     s_pcm_written += xStreamBufferSend(s_out, s_pcm, bytes, 0) / sizeof(int16_t);
+    if (audible || muse_vc_peak(s_pcm, (size_t)n) >= MUSE_VC_AUDIBLE_PEAK) {
+        s_audible_end = s_pcm_written;   /* (the resampler can carry a sound's last samples into a silent packet) */
+    }
     s_frames_out++;
 }
 
@@ -1589,7 +1603,7 @@ static bool begin_call(uint32_t gen)
     muse_vc_uplink_init(&s_up);
     s_mic_len = s_mic_off = 0;
     s_format = audio_format::unknown;
-    s_duplicate_audio = s_retired_audio = s_pcm_written = 0;
+    s_duplicate_audio = s_retired_audio = s_pcm_written = s_audible_end = 0;
     muse_vc_reply_gate_init(s_gate);
     s_barge_done = s_barge_req.load();   /* asked before this call: not for it */
     s_barge_fenced = false;

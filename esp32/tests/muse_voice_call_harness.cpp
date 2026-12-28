@@ -3848,6 +3848,25 @@ static void hands_free_reply_over(void)
     read_all();
     poll();
     assert(muse_voice_call_reply_done());
+    /* The server's silent keepalive frames go on behind a reply all call long: 40 ms each, the speaker taking 20 ms
+     * a pass, they keep a backlog of silence that never empties. The reply is over once its last audible sample has
+     * gone to the speaker, the silence behind it still queued. */
+    line(id, ev_turn("s3", "i3"));
+    line(id, R"({"type":"response.created","response":{"id":"r3","submission_message_id":"s3"}})");
+    for (int i = 0; i < 4; i++) line(id, cavd(9000));   /* 160 ms of it */
+    line(id, R"({"type":"response.done","response":{"id":"r3","status":"completed"}})");
+    line(id, cavd(0));
+    line(id, cavd(0));   /* 80 ms of silence behind it */
+    poll();
+    assert(!muse_voice_call_reply_done());
+    int passes = 0;
+    for (; passes < 100 && !muse_voice_call_reply_done(); ++passes) {
+        if (passes % 2) line(id, cavd(0));   /* a keepalive frame every 40 ms */
+        assert(muse_voice_call_read(pcm, 320, &flushed) == 320);   /* 20 ms a pass: never empty */
+        poll(1, 20000);
+    }
+    assert(muse_voice_call_reply_done() && passes >= 8 && passes <= 10);   /* its 160 ms gone, no sooner */
+    assert(muse_voice_call_read(pcm, 320, &flushed) == 320 && muse_vc_peak(pcm, 320) < MUSE_VC_AUDIBLE_PEAK);
     muse_voice_call_end();
     serve_ending(id);
     expect_event(MUSE_VOICE_CALL_EV_ENDED);
