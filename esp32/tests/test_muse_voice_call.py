@@ -448,7 +448,8 @@ class VoiceCallSession(unittest.TestCase):
              'device_barge_in_hold_unnamed', 'ptt_input_suppressed', 'ptt_input_suppressed_other',
              'hands_free_input_suppressed', 'ptt_gate_dropped', 'suppressed_turns',
              'suppressed_before_turn', 'ptt_stale_say_again', 'suppressed_flood_keeps_alias',
-             'cjk_call_captions', 'thread_identity']
+             'cjk_call_captions', 'thread_identity', 'hands_free_reply_over', 'hands_free_reply_settled',
+             'device_barge_in_reply_over']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -713,6 +714,15 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_device_barge_in_cancels_the_open_response_after_a_late_done(self):
         self.run_case('device_barge_in_late_done')
+
+    def test_a_hands_free_reply_is_over_once_finished_played_and_captioned(self):
+        self.run_case('hands_free_reply_over')
+
+    def test_a_hands_free_reply_is_over_when_its_turn_settles_by_name(self):
+        self.run_case('hands_free_reply_settled')
+
+    def test_a_device_barge_in_ends_the_reply_without_waiting_for_its_done(self):
+        self.run_case('device_barge_in_reply_over')
 
     def test_ptt_reply_captions_follow_the_gate(self):
         self.run_case('ptt_captions')

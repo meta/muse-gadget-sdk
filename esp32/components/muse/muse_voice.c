@@ -2352,6 +2352,7 @@ void muse_voice_set_duplex_gate(bool on)
 #define CALL_SPEAKER_LAG_US 120000
 #define CALL_TAIL_US 300000
 #define CALL_AEC_CONVERGE_US 1000000   /* full duplex: the mic shut while the echo canceller converges on a new reply */
+#define CALL_REPLY_QUIET_US 3000000    /* hands-free: a reply whose end never comes holds this long past its last sound or word */
 #define CALL_DUPLEX_DUCK_Q8 8          /* full duplex, the talker gate on: the residue at 8/256 (-30 dB) */
 #define CALL_ENDED_HINT_MS 10000
 #define CALL_END_WAIT_US (20LL * 1000000)   /* hung up: wait this long for the call to wind down */
@@ -2470,7 +2471,13 @@ static void run_call(bool ptt, size_t waking_chunks)
     muse_vc_talk_reset(&c.talk);
     bool ended = false, local_hangup = false;
     int64_t caption_until = 0;
-    bool reply_turn = false;   /* Muse's reply turn: SPEAKING holds through its pauses */
+    /* Hands-free: Muse's reply, from its first word or sound until it's over
+     * (muse_voice_call_reply_done), the speaker quiet and the last page shown,
+     * or CALL_REPLY_QUIET_US of that quiet with no word of its end. SPEAKING
+     * holds through its pauses, and in half duplex the mic stays shut through
+     * them. The ring isn't the reply's: it follows the mic alone. */
+    bool reply_turn = false;
+    int64_t reply_heard_at = 0;   /* the reply last sounded, or a caption of it was up */
     int64_t say_again_until = 0;   /* CAPTION_SAY_AGAIN shows (a hint) until then */
     unsigned say_again_press = 0;  /* the press it came in; a later one clears it */
 #if CONFIG_LV_USE_SNAPSHOT
@@ -2508,7 +2515,7 @@ static void run_call(bool ptt, size_t waking_chunks)
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
     else if (aec) ESP_LOGI(TAG, "call: full duplex (software echo cancellation)");
 #endif
-    else ESP_LOGI(TAG, "call: half duplex (%s)", ptt ? "push-to-talk" : "the mic shut while Muse is audible");
+    else ESP_LOGI(TAG, "call: half duplex (%s)", ptt ? "push-to-talk" : "the mic shut while Muse replies");
     if (ptt) {
         muse_voice_call_start_ptt();
         /* These were captured while this waking press was held. Enqueue
@@ -2534,17 +2541,19 @@ static void run_call(bool ptt, size_t waking_chunks)
                 muse_state_set_caption(ptt ? "Hold yellow to talk" : "In a call, press to hang up");
                 break;
             case MUSE_VOICE_CALL_EV_HEARD:
-                reply_turn = false;   /* the caller has the floor again */
+                /* (A reply turn goes on: in half duplex the mic was shut, so
+                 * this is the caller's earlier speech; talking over a reply
+                 * ends it by the barge-in's flush.) */
                 caption_until = 0;
                 say_again_until = 0;   /* its caption replaces the hint */
                 muse_state_set_caption("\"%s\"", text);
                 break;
             case MUSE_VOICE_CALL_EV_REPLY_START:
             case MUSE_VOICE_CALL_EV_REPLY:
-                reply_turn = true;
                 if (!ptt && c.live && !c.hung_up && !c.server_hold) {
                     /* Text can lead the first audible chunk. Give even a
                      * text-only phrase time to appear, independently of AEC. */
+                    reply_turn = true;
                     caption_until = now + 600000;
                     call_view(MUSE_VOICE_VIEW_SPEAKING);
                 }
@@ -2595,15 +2604,10 @@ static void run_call(bool ptt, size_t waking_chunks)
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
                    !aec &&
 #endif
-                   /* Half duplex, turn level: the gate alone opens in
-                    * every pause of Muse's reply, offering a barge-in
-                    * window at each sentence gap. That flickers the mic
-                    * (and the ring) and invites talk-over fragments the
-                    * server then has to sort out. Keep the mic shut for
-                    * the whole reply turn, pauses included; it opens
-                    * when the turn ends (reply_turn clears below on
-                    * reply_done with the speaker drained). Full
-                    * duplex keeps its echo-cancelled barge-in. */
+                   /* Half duplex: shut through the whole reply, its pauses
+                    * included, not just while Muse is audible (no talk-over
+                    * fragments in a sentence gap). Full duplex keeps its
+                    * echo-cancelled barge-in. */
                    (c.gate.full_duplex || !reply_turn) &&
                    muse_vc_gate_mic_open(&c.gate, now);
         bool duplex_gate = atomic_load(&s_duplex_gate);
@@ -2635,16 +2639,10 @@ static void run_call(bool ptt, size_t waking_chunks)
          * silence, so none of it is sent in a later frame. */
         bool aec_mic = aec && captured && c.live && !c.hung_up && !c.server_hold &&
                        c.input_epoch == muse_input_call_epoch();
-        bool ring_on = mic || aec_mic;   /* AEC's open mic captures for Muse too: the ring */
+        muse_mic_ring_set(mic || aec_mic);   /* AEC's open mic captures for Muse too: the ring */
 #else
-        bool ring_on = mic;   /* the call's mic open: what goes to Muse this chunk */
+        muse_mic_ring_set(mic);   /* the call's mic open: what goes to Muse this chunk */
 #endif
-        /* The ring means the mic is open for the caller. In half
-         * duplex the mic now stays shut for the whole reply turn
-         * (above), so ring_on already carries turn semantics; the
-         * !reply_turn term keeps full duplex (mic open while she
-         * talks) from lighting it through her turn too. */
-        muse_mic_ring_set(ring_on && !reply_turn);
         if (ptt && mic) {
             c.awaiting = true;
             if (c.release_until) {
@@ -2674,6 +2672,7 @@ static void run_call(bool ptt, size_t waking_chunks)
 #endif
         if (flushed) {
             caption_until = 0;
+            reply_turn = false;   /* the reply talked over (or tapped away) is over */
             muse_vc_gate_flush(&c.gate, now);
             muse_vc_talk_barge(&c.talk, now);   /* the caller talked over the reply: in full through its tail */
             if (!ptt && c.live && !c.hung_up && !c.server_hold) {
@@ -2684,6 +2683,10 @@ static void run_call(bool ptt, size_t waking_chunks)
          * keeps the mic shut while Muse talks, as it always has). */
         bool echo = !c.gate.full_duplex || (muse_settings_speaker_on() && !muse_motion_quiet());
         if (n) muse_vc_gate_playout(&c.gate, echo ? out : silence, n, now, CALL_SPEAKER_LAG_US);
+        if (!ptt && n && echo && c.live && !c.hung_up && !c.server_hold &&
+            muse_vc_peak(out, n) >= MUSE_VC_AUDIBLE_PEAK) {
+            reply_turn = true;   /* a reply with no words yet, or none at all, is one too */
+        }
         esp_err_t written = muse_audio_write(n ? out : silence, n ? n : MUSE_AUDIO_CHUNK);
 #if CONFIG_LV_USE_SNAPSHOT
         int64_t write_at = esp_timer_get_time();
@@ -2718,21 +2721,18 @@ static void run_call(bool ptt, size_t waking_chunks)
         if (c.gate.full_duplex) muse_vc_talk_play(&c.talk, n ? muse_audio_dbfs(out, n) : -100.0f);
         /* Muse audible: SPEAKING (in full duplex the mic is open then too, so not "the mic shut") */
         bool speaking = muse_vc_gate_audible(&c.gate, now) && !(ptt && (c.held || c.release_until));
-        /* A pause between her sentences is still her turn: the gate
-         * goes inaudible and the view would flip to LISTENING (and the
-         * UI with it, and the mic ring) at every gap. The turn ends
-         * only on the server's own word -- reply_done (response.done
-         * or a nothing-pending settlement, no follow-up response
-         * open) -- with the speaker drained and the last caption
-         * shown. No silence heuristic: a sentence gap of any length
-         * holds SPEAKING, and delegated work after her last words
-         * still ends the turn at her response.done, showing WORKING
-         * with the mic open. (call_working cannot gate this: it is
-         * false for the whole reply.) */
-        bool reply_drained = !speaking && now >= caption_until;
-        bool speaking_hold = !ptt && reply_turn &&
-            !(reply_drained && muse_voice_call_reply_done());
-        if (!ptt && reply_turn && !speaking_hold) reply_turn = false;
+        /* A pause between sentences is still the reply: the gate goes
+         * quiet and the view would flip to LISTENING at every gap. The
+         * reply ends when Muse's side says it's over, the speaker is
+         * quiet and the last page has had its time; delegated work after
+         * its last words ends it at its response.done, showing WORKING
+         * with the mic open. A reply whose end never comes (lost, or
+         * never named) ends CALL_REPLY_QUIET_US into that quiet. */
+        bool reply_quiet = !speaking && now >= caption_until;
+        if (!reply_turn || !reply_quiet) reply_heard_at = now;
+        if (reply_turn && reply_quiet &&
+            (muse_voice_call_reply_done() || now - reply_heard_at >= CALL_REPLY_QUIET_US)) reply_turn = false;
+        bool speaking_hold = reply_turn;
         if (ptt && !c.held && !status.sending &&
             ((!status.heard && !status.reply_open) || (status.reply_done && !speaking))) c.awaiting = false;
         if (ptt && (status.heard || status.reply_open) && !status.reply_done) c.awaiting = true;

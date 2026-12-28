@@ -138,6 +138,7 @@ enum : uint32_t {
     ST_ENDED = 1u << 8,
     ST_HEARD = 1u << 9,
     ST_WORKING = 1u << 10,
+    ST_REPLY_OVER = 1u << 11,   /* hands-free: muse_voice_call_reply_done() */
 };
 
 struct call_ev_t {
@@ -474,6 +475,16 @@ static size_t caption_page_end(size_t from)
     size_t word = cut;
     while (word > from && s_caption_text[word] != ' ' && s_caption_text[word] != '\n') --word;
     return word > from ? word : cut;
+}
+
+/* Words of the reply not shown yet: past the last page sent, anything but
+ * the spaces and line breaks no page shows. */
+static bool caption_pending(void)
+{
+    for (size_t i = s_caption_read; i < s_caption_size; ++i) {
+        if (s_caption_text[i] != ' ' && s_caption_text[i] != '\n') return true;
+    }
+    return false;
 }
 
 static void pump_caption(int64_t now)
@@ -1096,15 +1107,14 @@ static void publish(void)
         (s_ptt || (!s_call.speaking && !s_call.awaiting_reply))) {
         st |= ST_WORKING;
     }
-    /* Hands-free reply_done: no caller turn's reply is outstanding and no
-     * response is open. awaiting_reply clears on the awaited response's
-     * response.done (or a nothing-pending settlement); open_response covers
-     * a follow-up response after delegated work, whose turn never re-arms
-     * awaiting_reply. True before any reply too -- the voice task only
-     * consults it while a reply turn is on screen. */
-    if (!s_ptt && s_call.state == MUSE_VC_LIVE &&
-        !s_call.awaiting_reply && !s_call.open_response[0]) {
-        st |= ST_REPLY_DONE;
+    /* Hands-free: Muse's reply is over. No caller turn's reply is awaited
+     * (its response.done, or its turn settled), no response is open (a
+     * follow-up after delegated work never re-arms awaiting_reply), every
+     * sample of it has gone to the speaker and every word to a caption page.
+     * True before any reply too: the voice task asks only while one shows. */
+    if (!s_ptt && s_call.state == MUSE_VC_LIVE && !s_call.awaiting_reply && !s_call.open_response[0] &&
+        (!s_out || !xStreamBufferBytesAvailable(s_out)) && !caption_pending()) {
+        st |= ST_REPLY_OVER;
     }
     s_status.store((gen << 16) | st);
 }
@@ -1453,11 +1463,17 @@ static bool pump_mic(int64_t now)
     if (barge != s_barge_done) {
         s_barge_done = barge;
         if (!s_ptt && s_call.state == MUSE_VC_LIVE && s_media_id) {
-            const char *open = s_call.open_response;   /* created and not done, by id */
+            char open[sizeof(s_call.open_response)];   /* created and not done, by id */
+            strlcpy(open, s_call.open_response, sizeof(open));
             ESP_LOGI(TAG, "barge-in from the device: %s", open[0] ? "the reply cancelled" : "playback flushed");
             take(MUSE_VC_ACT_FLUSH);   /* as Muse's own: what played retired, captions cleared, downlink resynced */
             s_barge_fenced = true;
             s_fence_held = false;
+            /* The reply is over here: the response is cancelled below, and the
+             * reply its turn awaited won't come (its late done or settlement
+             * changes nothing). */
+            s_call.open_response[0] = '\0';
+            s_call.awaiting_reply = false;
             if (open[0]) {   /* after the flush: the speaker goes quiet even if this can't be sent */
                 char esc[MUSE_VC_TURN_ID_MAX * 6 + 1], cancel[sizeof(esc) + 64];
                 if (muse_vc_json_escape(open, esc, sizeof(esc))) {
@@ -2171,13 +2187,12 @@ extern "C" bool muse_voice_call_working(void)
     return s_inited && status_mine(&st) && !(st & ST_ENDED) && (st & ST_WORKING);
 }
 
-/* Hands-free: Muse finished the current reply (see publish). Generating
- * done, not speaker drained: the caller combines it with its own audible
- * check. False with no hands-free call live. */
+/* Hands-free: Muse's reply is over (see publish). False outside a live
+ * hands-free call. */
 extern "C" bool muse_voice_call_reply_done(void)
 {
     uint32_t st;
-    return s_inited && status_mine(&st) && !(st & ST_ENDED) && (st & ST_REPLY_DONE);
+    return s_inited && status_mine(&st) && !(st & ST_ENDED) && (st & ST_REPLY_OVER);
 }
 
 extern "C" void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *out)
