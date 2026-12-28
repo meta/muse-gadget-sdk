@@ -5486,14 +5486,10 @@ static bool orient_held(void)
     return held;
 }
 
-static void orient_screen(void)
+static void orient_layout(unsigned turn)
 {
-    int next = muse_target_turn(muse_motion_edge(), muse_settings_upright(),
-                                muse_settings_orientation(), muse_board->round);
-    if (next < 0 || (unsigned)next == muse_display_turn() || orient_held()) return;
-    muse_display_set_turn(next);
-    orient_hint(s_mic_icon, &muse_board->talk_hint, next);
-    orient_hint(s_aux_icon, &muse_board->aux_hint, next);
+    orient_hint(s_mic_icon, &muse_board->talk_hint, turn);
+    orient_hint(s_aux_icon, &muse_board->aux_hint, turn);
     lv_obj_update_layout(lv_screen_active());
     if (s_speaker) {
         orient_speaker();
@@ -5507,6 +5503,15 @@ static void orient_screen(void)
     hide_hints_under_replies();
     lv_obj_invalidate(lv_screen_active());
     lv_obj_invalidate(lv_layer_top());
+}
+
+static void orient_screen(void)
+{
+    int next = muse_target_turn(muse_motion_edge(), muse_settings_upright(),
+                                muse_settings_orientation(), muse_board->round);
+    if (next < 0 || (unsigned)next == muse_display_turn() || orient_held()) return;
+    muse_display_set_turn(next);
+    orient_layout(next);
 }
 #endif
 
@@ -5649,6 +5654,10 @@ esp_err_t muse_ui_start(void)
         muse_menu_build(lv_screen_active(), s_w, s_h);
     }
     build_overlays();
+#if CONFIG_MUSE_SCREEN_ROTATION
+    /* A flat panel can stay at its initial angle until the first lift. */
+    if (muse_display_turn()) orient_layout(muse_display_turn());
+#endif
     s_frame_timer = lv_timer_create(frame_tick, muse_board->frame_ms, NULL);
     lv_timer_create(mode_watch, MODE_WATCH_MS, NULL);
     muse_perf_start(disp, s_indev);

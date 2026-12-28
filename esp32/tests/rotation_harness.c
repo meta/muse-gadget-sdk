@@ -51,6 +51,19 @@ int main(void)
     assert(muse_up_edge(1400,50,100) == -1 && muse_up_edge(20,500,855) == -1);
     assert(muse_up_edge(990,10,0) == 1 && muse_up_edge(-945,50,200) == 3);
     assert(muse_up_edge(0,-1000,0) == 2 && muse_up_edge(0,920,210) == 0);
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
+    assert(muse_target_turn(2, MUSE_DEFAULT_UPRIGHT, MUSE_ROTATE_AUTO, true) == 1);
+    muse_xy_t talk = muse_inverse_vector(153, -129, MUSE_PANEL_UPRIGHT);
+    muse_xy_t sleep_key = muse_inverse_vector(153, 129, MUSE_PANEL_UPRIGHT);
+    assert(talk.x == -129 && sleep_key.x == 129 && talk.y == -153 && sleep_key.y == -153);
+    for (int edge = 0; edge < 4; ++edge) {
+        int ref = muse_upright_reference(edge);
+        for (int q = 0; q < 4; ++q) {
+            assert(muse_target_turn((edge+q)%4, ref, 4, true) == (q+1)%4);
+            assert(muse_target_turn(-1, ref, q, true) == (q+1)%4);
+        }
+    }
+#else
     for (int ref = 0; ref < 4; ++ref) {
         assert(muse_target_turn(ref,ref,4,false) == 0);
         assert(muse_target_turn((ref+2)%4,ref,4,false) == 2);
@@ -59,6 +72,7 @@ int main(void)
         assert(muse_target_turn(-1,ref,4,true) == -1);
         assert(muse_target_turn(-1,ref,2,false) == 2);
     }
+#endif
     muse_tilt_t t = { .edge = -1 };
     uint32_t start = UINT32_MAX - 300;
     for (uint32_t ms = 0; ms < 500; ms += 50) assert(muse_stable_edge(&t,2,start+ms) == -1);

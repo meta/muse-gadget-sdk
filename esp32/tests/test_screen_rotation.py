@@ -20,7 +20,10 @@ class ScreenRotation(unittest.TestCase):
         tests = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory() as temp:
             exe = Path(temp) / "rotate"
-            subprocess.run([*CC, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
-                            "-I", tests.parent / "components/muse",
-                            tests / "rotation_harness.c", "-o", exe], check=True)
-            subprocess.run([exe], check=True)
+            for round_panel in (0, 1):
+                with self.subTest(round_panel=round_panel):
+                    subprocess.run([*CC, f"-DCONFIG_MUSE_BOARD_WAVESHARE_S3_175C={round_panel}",
+                                    "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
+                                    "-I", tests.parent / "components/muse",
+                                    tests / "rotation_harness.c", "-o", exe], check=True)
+                    subprocess.run([exe], check=True)
