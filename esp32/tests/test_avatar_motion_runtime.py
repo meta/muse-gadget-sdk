@@ -56,6 +56,7 @@ void *heap_caps_malloc(size_t bytes,unsigned caps);
 void *heap_caps_calloc(size_t count,size_t bytes,unsigned caps);
 void heap_caps_free(void *ptr);
 size_t heap_caps_get_free_size(unsigned caps);
+size_t heap_caps_get_largest_free_block(unsigned caps);
 void vTaskDelay(TickType_t ticks);
 void vTaskDeleteWithCaps(TaskHandle_t task);
 BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,int core,unsigned caps);
@@ -128,6 +129,7 @@ size_t heap_caps_get_free_size(unsigned caps) {
     pthread_mutex_lock(&heap_lock);size_t used=heap_used;pthread_mutex_unlock(&heap_lock);
     return heap_total?heap_total-used:scenario==4 && phase==1?32*1024:scenario==9?1300*1024:64*1024*1024;
 }
+size_t heap_caps_get_largest_free_block(unsigned caps) {return heap_caps_get_free_size(caps);}
 muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au,uint32_t len,muse_vdec_needs_t *out) {
     (void)au;(void)len;*out=(muse_vdec_needs_t){1,fake_dec_bytes(240,240)};return MUSE_VDEC_SPS_READ;
 }
@@ -160,7 +162,7 @@ muse_vdec_result_t muse_vdec_decode(muse_vdec_t *d,const uint8_t *data,uint32_t 
     *pic=(muse_pic_t){y_plane,uv_plane,uv_plane,d->width,d->width/2,d->width,d->height,0,NULL,0,0};return MUSE_VDEC_PICTURE;
 }
 void vTaskDelay(TickType_t ticks) {
-    if(scenario==14) {nap();if(!pthread_equal(pthread_self(),worker_thread))return;}   /* the uploader's waits: real time only */
+    if(scenario==14 || scenario==35) {nap();if(!pthread_equal(pthread_self(),worker_thread))return;}   /* uploader's waits */
     clock_us+=(int64_t)ticks*1000;
     if(scenario==31) {   /* 31: every wait wakes up to 2 ms late, as on a core shared with Wi-Fi */
         static uint32_t jitter=12345;jitter=jitter*1103515245u+12345u;clock_us+=(int64_t)((jitter>>8)%2000u);
@@ -194,13 +196,13 @@ void vTaskDelay(TickType_t ticks) {
             /* Playing: what it holds is the pack, scratch and decoder, and stopping it frees that and the frame
              * it keeps on screen, no more. */
             size_t free_now=heap_caps_get_free_size(0),held=atomic_load(&s_held);
-            assert(held==atomic_load(&s_loaded)+MUSE_AVATAR_FRAME_MAX+fake_dec_bytes(240,240));
+            assert(held==MUSE_AVATAR_FRAME_MAX+fake_dec_bytes(240,240));
             assert(s_frame);held+=sizeof(frame_t)+240*240*2;
             assert(!muse_avatar_motion_frees(free_now) && muse_avatar_motion_frees(free_now+1));
             assert(muse_avatar_motion_frees(free_now+held) && !muse_avatar_motion_frees(free_now+held+1));
             phase=2;
         }
-        if(scenario==3 || scenario==7 || scenario==12 || (scenario>=24 && scenario!=28))mode=MUSE_MODE_SPEAKING;
+        if(scenario==3 || scenario==7 || scenario==12 || (scenario>=24 && scenario<=31 && scenario!=28))mode=MUSE_MODE_SPEAKING;
         if(scenario==4)atomic_store(&s_want,MUSE_CLIP_WORKING);
         if(scenario==5)atomic_store(&s_installing,true);
     }
@@ -227,9 +229,10 @@ void vTaskDelay(TickType_t ticks) {
     if(scenario==30 && changed_at && clock_us-changed_at>2000000 && selected==MUSE_AVATAR_PERSONAL) {
         loaded_hidden=atomic_load(&s_loaded);selected=MUSE_AVATAR_BUILTIN;   /* 2 s hidden */
     }
-    if(scenario==14 && atomic_load(&s_frames)>=40)selected=MUSE_AVATAR_BUILTIN;   /* bounded, should the upload not stop it */
+    if((scenario==14 || scenario==35) && atomic_load(&s_frames)>=40)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==15 && phase==2 && atomic_load(&s_frames)>=10)selected=MUSE_AVATAR_BUILTIN;
     if((scenario==20 || scenario==21) && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
+    if(scenario==34 && atomic_load(&s_frames)>=6)selected=MUSE_AVATAR_BUILTIN;
     if((scenario==24 || scenario==25) && atomic_load(&s_frames)>=9)selected=MUSE_AVATAR_BUILTIN;
 }
 static atomic_bool worker_go;   /* 14: the worker runs once its thread is known */
@@ -240,6 +243,22 @@ static void start_worker(void) {
 }
 int main(int argc,char **argv) {
     assert(argc==2);scenario=atoi(argv[1]);if(scenario==2 || scenario==24 || scenario==28)decode_cost=70000;
+    if(scenario==33) {
+        uint8_t key[32]={0},scratch[MUSE_AVATAR_FRAME_MAX];muse_avatar_pack_t pack;FILE *stream;
+        bool no_room;uint8_t *bytes=load_pack(key,key,&pack,&stream,&no_room);
+        assert(bytes && stream && !no_room);
+        heap_caps_free(bytes);pack.data=NULL;
+        uint32_t cursor=0,size;const uint8_t *data;
+        assert(pack_frame(&pack,stream,MUSE_CLIP_IDLE,&cursor,scratch,&data,&size) && data==scratch && size);
+        FILE *writer=fopen(PACK_FILE,"r+b");assert(writer);
+        long offset=32+(long)pack.clip[MUSE_CLIP_IDLE].offset+8;
+        assert(!fseek(writer,offset,SEEK_SET));int original=fgetc(writer);assert(original!=EOF);
+        assert(!fseek(writer,offset,SEEK_SET) && fputc(original^1,writer)!=EOF && !fflush(writer));
+        cursor=0;assert(!pack_frame(&pack,stream,MUSE_CLIP_IDLE,&cursor,scratch,&data,&size));
+        assert(!fseek(writer,offset,SEEK_SET) && fputc(original,writer)!=EOF && !fclose(writer));
+        fclose(stream);assert(!allocations);
+        puts("PASS streamed frames reject corruption");return 0;
+    }
     if(scenario==32) {
         muse_pose_t pose={.mode=MUSE_MODE_IDLE};
         atomic_store(&s_coverage,(1u<<MUSE_AVATAR_CLIPS)-1);
@@ -270,10 +289,12 @@ int main(int argc,char **argv) {
     if(scenario==13)heap_total=1100*1024;
     /* 14: a 700 KiB upload fits once the clip stops, not while it plays. */
     if(scenario==14)heap_total=1536*1024;
+    if(scenario==35)heap_total=4096*1024;
     /* 15: scenario 10's room, with a reader pinning a frame mid-clip. */
     if(scenario==15)heap_total=512*1024+fake_dec_bytes(240,240)+2*(240*240*2+64)+32768+8192;
     /* 16: a 1.75C online, as 11. */
     if(scenario==16)heap_total=1300*1024;
+    if(scenario==34)heap_total=1300*1024;
     if(scenario==28)mode=MUSE_MODE_LISTENING;   /* tick must start the worker in a call */
     uint8_t key[32]={0};muse_avatar_motion_bind(key,key);
     if(scenario==21) {
@@ -326,13 +347,14 @@ int main(int argc,char **argv) {
         assert(!s_frame && !allocations && !muse_avatar_motion_acquire());
         puts("PASS a new pack lets the old frame go");return 0;
     }
-    if(scenario==14) {
+    if(scenario==14 || scenario==35) {
         /* The upload begins on its own task while the clip plays: it stops the clip, stages, and the clip stays
          * stopped while installing. */
         muse_pose_t pose={.mode=mode,.happy=1};muse_avatar_motion_tick(&pose);assert(queued);
         pthread_t t;assert(!pthread_create(&t,NULL,worker_main,NULL));worker_thread=t;atomic_store(&worker_go,true);
         while(atomic_load(&s_frames)<3)nap();
-        assert(heap_caps_get_free_size(0)<700*1024+RESERVE);   /* playing: no room yet */
+        if(scenario==14)assert(heap_caps_get_free_size(0)<700*1024+RESERVE);
+        else assert(heap_caps_get_free_size(0)>=700*1024+RESERVE);
         assert(muse_avatar_motion_install_begin(700*1024));
         pthread_join(t,NULL);
         assert(!atomic_load(&s_running) && atomic_load(&s_installing) && !atomic_load(&s_yields));
@@ -350,6 +372,7 @@ int main(int argc,char **argv) {
     if(scenario==8) {assert(atomic_load(&s_frames)>=6 && atomic_load(&s_skipped)>0 && decoded<20 && !allocations);}
     /* 1.3 MB free: room for a 240 px decoder above the reserve, so it plays. */
     if(scenario==9) {assert(atomic_load(&s_frames)>=6 && !atomic_load(&s_failed) && !allocations);}
+    if(scenario==34) {assert(atomic_load(&s_frames)>=6 && heap_min_free>=RESERVE && !allocations);}
     /* Counted heap across a loop end and an idle-to-working switch: no freeze,
      * no pack reload, and free PSRAM never dips under the 512 KiB reserve. */
     if(scenario==10) {assert(atomic_load(&s_frames)>=14 && opens>=3 && !atomic_load(&s_failed) && heap_min_free>=512*1024 && !allocations);}
@@ -485,6 +508,7 @@ void *heap_caps_malloc(size_t bytes,unsigned caps) {(void)caps;void *p=malloc(by
 void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {(void)caps;void *p=calloc(n,bytes);if(p)allocations++;return p;}
 void heap_caps_free(void *p) {if(p){allocations--;free(p);}}
 size_t heap_caps_get_free_size(unsigned caps) {(void)caps;return 64*1024*1024;}
+size_t heap_caps_get_largest_free_block(unsigned caps) {return heap_caps_get_free_size(caps);}
 void vTaskDeleteWithCaps(TaskHandle_t task) {(void)task;}
 BaseType_t xTaskCreatePinnedToCoreWithCaps(void (*fn)(void *),const char *name,unsigned stack,void *arg,unsigned priority,TaskHandle_t *task,int core,unsigned caps) {
     (void)name;(void)stack;(void)arg;(void)priority;(void)task;(void)core;(void)caps;queued=fn;return pdPASS;
@@ -535,7 +559,7 @@ def stage_motion(stage):
 
 class AvatarMotionRuntime(unittest.TestCase):
     def test_worker_transitions_and_frame_pacing(self):
-        self.run_worker(False, [*range(22), 32])
+        self.run_worker(False, [*range(22), 32, 33, 34, 35])
 
     def test_s3_18_resume_with_limited_internal_ram(self):
         self.run_worker(True, [22])
@@ -557,7 +581,12 @@ class AvatarMotionRuntime(unittest.TestCase):
                 '-o', exe], check=True)
             for scenario in scenarios:
                 with self.subTest(scenario=scenario):
-                    (stage / 'pack.dat').write_bytes(pack)   # each starts with the pack installed (17 clears it)
+                    if scenario == 34:
+                        large_unit = unit + bytes(6000 - len(unit))
+                        data = bytes(32) + clips.make_pack(bytes(32), {'idle': [large_unit] * 80})
+                    else:
+                        data = pack
+                    (stage / 'pack.dat').write_bytes(data)   # each starts with the pack installed (17 clears it)
                     subprocess.run([exe, str(scenario)], check=True, timeout=10,
                         env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0:halt_on_error=1'})
 
