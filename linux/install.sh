@@ -478,7 +478,7 @@ choose_account() {
     fi
     say "Your Muse can run commands and read, write or delete files as '$RUN_AS', without asking each time."
     if [ "$admin" = 1 ]; then
-        warn "This account has administrator privileges. Muse could access system credentials or delete other users' files."
+        warn "This account has administrator privileges. Muse could take full control of this computer, with potentially irreversible consequences."
     fi
     ask "Continue?" || die "cancelled. Rerun with --run-as to choose a different account."
 }

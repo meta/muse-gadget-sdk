@@ -755,7 +755,7 @@ choose_account
     assert "run commands and read, write or delete files as 'nobody'" in notice
     assert "without asking each time" in notice
     assert ("administrator privileges" in notice) == admin
-    assert ("access system credentials or delete other users' files" in notice) == admin
+    assert ("Muse could take full control of this computer, with potentially irreversible consequences." in notice) == admin
     assert before.count("warning:") == int(admin)
     assert "warning:" not in after
 
