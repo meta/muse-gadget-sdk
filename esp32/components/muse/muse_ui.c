@@ -4709,7 +4709,13 @@ static void update_status(muse_mode_t mode, float now)
             view.stale = true;   /* a page wrapped for the old layout is wrapped again */
 #endif
         }
-        if ((mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING) && !muse_passcode_ui_locked_face()) {
+        /* Read layout while thinking/speaking. In a call the state
+         * layer holds SPEAKING through her pauses until the turn ends
+         * (muse_voice.c), so this no longer flickers between
+         * sentences; when her turn ends it drops to listening and the
+         * layout follows, as it should. */
+        if ((mode == MUSE_MODE_THINKING || mode == MUSE_MODE_SPEAKING) &&
+            !muse_passcode_ui_locked_face()) {
             answer = layout;   /* no reply text on the locked face */
         }
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER

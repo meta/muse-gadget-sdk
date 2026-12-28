@@ -1078,6 +1078,16 @@ static void publish(void)
         (s_ptt || (!s_call.speaking && !s_call.awaiting_reply))) {
         st |= ST_WORKING;
     }
+    /* Hands-free reply_done: no caller turn's reply is outstanding and no
+     * response is open. awaiting_reply clears on the awaited response's
+     * response.done (or a nothing-pending settlement); open_response covers
+     * a follow-up response after delegated work, whose turn never re-arms
+     * awaiting_reply. True before any reply too -- the voice task only
+     * consults it while a reply turn is on screen. */
+    if (!s_ptt && s_call.state == MUSE_VC_LIVE &&
+        !s_call.awaiting_reply && !s_call.open_response[0]) {
+        st |= ST_REPLY_DONE;
+    }
     s_status.store((gen << 16) | st);
 }
 
@@ -2138,6 +2148,15 @@ extern "C" bool muse_voice_call_working(void)
 {
     uint32_t st;
     return s_inited && status_mine(&st) && !(st & ST_ENDED) && (st & ST_WORKING);
+}
+
+/* Hands-free: Muse finished the current reply (see publish). Generating
+ * done, not speaker drained: the caller combines it with its own audible
+ * check. False with no hands-free call live. */
+extern "C" bool muse_voice_call_reply_done(void)
+{
+    uint32_t st;
+    return s_inited && status_mine(&st) && !(st & ST_ENDED) && (st & ST_REPLY_DONE);
 }
 
 extern "C" void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *out)
