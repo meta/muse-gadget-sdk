@@ -14,6 +14,7 @@
 
 import asyncio
 import math
+import queue
 import struct
 import sys
 from types import SimpleNamespace
@@ -146,6 +147,60 @@ def test_live_capture_retains_the_newest_eight_frames(monkeypatch, read_first):
         for index in range(2, 10):
             assert await frames.__anext__() == struct.pack("<h", index) * 960
         await frames.aclose()
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 5))
+    finally:
+        audio.close()
+
+
+def test_live_capture_does_not_evict_twice_when_reader_makes_room(monkeypatch):
+    audio = open_audio(monkeypatch, (24000,), (24000,))
+    original_put = queue.Queue.put_nowait
+    read_during_write = []
+
+    def pcm(index):
+        return struct.pack("<h", index) * 960
+
+    def capture(index):
+        audio._capture_callback(pcm(index), 960, None, None)
+
+    async def scenario():
+        frames = audio.frames()
+
+        async def read():
+            return await frames.__anext__()
+
+        loop = asyncio.get_running_loop()
+
+        def put_with_reader(q, data):
+            try:
+                return original_put(q, data)
+            except queue.Full:
+                if q is audio._capture:
+                    # Force the consumer to make room after a non-atomic
+                    # full check, before the capture callback can recover.
+                    read_during_write.append(
+                        asyncio.run_coroutine_threadsafe(read(), loop).result(timeout=2)
+                    )
+                raise
+
+        monkeypatch.setattr(queue.Queue, "put_nowait", put_with_reader)
+        try:
+            loop.call_soon(capture, 0)
+            assert await read() == pcm(0)
+            for index in range(1, 9):
+                capture(index)
+            await asyncio.to_thread(capture, 9)
+            first = read_during_write[0] if read_during_write else await read()
+            # Either the read happens first (no eviction needed), or the
+            # write happens first (only frame 1 may be evicted).
+            assert first in (pcm(1), pcm(2))
+            start = 2 if first == pcm(1) else 3
+            for index in range(start, 10):
+                assert await read() == pcm(index)
+        finally:
+            await frames.aclose()
 
     try:
         asyncio.run(asyncio.wait_for(scenario(), 5))
