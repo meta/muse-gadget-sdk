@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify optional media artifacts, dependency bytes and feature isolation."""
+"""Verify optional media artifacts, shared source paths and feature isolation."""
 import argparse
 import hashlib
 import json
@@ -50,13 +50,7 @@ def main():
         if not match:
             raise RuntimeError('Missing cache dependency: ' + name)
         return Path(match[1])
-    lock = json.loads((ROOT / 'MUSE_NOISE_CORE_LOCK.json').read_text())
-    validate_sources(cached('MUSE_SDK_ROOT'), lock)
-    decoder = json.loads((ROOT / 'MINIMP3_LOCAL_LOCK.json').read_text())
-    decoder_root = cached('MUSE_MINIMP3_ROOT')
-    for entry in decoder['files']:
-        if hashlib.sha256((decoder_root / entry['path']).read_bytes()).hexdigest() != entry['sha256']:
-            raise RuntimeError('MP3 dependency mismatch: ' + entry['path'])
+    validate_sources(ROOT.parent, commands, media=True, home_link=enabled('MUSE_HOME_LINK'))
     images = list((directory / 'build_out').glob('muse_gadget_*.bin'))
     if len(images) != 1:
         raise RuntimeError('Expected exactly one application BIN')
@@ -90,7 +84,7 @@ def main():
               'sha256': hashlib.sha256(image).hexdigest(),
               'tts': enabled('MUSE_LOCAL_TTS'),
               'rf_mode': validate_rf(directory, commands),
-              'official_sources_verified': True, 'decoder_sources_verified': True,
+              'in_tree_sources_verified': True,
               'feature_sources_match': True, 'diagnostic_cli_matches': True,
               'application_buffers_in_psram': True}
     if args.output:

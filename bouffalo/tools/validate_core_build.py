@@ -8,15 +8,27 @@ import re
 import subprocess
 
 
-def validate_sources(root, lock):
-    """Check actual dependency bytes, not only a self-reported manifest."""
-    for entry in lock['files']:
-        source = root / entry['path']
-        if not source.is_file() or hashlib.sha256(source.read_bytes()).hexdigest() != entry['sha256']:
-            raise RuntimeError('Pinned official source mismatch: '+entry['path'])
-    license_file = root / 'LICENSE'
-    if not license_file.is_file() or hashlib.sha256(license_file.read_bytes()).hexdigest() != lock['license_sha256']:
-        raise RuntimeError('Pinned official LICENSE mismatch')
+def validate_sources(root, commands, *, media=False, home_link=False):
+    """Check the actual translation units against this Muse checkout."""
+    esp = root / 'esp32'
+    required = [esp / 'main/pairing_transcript.c', esp / 'main/pairing_signer_policy.c']
+    noise = esp / 'components/noise_core/src'
+    required.extend(noise / (name + '.cpp') for name in (
+        'ClientSession', 'InitiatorHandshake', 'DeviceAuthInitiator', 'PrivateAuth',
+        'ServiceCodec', 'Status', 'Transport', 'TransportFrameCodec'))
+    if media:
+        required.append(esp / 'components/minimp3/src/minimp3.c')
+    if home_link:
+        required.append(esp / 'main/net_discovery.c')
+    compiled = {}
+    for row in commands:
+        source = (Path(row['directory']) / row['file']).resolve()
+        compiled.setdefault(source.name, []).append(source)
+    for source in required:
+        if not source.is_file() or compiled.get(source.name) != [source.resolve()]:
+            raise RuntimeError('Expected in-tree source: ' + str(source))
+    if not home_link and ('net_discovery.c' in compiled or 'muse_net_discovery.c' in compiled):
+        raise RuntimeError('Discovery compiled without Home Link')
 
 
 def validate_rf(directory, commands):
@@ -64,12 +76,8 @@ def main():
     if unexpected:
         raise RuntimeError('Media sources compiled into core: '+', '.join(unexpected))
     rf_mode = validate_rf(directory, commands)
-    cache = (directory / 'CMakeCache.txt').read_text()
-    source_root = re.search(r'^MUSE_SDK_ROOT:[^=]+=(.+)$', cache, re.M)
-    if not source_root:
-        raise RuntimeError('Cannot locate MUSE_SDK_ROOT in build cache')
-    lock = json.loads((Path(__file__).resolve().parents[1] / 'MUSE_NOISE_CORE_LOCK.json').read_text())
-    validate_sources(Path(source_root[1]), lock)
+    validate_sources(Path(__file__).resolve().parents[2], commands,
+                     home_link=bool(re.search(r'^CONFIG_MUSE_HOME_LINK=y$', config, re.M)))
     out = directory / 'build_out'
     # BL618DG uses the AP suffix; single-core BL616CL artifacts do not.
     images = list(out.glob('muse_gadget_*.bin'))
@@ -97,7 +105,7 @@ def main():
     result = {'result':'PASS', 'chip':chip, 'bytes':len(image), 'app_limit':args.app_limit,
               'remaining_bytes':args.app_limit-len(image),
               'sha256':hashlib.sha256(image).hexdigest(),
-              'official_revision':lock['revision'], 'official_sources_verified':True,
+              'in_tree_sources_verified':True,
               'rf_mode':rf_mode, 'rf_modes_match':True,
               'compiled_media_sources':unexpected, 'excluded_cli_absent':True,
               'media_symbols_absent':True}

@@ -2,11 +2,11 @@
 
 ## Firmware
 
-MUSE_NOISE_CORE_LOCK.json pins meta/muse-gadget-sdk revision
-4337328cb67130ab596993f13f1f3c133a823075 and the exact Noise core source/license
-bytes, including `esp32/main/net_discovery.c` for the optional Home Link profile.
-Builds use the parent Muse SDK checkout by default. The snapshot tool
-can fetch this subset for a separate core build.
+Build from a Muse SDK checkout containing both `bouffalo/` and `esp32/`.
+The core uses `esp32/components/noise_core`, the pairing sources and
+`noise_upgrade.h` in `esp32/main`, and the server host policy in
+`esp32/components/muse`. Home Link also builds `esp32/main/net_discovery.c`.
+The build checks verify the shared source paths in `compile_commands.json`.
 
 [SDK_CORE_BASELINE.json](SDK_CORE_BASELINE.json) pins the public
 [Bouffalo SDK](https://github.com/bouffalolab/bouffalo_sdk) for both boards.
@@ -31,9 +31,7 @@ untracked files.
 
 ## Optional media
 
-MUSE_MINIMP3_ROOT selects the decoder directory. MINIMP3_LOCAL_LOCK.json pins
-its files to Muse SDK revision 4337328cb67130ab596993f13f1f3c133a823075. This
-separate decoder pin does not select or downgrade the Noise core revision.
+The media builds compile `esp32/components/minimp3` from the same checkout.
 Media requires the SDK multimedia codec APIs and the project-owned audio player
 and display drivers. The font sources have attribution files under assets/fonts/.
 
@@ -41,7 +39,7 @@ The default core has no decoder, sample audio, display or computer dependency.
 
 ## Host tools
 
-Core fetch/artifact helpers use Python's standard library and the toolchain.
+Core artifact helpers use Python's standard library and the toolchain.
 Host protocol tests also need a native C compiler, portable mbedTLS and cJSON
 from the SDK. Paging/encoding tests require a native C++ compiler.
 Serial tools need pyserial. Font generation requires Pillow and the original
@@ -55,8 +53,7 @@ their own licenses and are never bundled in this repository.
 Review changes against a clean public SDK checkout before changing the pinned
 commit in SDK_CORE_BASELINE.json. Keep shared SDK fixes upstream. The port
 requires no SDK patches or private component checkouts.
-Verify the Noise core and decoder bytes against their upstream revisions before
-changing their locks; unchanged bytes do not require a protocol rewrite.
+Run the Bouffalo host tests after changes to the shared Muse sources.
 
 This baseline uses SDK SYSINIT for board, storage, RF, TCP/IP and Wi-Fi startup
 before main(). The application starts its own services without repeating those

@@ -40,10 +40,9 @@ identity separately. See the [Muse product integration guide](../esp32/docs/prod
 
 ## Requirements
 
-Builds use `esp32/main/net_discovery.c` from the parent Muse SDK checkout. It is listed in
-MUSE_NOISE_CORE_LOCK.json and fetched by tools/fetch_muse_noise_core.py.
-The CMake step generates an adapted copy in the build directory; the checkout
-is not modified.
+The build compiles `esp32/main/net_discovery.c` directly from this checkout.
+`cmake/home_link.cmake` selects the Bouffalo network adapter and the smaller
+result budget for this source file.
 
 ## UART commands
 

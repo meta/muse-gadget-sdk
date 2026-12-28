@@ -1,4 +1,4 @@
-"""Resolve external dependencies for nested and standalone Muse checkouts."""
+"""Resolve paths for the Bouffalo port within Muse SDK."""
 import os
 from pathlib import Path
 
@@ -10,7 +10,5 @@ def external_path(variable, default):
     return Path(value).expanduser().resolve() if value else default.resolve()
 
 
-NESTED_IN_MUSE = (ROOT.parent / "esp32/components/noise_core/src/ClientSession.cpp").is_file()
-WORKSPACE = ROOT.parent.parent if NESTED_IN_MUSE else ROOT.parent
-MUSE_SDK_ROOT = external_path("MUSE_SDK_ROOT", ROOT.parent if NESTED_IN_MUSE else WORKSPACE / "muse-gadget-sdk")
-BOUFFALO_SDK_ROOT = external_path("BL_SDK_BASE", WORKSPACE / "bouffalo_sdk_public")
+MUSE_SDK_ROOT = ROOT.parent
+BOUFFALO_SDK_ROOT = external_path("BL_SDK_BASE", MUSE_SDK_ROOT.parent / "bouffalo_sdk_public")

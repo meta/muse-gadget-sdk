@@ -1,29 +1,22 @@
 cmake_minimum_required(VERSION 3.15)
 find_package(bouffalo_sdk REQUIRED HINTS $ENV{BL_SDK_BASE})
-set(MUSE_SDK_ROOT "$ENV{MUSE_SDK_ROOT}" CACHE PATH "External Muse gadget SDK checkout")
-if(NOT MUSE_SDK_ROOT)
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../esp32/components/noise_core/src/ClientSession.cpp")
-    get_filename_component(MUSE_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
-  else()
-    get_filename_component(MUSE_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../muse-gadget-sdk" ABSOLUTE)
-  endif()
-endif()
-set(NOISE_CORE ${MUSE_SDK_ROOT}/esp32/components/noise_core)
-if(NOT EXISTS "${NOISE_CORE}/src/ClientSession.cpp")
-  message(FATAL_ERROR "Set MUSE_SDK_ROOT to a Muse SDK checkout with Noise core")
-endif()
+get_filename_component(MUSE_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/.." ABSOLUTE)
+set(MUSE_ESP32_MAIN "${MUSE_SDK_ROOT}/esp32/main")
+set(NOISE_CORE "${MUSE_SDK_ROOT}/esp32/components/noise_core")
 # The core profile has no media sources or decoder/model dependency.
 target_sources(app PRIVATE
   port/muse_http.cpp port/muse_platform.c port/muse_json.c port/muse_ble.c port/muse_noise.cpp port/muse_cloud.c
   port/muse_tls_memory.c
   port/muse_commands.c port/muse_control.c port/muse_pairing_button.c
-  port/link_pairing.c port/pairing_transcript.c port/pairing_signer_policy.c
+  port/link_pairing.c
+  ${MUSE_ESP32_MAIN}/pairing_transcript.c ${MUSE_ESP32_MAIN}/pairing_signer_policy.c
   port/MbedtlsCryptoBackend.cpp
   ${NOISE_CORE}/src/ClientSession.cpp ${NOISE_CORE}/src/InitiatorHandshake.cpp
   ${NOISE_CORE}/src/DeviceAuthInitiator.cpp ${NOISE_CORE}/src/PrivateAuth.cpp
   ${NOISE_CORE}/src/ServiceCodec.cpp ${NOISE_CORE}/src/Status.cpp
   ${NOISE_CORE}/src/Transport.cpp ${NOISE_CORE}/src/TransportFrameCodec.cpp)
-sdk_add_include_directories(. port ${NOISE_CORE}/include)
+sdk_add_include_directories(. port ${NOISE_CORE}/include ${MUSE_ESP32_MAIN}
+  ${MUSE_SDK_ROOT}/esp32/components/muse)
 if(NOT CHIP STREQUAL "bl618dg" AND NOT CHIP STREQUAL "bl616cl")
   message(FATAL_ERROR "Muse port supports bl618dg and bl616cl")
 endif()

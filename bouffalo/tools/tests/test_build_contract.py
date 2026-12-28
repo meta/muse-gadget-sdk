@@ -1,5 +1,4 @@
-"""Reject edited official dependencies and mismatched application and board RF modes."""
-import hashlib
+"""Reject out-of-tree dependencies and mismatched application and board RF modes."""
 import importlib.util
 from pathlib import Path
 import tempfile
@@ -11,21 +10,20 @@ SPEC.loader.exec_module(validator)
 
 
 class BuildContractTests(unittest.TestCase):
-    def test_actual_source_and_license_bytes_are_checked(self):
-        with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
-            (root/'source.cpp').write_bytes(b'reviewed source')
-            (root/'LICENSE').write_bytes(b'public license')
-            lock = {'files':[{'path':'source.cpp', 'sha256':hashlib.sha256(b'reviewed source').hexdigest()}],
-                    'license_sha256':hashlib.sha256(b'public license').hexdigest()}
-            validator.validate_sources(root, lock)
-            (root/'source.cpp').write_bytes(b'changed source')
-            with self.assertRaisesRegex(RuntimeError, 'source mismatch'):
-                validator.validate_sources(root, lock)
-            (root/'source.cpp').write_bytes(b'reviewed source')
-            (root/'LICENSE').unlink()
-            with self.assertRaisesRegex(RuntimeError, 'LICENSE mismatch'):
-                validator.validate_sources(root, lock)
+    def test_shared_sources_come_from_this_checkout(self):
+        root = Path(__file__).resolve().parents[3]
+        esp = root / 'esp32'
+        files = list((esp / 'components/noise_core/src').glob('*.cpp'))
+        files += [esp / 'main' / name for name in (
+            'pairing_transcript.c', 'pairing_signer_policy.c', 'net_discovery.c')]
+        files.append(esp / 'components/minimp3/src/minimp3.c')
+        commands = [{'directory': str(root), 'file': str(path)} for path in files]
+        validator.validate_sources(root, commands, media=True, home_link=True)
+        for row in commands[-4:]:
+            with self.subTest(source=row['file']):
+                other = {'directory': str(root), 'file': Path(row['file']).name}
+                with self.assertRaisesRegex(RuntimeError, 'in-tree source'):
+                    validator.validate_sources(root, commands + [other], media=True, home_link=True)
 
     def test_sdk_startup_and_rf_topology_are_required(self):
         with tempfile.TemporaryDirectory() as d:

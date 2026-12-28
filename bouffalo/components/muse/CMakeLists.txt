@@ -34,14 +34,7 @@ endif()
 sdk_add_include_directories(${MUSE_COMPONENT_ROOT} ${MUSE_COMPONENT_ROOT}/boards
     ${MUSE_PROJECT_ROOT}/drivers/audio/player ${MUSE_PROJECT_ROOT}/drivers/display
     ${MUSE_PROJECT_ROOT}/drivers/display/mipi_dsi ${MUSE_PROJECT_ROOT}/assets/fonts)
-set(MUSE_MINIMP3_ROOT "$ENV{MUSE_MINIMP3_ROOT}" CACHE PATH "Optional media MP3 decoder source")
-if(NOT MUSE_MINIMP3_ROOT)
-    set(MUSE_MINIMP3_ROOT "${MUSE_SDK_ROOT}/esp32/components/minimp3"
-        CACHE PATH "Optional media MP3 decoder source" FORCE)
-endif()
-if(NOT EXISTS "${MUSE_MINIMP3_ROOT}/src/minimp3.c")
-    message(FATAL_ERROR "Media profile requires MUSE_MINIMP3_ROOT; see MEDIA.md")
-endif()
+set(MUSE_MINIMP3_ROOT "${MUSE_SDK_ROOT}/esp32/components/minimp3")
 target_sources(app PRIVATE ${MUSE_MINIMP3_ROOT}/src/minimp3.c)
 sdk_add_include_directories(${MUSE_MINIMP3_ROOT}/include)
 if(CONFIG_MUSE_LOCAL_TTS)

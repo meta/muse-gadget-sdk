@@ -23,7 +23,7 @@ checker before building. Resolve any mismatch first. Preserve local changes
 and use separate build directories when switching SDK versions.
 
 Install the [build dependencies](DEPENDENCIES.md) and set `CROSS_COMPILE`
-to the full toolchain prefix. The parent Muse SDK supplies the locked Noise
+to the full toolchain prefix. The parent Muse SDK supplies the shared Noise
 sources. An empty local configuration is sufficient for a build check.
 
 ```sh

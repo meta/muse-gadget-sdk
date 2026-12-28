@@ -1,10 +1,10 @@
 # Development guidelines
 
-This repository targets BL616CL and BL618DG using Bouffalo SDK and the pinned
+This repository targets BL616CL and BL618DG using Bouffalo SDK and the in-tree
 Muse Noise core. Keep the default core independent of media and computer services.
 Enable display, audio, voice and TTS only through the documented profiles.
 
-Follow the official protocol sources recorded in MUSE_NOISE_CORE_LOCK.json.
+Use the shared protocol sources in ../esp32/ from this checkout.
 Declare only implemented commands; do not identify this target as ESP32 or
 advertise ESP32 OTA. Keep chip registers and GPIO wiring in board/driver code.
 Use the documented board schematic and BSP before changing pin assignments.

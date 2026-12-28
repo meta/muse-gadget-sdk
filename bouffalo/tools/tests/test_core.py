@@ -10,8 +10,9 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from project_paths import BOUFFALO_SDK_ROOT as SDK, ROOT
+from project_paths import BOUFFALO_SDK_ROOT as SDK, MUSE_SDK_ROOT, ROOT
 CJSON = SDK / 'components/utils/cjson'
+ESP32_MAIN = MUSE_SDK_ROOT / 'esp32/main'
 
 
 class CoreTests(unittest.TestCase):
@@ -24,10 +25,11 @@ class CoreTests(unittest.TestCase):
         cls.binaries = {}
         for name, source in [('commands', 'muse_commands.c'), ('pairing', 'muse_pairing_button.c'), ('control', 'muse_control.c'), ('transcript', 'pairing_transcript.c'), ('json', 'muse_json.c'), ('json_print', 'muse_json.c')]:
             binary = Path(cls.directory.name) / name
+            source_dir = ESP32_MAIN if name == 'transcript' else ROOT / 'port'
             command = [os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
                        '-I' + str(ROOT / 'tools/tests/core_fakes'), '-I' + str(ROOT / 'port'),
-                       '-I' + str(CJSON), str(ROOT / 'tools/tests' / ('core_' + name + '_harness.c')),
-                       str(ROOT / 'port' / source), str(CJSON / 'cJSON.c'), '-lm', '-o', str(binary)]
+                       '-I' + str(source_dir), '-I' + str(CJSON), str(ROOT / 'tools/tests' / ('core_' + name + '_harness.c')),
+                       str(source_dir / source), str(CJSON / 'cJSON.c'), '-lm', '-o', str(binary)]
             if name == 'json_print':
                 command.insert(1, '-Wl,--wrap=realloc')
             subprocess.run(command, check=True, capture_output=True, text=True)

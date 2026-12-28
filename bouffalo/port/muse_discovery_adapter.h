@@ -57,6 +57,6 @@ static inline void *discovery_calloc(size_t n, size_t size)
 #define MALLOC_CAP_8BIT 0
 #define heap_caps_malloc(size, caps) discovery_malloc(size)
 #define heap_caps_calloc(n, size, caps) discovery_calloc(n, size)
-/* Only the generated upstream discovery translation unit includes this shim. */
+/* Only the shared discovery translation unit includes this shim. */
 #define malloc discovery_malloc
 #define calloc discovery_calloc
