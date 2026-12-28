@@ -71,7 +71,7 @@ static lv_obj_t *s_curr_amt_lbl;
 static lv_obj_t *s_curr_res_lbl;
 static lv_obj_t *s_curr_rate_lbl;
 static lv_obj_t *s_curr_date_lbl;
-static bool s_curr_zero_long_pressed;
+static muse_curr_zero_gate_t s_curr_zero_gate;
 static uint32_t s_curr_shown_gen;
 static bool s_curr_shown_fetching;
 static bool s_curr_shown_wifi;
@@ -792,15 +792,14 @@ static void on_curr_footer_tap(lv_event_t *e)
 static void on_curr_bm_pressed(lv_event_t *e)
 {
     (void)e;
-    s_curr_zero_long_pressed = false;
+    muse_curr_zero_on_pressed(&s_curr_zero_gate);
 }
 
 static void on_curr_bm_long_pressed(lv_event_t *e)
 {
     lv_obj_t *bm = lv_event_get_target(e);
     if (lv_buttonmatrix_get_selected_button(bm) == CURR_BTN_0) {
-        muse_curr_hold_zero(&s_curr);
-        s_curr_zero_long_pressed = true;
+        muse_curr_zero_on_long_press(&s_curr_zero_gate, &s_curr);
         refresh_curr_ui();
     }
 }
@@ -818,8 +817,7 @@ static void on_curr_bm_key(lv_event_t *e)
     if (id >= (uint32_t)(MUSE_PAM_CURR_KEY_ROWS * MUSE_PAM_CURR_KEY_COLS)) {
         return;
     }
-    if (id == CURR_BTN_0 && s_curr_zero_long_pressed) {
-        s_curr_zero_long_pressed = false;
+    if (id == CURR_BTN_0 && !muse_curr_zero_on_release_key(&s_curr_zero_gate)) {
         return; /* hold already inserted '.' */
     }
     muse_curr_press(&s_curr, CURR_KEY_MAP[id]);
@@ -899,7 +897,7 @@ lv_obj_t *muse_pam_apps_ui_build_currency(lv_obj_t *tile,
         s_curr_ready = true;
     }
     nvs_load_once();
-    s_curr_zero_long_pressed = false;
+    muse_curr_zero_on_pressed(&s_curr_zero_gate);
 
     lv_obj_t *p = make_plain_page(tile, on_back);
 
@@ -960,6 +958,9 @@ lv_obj_t *muse_pam_apps_ui_build_currency(lv_obj_t *tile,
                                            MUSE_PAM_CURR_KEYPAD_W, MUSE_PAM_CURR_KEYPAD_H,
                                            MUSE_PAM_CURR_KEY_GAP_X, MUSE_PAM_CURR_KEY_GAP_Y,
                                            CURR_MAP, &CURR_CTX, on_curr_bm_key);
+    /* Defer '0' VALUE_CHANGED until release so LV_EVENT_LONG_PRESSED inserts only '.'
+     * without press-down typing '0' first (other keys keep immediate press-down response). */
+    lv_buttonmatrix_set_button_ctrl(bm, CURR_BTN_0, LV_BUTTONMATRIX_CTRL_CLICK_TRIG);
     lv_obj_add_event_cb(bm, on_curr_bm_pressed, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(bm, on_curr_bm_long_pressed, LV_EVENT_LONG_PRESSED, NULL);
 
@@ -1038,7 +1039,7 @@ void muse_pam_apps_ui_on_drop_currency(void)
     s_curr_res_lbl = NULL;
     s_curr_rate_lbl = NULL;
     s_curr_date_lbl = NULL;
-    s_curr_zero_long_pressed = false;
+    muse_curr_zero_on_pressed(&s_curr_zero_gate);
 }
 
 #endif /* CONFIG_MUSE_PAM_BUILTIN_APPS */

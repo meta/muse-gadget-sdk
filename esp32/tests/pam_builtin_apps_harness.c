@@ -421,6 +421,60 @@ static void test_currency(void)
     muse_curr_press(&c, MUSE_CURR_KEY_CLEAR);
     assert(strcmp(c.amount, "0") == 0);
 
+    /* Event-ordering simulation for Currency '0' key with CLICK_TRIG:
+     *   - Tap '0': PRESSED -> RELEASED (VALUE_CHANGED) -> types one '0'
+     *   - Hold '0': PRESSED -> LONG_PRESSED -> RELEASED (VALUE_CHANGED suppressed) -> ONLY '.' */
+    muse_curr_zero_gate_t zg = { 0 };
+    /* Hold '0' on empty ("0") -> "0." (no extra '0' typed before or after '.') */
+    muse_curr_zero_on_pressed(&zg);
+    muse_curr_zero_on_long_press(&zg, &c);
+    assert(!muse_curr_zero_on_release_key(&zg));
+    assert(strcmp(c.amount, "0.") == 0);
+
+    /* Type '5' after "0.", then hold '0' when dot already present -> no change, no '0'. */
+    muse_curr_press(&c, MUSE_CURR_KEY_5);
+    assert(strcmp(c.amount, "0.5") == 0);
+    muse_curr_zero_on_pressed(&zg);
+    muse_curr_zero_on_long_press(&zg, &c);
+    assert(!muse_curr_zero_on_release_key(&zg));
+    assert(strcmp(c.amount, "0.5") == 0);
+
+    /* Hold '0' after "5" -> "5." (regression test: was "50." before CLICK_TRIG fix). */
+    muse_curr_press(&c, MUSE_CURR_KEY_CLEAR);
+    muse_curr_press(&c, MUSE_CURR_KEY_5);
+    muse_curr_zero_on_pressed(&zg);
+    muse_curr_zero_on_long_press(&zg, &c);
+    assert(!muse_curr_zero_on_release_key(&zg));
+    assert(strcmp(c.amount, "5.") == 0);
+
+    /* Hold '0' when trailing dot already present -> no change, no '0'. */
+    muse_curr_zero_on_pressed(&zg);
+    muse_curr_zero_on_long_press(&zg, &c);
+    assert(!muse_curr_zero_on_release_key(&zg));
+    assert(strcmp(c.amount, "5.") == 0);
+
+    /* Rapid taps on '0' each type one '0'. */
+    muse_curr_press(&c, MUSE_CURR_KEY_CLEAR);
+    muse_curr_press(&c, MUSE_CURR_KEY_1);
+    for (int i = 0; i < 3; i++) {
+        muse_curr_zero_on_pressed(&zg);
+        if (muse_curr_zero_on_release_key(&zg)) {
+            muse_curr_press(&c, MUSE_CURR_KEY_0);
+        }
+    }
+    assert(strcmp(c.amount, "1000") == 0);
+
+    /* Press lost (e.g. swipe-right back off '0') followed by tap '0' still types one '0'. */
+    muse_curr_zero_on_pressed(&zg);
+    muse_curr_zero_on_pressed(&zg); /* next press resets gate cleanly */
+    assert(muse_curr_zero_on_release_key(&zg));
+    muse_curr_press(&c, MUSE_CURR_KEY_0);
+    assert(strcmp(c.amount, "10000") == 0);
+
+    /* Clear resets amount to "0" before cap check. */
+    muse_curr_press(&c, MUSE_CURR_KEY_CLEAR);
+    assert(strcmp(c.amount, "0") == 0);
+
     /* Length cap check (MUSE_CURR_AMOUNT_MAX_CHARS == 12). */
     for (int i = 0; i < 20; i++) {
         muse_curr_press(&c, MUSE_CURR_KEY_9);

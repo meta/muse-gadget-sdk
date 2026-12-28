@@ -248,6 +248,35 @@ void muse_curr_init(muse_curr_t *c);
 void muse_curr_press(muse_curr_t *c, muse_curr_key_t key);
 /* Hold '0' action: inserts a single decimal point (no-op if already present). */
 void muse_curr_hold_zero(muse_curr_t *c);
+
+/* Currency '0' key event-ordering helper (used with LV_BUTTONMATRIX_CTRL_CLICK_TRIG
+ * so '0' fires VALUE_CHANGED on release, never on press-down before LONG_PRESSED). */
+typedef struct {
+    bool zero_long_pressed;
+} muse_curr_zero_gate_t;
+
+static inline void muse_curr_zero_on_pressed(muse_curr_zero_gate_t *g)
+{
+    if (g) g->zero_long_pressed = false;
+}
+
+static inline void muse_curr_zero_on_long_press(muse_curr_zero_gate_t *g, muse_curr_t *c)
+{
+    if (!g) return;
+    muse_curr_hold_zero(c);
+    g->zero_long_pressed = true;
+}
+
+/* Returns true if the VALUE_CHANGED event for '0' should type '0'. */
+static inline bool muse_curr_zero_on_release_key(muse_curr_zero_gate_t *g)
+{
+    if (!g) return true;
+    if (g->zero_long_pressed) {
+        g->zero_long_pressed = false;
+        return false;
+    }
+    return true;
+}
 /* Direct setters enforce never-same-currency: if target == other, sides swap. */
 void muse_curr_set_from(muse_curr_t *c, muse_curr_code_t code);
 void muse_curr_set_to(muse_curr_t *c, muse_curr_code_t code);

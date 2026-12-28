@@ -65,6 +65,13 @@ class PamBuiltinAppsTest(unittest.TestCase):
         self.assertIn("disable_auto_redirect = true", ui)
         self.assertIn("lv_buttonmatrix_create", ui)
         self.assertIn("LV_EVENT_LONG_PRESSED", ui)
+        self.assertIn(
+            "lv_buttonmatrix_set_button_ctrl(bm, CURR_BTN_0, LV_BUTTONMATRIX_CTRL_CLICK_TRIG);",
+            ui,
+        )
+        self.assertEqual(ui.count("LV_BUTTONMATRIX_CTRL_CLICK_TRIG"), 1)
+        self.assertIn("muse_curr_zero_on_long_press", ui)
+        self.assertIn("muse_curr_zero_on_release_key", ui)
         self.assertIn("hold .", ui)
         self.assertIn("start_fetch_if_online", ui)
         self.assertNotIn("MUSE_PAM_CALC_TITLE", ui)
