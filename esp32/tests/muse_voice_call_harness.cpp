@@ -167,7 +167,7 @@ const char *muse_voice_call_device_id(void)
     return "gadget-00a1b2";
 }
 
-void muse_voice_call_thread_id(char *out, size_t cap)
+void muse_session_call_thread_id(char *out, size_t cap)
 {
     const char *t = getenv("HARNESS_THREAD_ID");
     strlcpy(out, t ? t : "", cap);

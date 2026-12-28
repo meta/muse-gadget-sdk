@@ -5172,7 +5172,7 @@ extern "C" void muse_chat_set_resting(bool resting)
 /* The call sizes its reply-buffer headroom by the largest frame body. */
 static_assert(SCRATCH <= MUSE_SESSION_FRAME_MAX, "inbound frames outgrew the call's reply headroom");
 
-extern "C" void muse_voice_call_thread_id(char *out, size_t cap)
+extern "C" void muse_session_call_thread_id(char *out, size_t cap)
 {
     muse_settings_chat_session(out, cap);
 }

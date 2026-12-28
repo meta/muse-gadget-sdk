@@ -751,7 +751,7 @@ class VoiceCallSession(unittest.TestCase):
             self.assertEqual(record['proactive_greeting_enabled'], want)
 
     def test_thread_id_hook(self):
-        # A selected side chat (muse_voice_call_thread_id()) is sent as thread_id at admission; empty omits it.
+        # A selected side chat (muse_session_call_thread_id()) is sent as thread_id at admission; empty omits it.
         side = '00000000-0000-4000-8000-000000000002'
         media = self.run_case('happy', env={'HARNESS_THREAD_ID': side})[0]
         record = json.loads(media['body'].splitlines()[0])
