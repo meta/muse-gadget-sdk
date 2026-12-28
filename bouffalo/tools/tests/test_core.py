@@ -57,18 +57,30 @@ class CoreTests(unittest.TestCase):
         subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
                         '-Wno-unused-function', '-ffunction-sections', '-fdata-sections',
                         '-I'+str(ROOT/'tools/tests/core_fakes'), '-I'+str(ROOT/'port'),
+                        '-I'+str(MUSE_SDK_ROOT/'esp32/components/muse'),
                         '-I'+str(CJSON), str(ROOT/'tools/tests/core_cloud_harness.c'),
                         '-Wl,--gc-sections', '-o', str(binary)], check=True)
         cls.binaries['cloud'] = binary
 
-        binary = Path(cls.directory.name) / 'cloud_auth'
-        subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
-                        '-Wno-unused-function', '-ffunction-sections', '-fdata-sections',
-                        '-I'+str(ROOT/'tools/tests/core_fakes'), '-I'+str(ROOT/'port'),
-                        '-I'+str(CJSON), str(ROOT/'tools/tests/core_cloud_auth_harness.c'),
-                        str(ROOT/'port/muse_json.c'), str(CJSON/'cJSON.c'), '-lm',
-                        '-Wl,--gc-sections', '-o', str(binary)], check=True)
-        cls.binaries['cloud_auth'] = binary
+        for name, flags in [('cloud_auth', []), ('cloud_report', ['-DMUSE_SDK_TOKEN="synthetic-token"'])]:
+            binary = Path(cls.directory.name) / name
+            subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
+                            '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *flags,
+                            '-I'+str(ROOT/'tools/tests/core_fakes'), '-I'+str(ROOT/'port'),
+                            '-I'+str(MUSE_SDK_ROOT/'esp32/components/muse'),
+                            '-I'+str(CJSON), str(ROOT/'tools/tests/core_cloud_auth_harness.c'),
+                            str(ROOT/'port/muse_json.c'), str(CJSON/'cJSON.c'), '-lm',
+                            '-Wl,--gc-sections', '-o', str(binary)], check=True)
+            cls.binaries[name] = binary
+
+    def test_token_report_waits_for_registration_before_storage(self):
+        subprocess.run([self.binaries['cloud_report'], 'trial_report'], check=True, capture_output=True)
+
+    def test_provisioning_defers_writes_and_checks_hosts_and_vm_preference(self):
+        for case in ('invalid_api', 'invalid_noise', 'trial_refresh_failed', 'trial_refresh_ok',
+                     'preferred', 'missing_preferred'):
+            with self.subTest(case=case):
+                subprocess.run([self.binaries['cloud_auth'], case], check=True, capture_output=True)
 
     def test_expired_access_refreshes_and_retries_with_new_token(self):
         for case in ('expired_401', 'expired_403'):

@@ -52,15 +52,21 @@ bool muse_tts_current(uint32_t value)
 }
 void muse_tts_cancel(void)
 {
+    if (!config_lock)
+        return;
+    xSemaphoreTake(config_lock, portMAX_DELAY);
     speech_t *discard[4];
     unsigned count = 0;
     taskENTER_CRITICAL();
     if (++epoch == 0)
         epoch++;
+    taskEXIT_CRITICAL();
     while (queue && count < 4 && xQueueReceive(queue, &discard[count], 0) == pdTRUE)
         count++;
+    taskENTER_CRITICAL();
     outstanding -= count;
     taskEXIT_CRITICAL();
+    xSemaphoreGive(config_lock);
     for (unsigned i = 0; i < count; i++) {
         memset(discard[i], 0, sizeof(*discard[i]));
         free(discard[i]);
@@ -89,11 +95,12 @@ bool muse_tts_enqueue_display(const char *text, bool automatic, uint32_t scene)
     job->page_count = muse_display_reply_breaks(scene, text, job->ends);
     taskENTER_CRITICAL();
     job->epoch = epoch;
-    bool accepted = xQueueSend(queue, &job, 0) == pdTRUE;
-    if (accepted)
-        outstanding++;
+    outstanding++;
     taskEXIT_CRITICAL();
-    if (!accepted) {
+    if (xQueueSend(queue, &job, 0) != pdTRUE) {
+        taskENTER_CRITICAL();
+        outstanding--;
+        taskEXIT_CRITICAL();
         memset(job, 0, sizeof(*job));
         free(job);
         xSemaphoreGive(config_lock);

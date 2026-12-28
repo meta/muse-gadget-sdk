@@ -1,11 +1,13 @@
 #include "muse_cloud.h"
 #include "muse_platform.h"
 #include "link_pairing.h"
+#include "muse_server_hosts.h"
 #include "private_config.h"
 #include "task.h"
 #include "lfs_kv.h"
 #include "wifi_mgmr_ext.h"
 #include "mbedtls/platform_util.h"
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #if defined(BL616CL)
@@ -23,11 +25,15 @@
 #define CREDS_PENDING_MAGIC 0x4d555330U
 #define CREDS_PACKED_MAGIC 0x4d555332U
 #define CREDS_PACKED_PENDING_MAGIC 0x4d555333U
+#define CREDS_PACKED_VM_MAGIC 0x4d555334U
 typedef struct {
     uint32_t magic;
     char ssid[33],password[64],access[2048],refresh[2048];
     char api[256],noise[256];
+    char preferred_vm_id[65];
 } credentials_t;
+/* The original fixed-width record ended with noise plus uint32_t padding. */
+#define CREDS_LEGACY_SIZE     ((offsetof(credentials_t, preferred_vm_id) + sizeof(uint32_t) - 1) & ~(sizeof(uint32_t) - 1))
 typedef struct { credentials_t creds; uint32_t generation; bool network_only; } provision_t;
 static SemaphoreHandle_t operation_lock;
 static credentials_t saved __attribute__((section(".psram_noinit"),aligned(64)));
@@ -95,8 +101,9 @@ static bool decode_credentials(credentials_t *out,const uint8_t *data,size_t siz
     uint32_t magic;
     memcpy(&magic,data,sizeof(magic));
     if(magic==CREDS_MAGIC || magic==CREDS_PENDING_MAGIC){
-        if(size!=sizeof(*out))return false;
-        memcpy(out,data,size);
+        if(size!=CREDS_LEGACY_SIZE)return false;
+        memcpy(out,data,offsetof(credentials_t,preferred_vm_id));
+        out->preferred_vm_id[0]=0;
         return memchr(out->ssid,0,sizeof(out->ssid)) &&
                memchr(out->password,0,sizeof(out->password)) &&
                memchr(out->access,0,sizeof(out->access)) &&
@@ -104,7 +111,8 @@ static bool decode_credentials(credentials_t *out,const uint8_t *data,size_t siz
                memchr(out->api,0,sizeof(out->api)) &&
                memchr(out->noise,0,sizeof(out->noise));
     }
-    if(magic!=CREDS_PACKED_MAGIC && magic!=CREDS_PACKED_PENDING_MAGIC)return false;
+    if(magic!=CREDS_PACKED_MAGIC && magic!=CREDS_PACKED_PENDING_MAGIC &&
+       magic!=CREDS_PACKED_VM_MAGIC)return false;
 
     char *fields[]={out->ssid,out->password,out->access,out->refresh,out->api,out->noise};
     const size_t caps[]={sizeof(out->ssid),sizeof(out->password),sizeof(out->access),
@@ -118,8 +126,14 @@ static bool decode_credentials(credentials_t *out,const uint8_t *data,size_t siz
         memcpy(fields[i],data+offset,length);
         offset+=length;
     }
-    if(offset!=size)return false;
-    out->magic=magic==CREDS_PACKED_MAGIC?CREDS_MAGIC:CREDS_PENDING_MAGIC;
+    out->preferred_vm_id[0]=0;
+    if(magic==CREDS_PACKED_VM_MAGIC){
+        size_t remaining=size-offset;
+        const uint8_t *end=memchr(data+offset,0,remaining);
+        if(!remaining || remaining>sizeof(out->preferred_vm_id) || end!=data+size-1)return false;
+        memcpy(out->preferred_vm_id,data+offset,remaining);
+    } else if(offset!=size)return false;
+    out->magic=magic==CREDS_PACKED_PENDING_MAGIC?CREDS_PENDING_MAGIC:CREDS_MAGIC;
     return true;
 }
 static bool commit_saved(void)
@@ -127,11 +141,17 @@ static bool commit_saved(void)
     if(revoked() || !commit_record)return false;
     const credentials_t *record=commit_record;
     const char *fields[]={record->ssid,record->password,record->access,record->refresh,
-                          record->api,record->noise};
+                          record->api,record->noise,record->preferred_vm_id};
     size_t lengths[sizeof(fields)/sizeof(fields[0])];
     uint32_t magic=record->magic==CREDS_MAGIC?CREDS_PACKED_MAGIC:CREDS_PACKED_PENDING_MAGIC;
     size_t size=sizeof(magic);
-    for(size_t i=0;i<sizeof(fields)/sizeof(fields[0]);i++){
+    size_t count=sizeof(fields)/sizeof(fields[0]);
+    if (*record->preferred_vm_id) {
+        magic = CREDS_PACKED_VM_MAGIC;
+    } else {
+        count--;
+    }
+    for(size_t i=0;i<count;i++){
         lengths[i]=strlen(fields[i])+1;
         size+=lengths[i];
     }
@@ -140,7 +160,7 @@ static bool commit_saved(void)
     if(!data)return false;
     memcpy(data,&magic,sizeof(magic));
     size_t offset=sizeof(magic);
-    for(size_t i=0;i<sizeof(fields)/sizeof(fields[0]);i++){
+    for(size_t i=0;i<count;i++){
         memcpy(data+offset,fields[i],lengths[i]);
         offset+=lengths[i];
     }
@@ -201,24 +221,37 @@ static bool vm_id(cJSON *entry,char id[129])
     if(!len || len>128)return false;
     memcpy(id,host,len);id[len]=0;return true;
 }
-static bool noise_endpoint(const char *value,char host[256],unsigned *port)
+static bool endpoints_allowed(credentials_t *creds)
 {
-    if(!text_copy(host,256,value,true) || strpbrk(host,"/?#@ \t"))return false;
-    *port=443;char *colon=strchr(host,':');
-    if(colon){char *end;unsigned long number=strtoul(colon+1,&end,10);if(end==colon+1 || *end || !number || number>65535)return false;*port=number;*colon=0;}
-    return *host!=0;
+    size_t length = strlen(creds->api);
+    while (length > 8 && creds->api[length - 1] == '/')
+        creds->api[--length] = 0;
+    return *creds->api && *creds->noise && muse_server_api_allowed(creds->api) &&
+           muse_server_noise_allowed(creds->noise);
 }
+
+static void copy_preferred_vm(credentials_t *creds, const char *value)
+{
+    if (!value || strlen(value) >= sizeof(creds->preferred_vm_id))
+        return;
+    for (const unsigned char *p = (const unsigned char *)value; *p; p++)
+        if (*p < 0x21 || *p > 0x7e)
+            return;
+    strcpy(creds->preferred_vm_id, value);
+}
+
 static const char *connect_cloud(credentials_t *creds,uint32_t generation)
 {
     if(!valid_session(generation))return "error_pairing_unavailable";
     if(!muse_clock_ready())return "error_time_sync";
+    if(!endpoints_allowed(creds))return "error_server_host";
     /* Official SDKs report the SDK token once per boot, even while the App's
      * access token is valid. Reporting failure alone never revokes pairing. */
     if(*MUSE_SDK_TOKEN && !sdk_report_attempted){
         sdk_report_attempted=true;printf("MUSE SDK_REPORT_ATTEMPT\r\n");
         if(!rotate_tokens(creds)){
-            if(!store(creds,generation))return "error_storage";
-            printf("MUSE SDK_REPORT_SAVED\r\n");
+            if(!generation && !store(creds,0))return "error_storage";
+            printf("MUSE SDK_REPORT_OK\r\n");
         }else printf("MUSE SDK_REPORT_FAILED_KEEPING_CREDENTIALS\r\n");
     }
     cJSON *reply=NULL;int rc=api_request(creds,"/fetch_vms","GET",creds->access,NULL,&reply);
@@ -232,19 +265,32 @@ static const char *connect_cloud(credentials_t *creds,uint32_t generation)
                 muse_cloud_revoke();
             return "auth_failed";
         }
-        if (!store(creds, generation))
+        if (!generation && !store(creds, 0))
             return "error_storage";
         rc = api_request(creds, "/fetch_vms", "GET", creds->access, NULL, &reply);
     }
     if(rc){delete_json(reply);return "auth_failed";}
     cJSON *list=cJSON_GetObjectItemCaseSensitive(reply,"vm_list"),*entry,*target=NULL;
     char id[129];
-    if(cJSON_IsArray(list))cJSON_ArrayForEach(entry,list){const char *token=field(entry,"vm_auth_token");if(token && *token && strlen(token)<2048 && !strpbrk(token,"\r\n") && vm_id(entry,id)){if(!target)target=entry;if(cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(entry,"default"))){target=entry;break;}}}
+    if (cJSON_IsArray(list)) {
+        cJSON_ArrayForEach(entry, list) {
+            const char *token = field(entry, "vm_auth_token");
+            if (!token || !*token || strlen(token) >= 2048 || strpbrk(token, "\r\n") ||
+                !vm_id(entry, id))
+                continue;
+            if (!strcmp(id, creds->preferred_vm_id)) {
+                target = entry;
+                break;
+            }
+            if (!target || (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(target, "default")) &&
+                            cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(entry, "default"))))
+                target = entry;
+        }
+    }
     if(!target){printf("MUSE VM_LIST_NO_USABLE_ENTRY\r\n");delete_json(reply);return "auth_failed";}
     vm_id(target,id);printf("MUSE VM_CREDENTIALS_READY entries=%d selected_default=%d\r\n",cJSON_GetArraySize(list),cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(target,"default")));
     if(!valid_session(generation)){delete_json(reply);return "error_pairing_unavailable";}
-    char host[256];unsigned port;
-    rc=noise_endpoint(creds->noise,host,&port)?muse_noise_start(host,port,id,field(target,"vm_auth_token"),1):-1;
+    rc=muse_noise_start(creds->noise,443,id,field(target,"vm_auth_token"),1);
     delete_json(reply);if(rc)return "auth_failed";
     for(unsigned i=0;i<180;i++){
         vTaskDelay(pdMS_TO_TICKS(250));
@@ -330,8 +376,8 @@ static void provision_run(provision_t *job)
     if(!store(&job->creds,generation)){muse_noise_stop();error="error_storage";goto done;}
     committed=true;
     if(revoked())goto done;
-    muse_ble_pairing_status("auth_ok",generation);
     muse_ble_setup_complete();
+    muse_ble_pairing_status("auth_ok",generation);
 done:
     if(error){
         if(job->network_only)printf("MUSE WIFI_UPDATE_FAILED %s\r\n",error);
@@ -354,8 +400,21 @@ int muse_cloud_provision(cJSON *root)
     provision_t *job=credential_work_alloc(sizeof(*job));
     const char *kind=field(root,"token_type"),*api=field(root,"api_url_v2"),*noise=field(root,"noise_host");
     bool ok=job && kind && !strcmp(kind,"device") && text_copy(job->creds.ssid,33,field(root,"ssid"),true) && text_copy(job->creds.password,64,field(root,"password"),false) && text_copy(job->creds.access,2048,field(root,"access_token"),true) && text_copy(job->creds.refresh,2048,field(root,"refresh_token"),true) && text_copy(job->creds.api,256,api && *api?api:"https://api.muse.ai",true) && text_copy(job->creds.noise,256,noise && *noise?noise:"hatch.metaaivm.com",true);
-    if(ok){char host[256];unsigned port;size_t len=strlen(job->creds.api);while(len>8 && job->creds.api[len-1]=='/')job->creds.api[--len]=0;ok=!strncmp(job->creds.api,"https://",8) && !strpbrk(job->creds.api,"?#@ \t") && noise_endpoint(job->creds.noise,host,&port);}
-    if(!ok){if(job){mbedtls_platform_zeroize(job,sizeof(*job));free(job);}xSemaphoreGive(operation_lock);muse_ble_pairing_status("error_missing_credentials",generation);return -1;}
+    const char *error = NULL;
+    if (!ok)
+        error = "error_missing_credentials";
+    else if (!endpoints_allowed(&job->creds))
+        error = "error_server_host";
+    if (error) {
+        if (job) {
+            mbedtls_platform_zeroize(job, sizeof(*job));
+            free(job);
+        }
+        xSemaphoreGive(operation_lock);
+        muse_ble_pairing_status(error, generation);
+        return -1;
+    }
+    copy_preferred_vm(&job->creds, field(root, "preferred_vm_id"));
     job->creds.magic=CREDS_PENDING_MAGIC;job->generation=generation;
     pending_provision=job;xTaskNotifyGive(provision_worker);
     return 0;
@@ -438,7 +497,7 @@ void muse_cloud_init(void)
     if(data){
         size_t stored=0;
         size_t read=lfs_kv_get_blob(CREDS_KEY,data,sizeof(saved),&stored);
-        if(read!=stored || !decode_credentials(&saved,data,read))
+        if(read!=stored || !decode_credentials(&saved,data,read) || !endpoints_allowed(&saved))
             mbedtls_platform_zeroize(&saved,sizeof(saved));
         mbedtls_platform_zeroize(data,sizeof(saved));
         free(data);

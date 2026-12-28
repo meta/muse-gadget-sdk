@@ -30,7 +30,7 @@ Media-specific wiring is documented in [MEDIA.md](MEDIA.md).
 
 ## Dependencies and configuration
 
-See [DEPENDENCIES.md](DEPENDENCIES.md) for dependency locks and
+See [DEPENDENCIES.md](DEPENDENCIES.md) for the SDK baseline and
 [SDK_REPRODUCTION.md](SDK_REPRODUCTION.md) for independent SDK acquisition.
 Run the commands below from `bouffalo/`. The build uses Noise core and, for
 media builds, minimp3 from this Muse SDK checkout. Set `BL_SDK_BASE` to
@@ -70,7 +70,7 @@ See [BL616CL.md](BL616CL.md) for target scope, board setup and usage.
 
 Use a separate build directory for each profile and RF mode. The dual-antenna profile selects the SDK board topology and enables its required board approval.
 The application slot is 2 MiB. The artifact checker verifies the actual compiled
-sources, pinned Noise dependency bytes, RF agreement, image size and exclusion
+sources, shared Muse source paths, RF agreement, image size and exclusion
 of media implementations and development commands from the core.
 
 ## Flash and connect
@@ -91,7 +91,11 @@ with BOOT, select the Wi-Fi network and submit its credentials. Once registered,
 invoke device.health to read the chip, uptime, heap and Wi-Fi state, or
 device.guide for the usage guide of the selected build.
 
-Persistent credentials support automatic reconnect. For devices previously paired
+Persistent credentials support automatic reconnect. A paired device stops
+advertising over BLE and rejects new pairing requests. To pair it again,
+disconnect it in Muse App while it is online and wait for the board to clear
+the pairing and advertise again. If the board is offline, use `muse_unpair`
+on its UART and wait for `MUSE CREDENTIALS_CLEARED`. For devices previously paired
 with experimental firmware under a different identity, disconnect the old entry
 in the App and pair the community gadget. The community firmware uses the
 `gadget-` node ID prefix and its own credential storage key. muse_status reports local

@@ -15,7 +15,16 @@ int lfs_kv_set_blob(const char *key,const void *data,size_t n)
 {assert(!strcmp(key,CREDS_KEY));assert(data && n<sizeof(saved));
  credentials_t restored={0};
  assert(decode_credentials(&restored,data,n));
+ assert(!strcmp(restored.preferred_vm_id,"preferred"));
  assert(!decode_credentials(&restored,data,n-1));
+ assert(!decode_credentials(&restored,data,n-sizeof("preferred")));
+ uint8_t old[sizeof(saved)];
+ memcpy(old,data,n);
+ uint32_t magic=CREDS_PACKED_MAGIC;
+ memcpy(old,&magic,sizeof(magic));
+ assert(decode_credentials(&restored,old,n-sizeof("preferred")));
+ assert(!restored.preferred_vm_id[0]);
+ assert(!decode_credentials(&restored,old,n));
  stored++;
  if(revoke_during_store)muse_cloud_revoke();
  return LFS_KV_OK;}
@@ -34,8 +43,12 @@ int main(void)
     credentials_t credentials={.magic=CREDS_MAGIC};
     strcpy(credentials.access,"synthetic-test-access");
     credentials_t legacy={0};
-    assert(decode_credentials(&legacy,(const uint8_t *)&credentials,sizeof(credentials)));
+    assert(decode_credentials(&legacy,(const uint8_t *)&credentials,CREDS_LEGACY_SIZE));
     assert(!strcmp(legacy.access,credentials.access));
+    assert(!legacy.preferred_vm_id[0]);
+    copy_preferred_vm(&credentials,"bad id");
+    assert(!credentials.preferred_vm_id[0]);
+    copy_preferred_vm(&credentials,"preferred");
     assert(store(&credentials,7) && stored==1 && saved.magic==CREDS_MAGIC);
     gate=0; /* Provisioning currently owns the storage gate. */
     muse_cloud_revoke();

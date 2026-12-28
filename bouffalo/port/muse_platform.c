@@ -89,6 +89,7 @@ static void clock_sync_once(void)
 /* DHCP events can arrive while the internal heap is nearly exhausted; reuse
  * one SNTP worker with a PSRAM stack instead of creating a task each time. */
 static TaskHandle_t sync_worker;
+static bool sync_worker_starting;
 static StaticTask_t sync_tcb;
 static StackType_t sync_stack[2048] __attribute__((section(".psram_noinit"),aligned(16)));
 static void clock_sync_task(void *unused)
@@ -98,21 +99,31 @@ static void clock_sync_task(void *unused)
 }
 void muse_clock_sync_start(void)
 {
-    if(!sync_worker){
-        sync_worker=xTaskCreateStatic(clock_sync_task,"muse_sntp",2048,NULL,4,sync_stack,&sync_tcb);
-        configASSERT(sync_worker);
+    TaskHandle_t worker = __atomic_load_n(&sync_worker, __ATOMIC_ACQUIRE);
+    if (!worker) {
+        if (__atomic_exchange_n(&sync_worker_starting, true, __ATOMIC_ACQ_REL))
+            return;
+        worker = xTaskCreateStatic(clock_sync_task, "muse_sntp", 2048, NULL, 4,
+                                   sync_stack, &sync_tcb);
+        configASSERT(worker);
+        __atomic_store_n(&sync_worker, worker, __ATOMIC_RELEASE);
     }
-    xTaskNotifyGive(sync_worker);
+    xTaskNotifyGive(worker);
 }
 #else
 static bool sync_running;
 static void clock_sync_task(void *unused)
 {
-    (void)unused;clock_sync_once();sync_running=false;vTaskDelete(NULL);
+    (void)unused;
+    clock_sync_once();
+    __atomic_store_n(&sync_running, false, __ATOMIC_RELEASE);
+    vTaskDelete(NULL);
 }
 void muse_clock_sync_start(void)
 {
-    if(sync_running)return;sync_running=true;
-    if(xTaskCreate(clock_sync_task,"muse_sntp",2048,NULL,4,NULL)!=pdPASS)sync_running=false;
+    if (__atomic_exchange_n(&sync_running, true, __ATOMIC_ACQ_REL))
+        return;
+    if (xTaskCreate(clock_sync_task, "muse_sntp", 2048, NULL, 4, NULL) != pdPASS)
+        __atomic_store_n(&sync_running, false, __ATOMIC_RELEASE);
 }
 #endif

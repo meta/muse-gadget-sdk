@@ -66,7 +66,6 @@ static void worker(void *unused)
         taskENTER_CRITICAL();uint32_t token=generation,version=event;button_phase_t state=phase;
         muse_media_pairing(state==BUTTON_WAITING);taskEXIT_CRITICAL();
         bool raw=pressed();int64_t now=esp_timer_get_time();
-        muse_media_boot_state(raw);
         if(version!=seen){
             seen=version;eligible=false;consumed=false;last_seconds=0;
             candidate=raw;changed=now;

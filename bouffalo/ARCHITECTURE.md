@@ -24,12 +24,14 @@ muse_ble.c handles advertising, GATT, committed ATT long writes, fragment
 assembly and the provisioning message entry. link_pairing.c,
 pairing_transcript.c and pairing_signer_policy.c implement pairing and its
 confirmation/authentication policy. muse_pairing_button.c owns the physical
-BOOT confirmation input and forwards optional media button events.
+BOOT confirmation input. The device stops advertising after setup and
+resumes after credential removal.
 
 muse_cloud.c owns HTTP registration, persistent credentials, refresh/revocation
 and reconnect scheduling; it verifies Wi-Fi credentials by rejoining before
-saving them and returns to the saved network if any later provisioning step
-fails. muse_noise.cpp integrates the pinned official Noise
+saving them. It checks the allowed server hosts, prefers the VM selected by
+the phone when available, and commits a new setup only after registration.
+A failed attempt restores the saved network. muse_noise.cpp integrates the shared Noise
 core, registration, business heartbeat and command/result transport.
 muse_control.c validates control events; muse_commands.c declares device.health.
 muse_json.c rejects malformed/trailing input and provides bounded JSON printing.
@@ -54,8 +56,8 @@ its result asynchronously. See HOME_LINK.md.
 
 muse_media.c owns feature hooks, routing and configuration. Capability schemas
 live in muse_media_commands.c. muse_audio.c manages recording/playback workers;
-muse_input.c and muse_input_gate.h implement BOOT push-to-talk with pairing
-priority. muse_chat.cpp uploads voice and associates replies with the active
+muse_input.c and muse_input_gate.h implement push-to-talk on an optional
+dedicated GPIO and block it during pairing. muse_chat.cpp uploads voice and associates replies with the active
 request. muse_display.c renders text/images and computes UTF-8 reply pages.
 muse_voice_wav.c reads a virtual 16 kHz WAV from the owned 8 kHz PCM snapshot
 in bounded chunks. muse_resample.c provides streaming 8-to-24 kHz playback
@@ -82,7 +84,7 @@ prefetch from overwriting a later prompt, recording or explicit display command.
 Muse App -> Muse cloud -> TLS/WebSocket/Noise -> command router
   -> core handler or optional media worker -> link.result -> App
 
-BOOT -> recording -> Muse voice upload -> associated text reply
+Voice command or dedicated switch -> recording -> Muse voice upload -> associated text reply
   -> display paging -> optional computer TTS -> prefetch -> speaker
   -> page update at playback boundaries
 ```

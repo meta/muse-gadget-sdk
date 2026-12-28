@@ -13,7 +13,6 @@ void muse_media_register(cJSON *commands);
 bool muse_media_invoke(const char *command, cJSON *params, const char *id, uint32_t generation,
                        cJSON **result);
 void muse_media_pairing(bool pending);
-void muse_media_boot_state(bool pressed);
 bool muse_media_operation_current(uint32_t generation);
 #else
 static inline bool muse_media_button_read(unsigned pin, bool *high)
@@ -30,10 +29,6 @@ static inline void muse_media_register(cJSON *commands)
 static inline void muse_media_pairing(bool pending)
 {
     (void)pending;
-}
-static inline void muse_media_boot_state(bool pressed)
-{
-    (void)pressed;
 }
 static inline bool muse_media_operation_current(uint32_t generation)
 {

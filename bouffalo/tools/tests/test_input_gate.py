@@ -1,4 +1,4 @@
-"""Execute the firmware's actual BOOT/PTT gate with a native C harness."""
+"""Execute the firmware's actual PTT gate with a native C harness."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class InputGateTests(unittest.TestCase):
-    def test_boot_pairing_cancel_and_bounce(self):
+    def test_ptt_pairing_cancel_and_bounce(self):
         compiler = shutil.which('cc')
         self.assertIsNotNone(compiler, 'native C compiler required')
         code = r'''
@@ -17,7 +17,7 @@ class InputGateTests(unittest.TestCase):
 #include "muse_input_gate.h"
 int main(void) {
     muse_input_gate_t g={0};
-    /* A held strap at boot cannot record. */
+    /* A held PTT switch at startup cannot record. */
     assert(muse_input_gate_step(&g,1,0,0,0)==MUSE_KEY_NONE);
     assert(muse_input_gate_step(&g,1,0,0,90000)==MUSE_KEY_NONE);
     assert(muse_input_gate_step(&g,0,0,0,100000)==MUSE_KEY_NONE);

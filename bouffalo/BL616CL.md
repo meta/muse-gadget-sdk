@@ -56,11 +56,9 @@ MAC-derived `MuseGadget` device in Muse App. Release SW1 after the confirmation
 prompt and press it once to authorize pairing. Select a 2.4 GHz network and
 submit its password. BL616CL does not support 5 GHz Wi-Fi.
 
-To repeat pairing from the App's add-device flow, first disconnect the existing
-device entry. Reopening add-device while that entry remains connected can
-produce a device-ID-in-use message. Disconnecting the App entry does not require
-erasing the board's saved credentials. Then reconnect the same advertised device
-and confirm with a fresh SW1 press when prompted.
+To pair again, disconnect the online device in the App and wait for it to
+advertise again after clearing its credentials. See [README.md](README.md)
+for offline recovery. Confirm the new pairing with a fresh SW1 press.
 
 The network must provide usable DNS, time synchronization and direct access
 to the Muse HTTPS/WSS services. If router DNS is unusable, set the optional
@@ -75,8 +73,7 @@ for the common flashing and connection workflow.
 ## Optional AVE V10 media
 
 Use `configs/bl616cl-ave-media.defconfig` with the same chip, board and toolchain
-arguments as the core build. Set `MUSE_MINIMP3_ROOT` to the locked decoder
-source, and use a separate build directory. Validate with
+arguments as the core build and a separate build directory. Validate with
 `tools/validate_media_build.py --build-dir <media-build-dir>`.
 
 The display backend uses the SDK ST7796 DBI Type B driver and DMA channel 3;
@@ -90,7 +87,7 @@ between blocking display transfers and serializes transfers with physical
 button sampling. The schematic's R14 (1 kOhm) isolates the switch during output.
 Keep U19 removed during normal use. Physical pairing confirmation still requires
 a released button followed by a new press; display activity is not confirmation.
-Hold SW1 to record and release it to upload after the device is paired and online.
+SW1 is reserved for pairing. See [MEDIA.md](MEDIA.md) for voice controls.
 
 The ES8388 backend uses standard stereo I2S and differential ADC inputs.
 LIN2/RIN2 captures the onboard microphone; LIN1/RIN1 samples the attenuated
@@ -121,8 +118,9 @@ python3 tools/validate_media_build.py --build-dir build_bl616cl_media_tts
 Start the computer service using [tools/TTS_SERVICE.md](tools/TTS_SERVICE.md).
 Configure its board-reachable URL with the `muse_tts_config <url> 1` UART
 command or the advertised `voice.configure_tts` command. Keep the computer
-service running while using automatic speech. Hold SW1 to record, speak after
-the prompt and release to upload; recording ends automatically at 15 seconds.
+service running while using automatic speech. Use `voice.start` to begin,
+speak after the prompt and call `voice.end` to upload. Recording ends
+automatically at 15 seconds.
 Associated text replies appear on screen, and TTS segments advance reply pages
 as playback begins. Screen output can work without the computer service.
 

@@ -370,6 +370,8 @@ class Connection
             if (used >= 4 && !memcmp(response + used - 4, "\r\n\r\n", 4))
                 break;
         }
+        if (used < 4 || memcmp(response + used - 4, "\r\n\r\n", 4))
+            return false;
         response[used] = 0;
         int status = noise_upgrade_status_code(response, used);
         if (status != 101 || !strstr(response, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")) {

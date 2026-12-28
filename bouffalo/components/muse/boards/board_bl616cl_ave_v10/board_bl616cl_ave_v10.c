@@ -114,7 +114,9 @@ bool muse_board_audio_start(bool speaker, unsigned rate, unsigned channels,
         return false;
     unsigned frames = rate == 8000U ? 160U : rate * 80U / 1000U;
     unsigned block = frames * 2U * sizeof(int16_t);
-    wave_player_config(rate, block, block, channels ? channels : 1U);
+    /* muse_audio supplies one logical channel; the codec uses two I2S slots. */
+    (void)channels;
+    wave_player_config(rate, block, block, 1U);
     wave_player_set_mute(false);
     wave_player_set_volume(config ? config->volume : 70U);
     /* Capture DMA is started by config(); only playback needs its worker. */

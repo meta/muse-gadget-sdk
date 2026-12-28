@@ -61,6 +61,51 @@ static void xSemaphoreGive(int){}
                             '-o', str(work / 'paging')], check=True)
             return subprocess.run([str(work / 'paging')], check=True, capture_output=True, text=True)
 
+    def test_jpeg_blocks_stay_inside_framebuffer(self):
+        source = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#define W 320
+#define H 480
+#define portMAX_DELAY 0
+static uint16_t pixels[2][W * H];
+static int display_lock;
+typedef struct { int x, y; uint16_t *target; } image_job_t;
+typedef struct { image_job_t *device; } JDEC;
+typedef struct { uint16_t left, right, top, bottom; } JRECT;
+static void xSemaphoreTake(int lock, int timeout) { (void)lock; (void)timeout; }
+static void xSemaphoreGive(int lock) { (void)lock; }
+static bool job_current(image_job_t *job) { return job != 0; }
+static uint16_t native_color(uint32_t rgb) { return rgb; }
+""" + extract(ROOT / 'components/muse/muse_display.c', 'jpeg_output') + r"""
+int main() {
+    image_job_t job = {W - 2, H - 2, pixels[0]};
+    JDEC decoder = {&job};
+    JRECT area = {0, 1, 0, 1};
+    uint8_t rgb[12] = {0,0,1, 0,0,2, 0,0,3, 0,0,4};
+    assert(jpeg_output(&decoder, rgb, &area));
+    assert(pixels[0][W * H - 1] == 4);
+    job.x++;
+    assert(!jpeg_output(&decoder, rgb, &area));
+    job.x--;
+    job.y++;
+    assert(!jpeg_output(&decoder, rgb, &area));
+    job.y = -1;
+    assert(!jpeg_output(&decoder, rgb, &area));
+    job.y = 0;
+    job.x = -1;
+    assert(!jpeg_output(&decoder, rgb, &area));
+    assert(pixels[0][W * H - 1] == 4 && pixels[1][0] == 0);
+}
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'jpeg.c'
+            binary = path.with_suffix('')
+            path.write_text(source)
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Werror', str(path), '-o', str(binary)], check=True)
+            subprocess.run([binary], check=True)
+
     def test_small_panel_pages_use_native_size_body_text(self):
         # Production picks 16 px glyphs for 320x480: 16 CJK per line, 22 lines per page.
         source = self.renderer(320, 480) + r'''

@@ -1923,21 +1923,21 @@ static void wave_player_run(void *arg)
     if (use_resample) {
         int err = RESAMPLER_ERR_SUCCESS;
         resampled_pcm = (int16_t *)wave_player_buffer_alloc(src_block_bytes);
-        if (resampled_pcm == NULL) {
+        if (!resampled_pcm) {
             printf("wave_player: alloc resample buf failed\r\n");
-            use_resample = false;
-        } else {
-            resampler = speex_resampler_init((spx_uint32_t)src_channels, (spx_uint32_t)src_hz, (spx_uint32_t)out_hz,
-                                             WAVE_PLAYER_RESAMPLE_QUALITY, &err);
-            if (resampler == NULL || err != RESAMPLER_ERR_SUCCESS) {
-                printf("wave_player: resampler init failed, err=%d\r\n", err);
-                use_resample = false;
-            } else {
-                (void)speex_resampler_skip_zeros(resampler);
-                printf("wave_player: enable resample %u->%u, ch=%u, q=%d\r\n", src_hz, out_hz, src_channels,
-                       WAVE_PLAYER_RESAMPLE_QUALITY);
-            }
+            stop_audio = true;
+            goto cleanup;
         }
+        resampler = speex_resampler_init((spx_uint32_t)src_channels, (spx_uint32_t)src_hz,
+                                         (spx_uint32_t)out_hz, WAVE_PLAYER_RESAMPLE_QUALITY, &err);
+        if (!resampler || err != RESAMPLER_ERR_SUCCESS) {
+            printf("wave_player: resampler init failed, err=%d\r\n", err);
+            stop_audio = true;
+            goto cleanup;
+        }
+        (void)speex_resampler_skip_zeros(resampler);
+        printf("wave_player: enable resample %u->%u, ch=%u, q=%d\r\n", src_hz, out_hz, src_channels,
+               WAVE_PLAYER_RESAMPLE_QUALITY);
     }
 #endif
 

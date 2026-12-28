@@ -24,7 +24,7 @@ static StaticTask_t tcb;
 static StackType_t stack[2048] __attribute__((section(".psram_noinit"), aligned(64)));
 static volatile bool simulated, simulated_down, pressed, arming, started;
 static volatile unsigned presses, releases;
-static volatile bool boot_down, boot_ready, pairing_pending;
+static volatile bool pairing_pending;
 static volatile uint32_t input_epoch;
 static const char *error = "";
 static int64_t down_at, arm_deadline;
@@ -33,13 +33,6 @@ void muse_input_simulate(bool down)
     taskENTER_CRITICAL();
     simulated = true;
     simulated_down = down;
-    taskEXIT_CRITICAL();
-}
-void muse_input_boot_state(bool down)
-{
-    taskENTER_CRITICAL();
-    boot_down = down;
-    boot_ready = true;
     taskEXIT_CRITICAL();
 }
 void muse_input_pairing(bool pending)
@@ -75,8 +68,6 @@ cJSON *muse_input_status(void)
     cJSON_AddNumberToObject(r, "gpio", MUSE_PTT_GPIO);
     cJSON_AddBoolToObject(r, "active_low", MUSE_PTT_ACTIVE_LOW != 0);
     cJSON_AddBoolToObject(r, "gpio_enabled", MUSE_PTT_GPIO >= 0);
-    cJSON_AddNumberToObject(r, "boot_gpio", CONFIG_MUSE_PAIRING_BUTTON_GPIO);
-    cJSON_AddBoolToObject(r, "boot_ptt_enabled", true);
     cJSON_AddBoolToObject(r, "pairing_blocked", pairing_pending);
     cJSON_AddBoolToObject(r, "pressed", pressed);
     cJSON_AddBoolToObject(r, "simulated", simulated);
@@ -124,11 +115,10 @@ static void worker(void *unused)
     muse_input_gate_t gate = {0};
     for (;;) {
         taskENTER_CRITICAL();
-        bool software = simulated && simulated_down, boot = boot_down,
-             blocked = pairing_pending || !boot_ready;
+        bool software = simulated && simulated_down, blocked = pairing_pending;
         uint32_t epoch = input_epoch;
         taskEXIT_CRITICAL();
-        bool raw = software || boot ||
+        bool raw = software ||
                    (MUSE_PTT_GPIO >= 0 &&
                     (bflb_gpio_read(gpio, MUSE_PTT_GPIO) == (MUSE_PTT_ACTIVE_LOW ? 0 : 1)));
         int event = muse_input_gate_step(&gate, raw, blocked, epoch, esp_timer_get_time());
@@ -168,6 +158,6 @@ static void worker(void *unused)
 void muse_input_init(void)
 {
     xTaskCreateStatic(worker, "muse_input", 2048, NULL, 4, stack, &tcb);
-    printf("MUSE PTT_READY gpio=%d active_low=%u debounce_ms=40 boot_ptt=1\r\n", MUSE_PTT_GPIO,
+    printf("MUSE PTT_READY gpio=%d active_low=%u debounce_ms=40\r\n", MUSE_PTT_GPIO,
            MUSE_PTT_ACTIVE_LOW ? 1U : 0U);
 }

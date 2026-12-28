@@ -40,10 +40,6 @@ void muse_media_pairing(bool pending)
 {
     muse_input_pairing(pending);
 }
-void muse_media_boot_state(bool pressed)
-{
-    muse_input_boot_state(pressed);
-}
 bool muse_media_operation_current(uint32_t generation)
 {
     return muse_tts_current(generation);

@@ -24,10 +24,10 @@ recording are half duplex; this port has no echo cancellation or wake word.
 | Defconfig | Features |
 | --- | --- |
 | defconfig | Core pairing, networking, cloud and device.health |
-| configs/media.defconfig | Display, audio, voice upload/reply and BOOT PTT |
+| configs/media.defconfig | Display, audio, voice upload and replies |
 | configs/media-tts.defconfig | Media plus computer TTS and speech-following pages |
 | configs/bl616cl-ave-core.defconfig | BL616CL AVE V10 core with SW1 confirmation |
-| configs/bl616cl-ave-media.defconfig | BL616CL AVE V10 ST7796, ES8388 and SW1 PTT |
+| configs/bl616cl-ave-media.defconfig | BL616CL AVE V10 ST7796, ES8388 and voice |
 | configs/bl616cl-ave-media-tts.defconfig | BL616CL AVE V10 media plus computer TTS |
 
 MUSE_MEDIA enables the hardware bundle. MUSE_LOCAL_TTS adds computer-hosted
@@ -42,8 +42,8 @@ python3 tools/validate_media_build.py --build-dir build_media_tts
 ```
 
 Use separate build directories for each profile. The image must fit the board's
-2 MiB application slot. Dependency bytes are checked against the Noise and
-minimp3 locks. The artifact checker also checks source selection, CLI symbols
+2 MiB application slot. The artifact checker verifies shared source paths
+in the Muse checkout, board selection, CLI symbols
 and agreement between the application and the SDK board RF topology.
 
 ## Interaction
@@ -53,9 +53,17 @@ and register only enabled features. Display supports text, image URLs and mode
 selection. Audio supports volume, URL playback, status and stop. Voice supports bounded recording, start/end/cancel, status and optional
 TTS configuration/speaking.
 
-Hold BOOT to record, release to upload the question to the paired Muse account.
-The maximum recording is 15 seconds. Pairing confirmation takes precedence;
-a new voice action interrupts the old turn and playback. Cloud text replies
+Use `voice.start` and `voice.end` to record and send a question, or
+`voice.record` with a duration of 1 to 15 seconds. Wait for the recording
+prompt before speaking. By default, physical push-to-talk is disabled.
+BOOT (SW1 on AVE V10) is reserved for pairing.
+
+For a separate push-to-talk switch, check the board schematic for an unused
+GPIO and set `MUSE_PTT_GPIO` in `private_config.h`. The input defaults to
+active-low with a pull-up. Set `MUSE_PTT_ACTIVE_LOW` to 0 for an active-high
+switch with a pull-down. Hold the switch to record and release it to send.
+Pairing confirmation takes precedence. A new voice action interrupts the
+old turn and playback. The dashboard clock displays UTC. Cloud text replies
 appear on screen. Automatic speech additionally requires the computer service.
 A queued operation is not a completed playback or a complete cloud response.
 Reply text follows the shared `protocols/test-vectors/reply-text-v1.json`
@@ -107,5 +115,5 @@ python3 tools/validate_control_encoding.py --profile tts
 ```
 
 These are reusable checks, not device acceptance claims. Hardware verification
-should cover App pairing, BOOT recording, reply display, speech and long-reply
+should cover App pairing, voice recording, reply display, speech and long-reply
 pages for the selected configuration. Keep run reports and recordings local.

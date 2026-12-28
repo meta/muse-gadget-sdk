@@ -253,9 +253,9 @@ static void dashboard(uint16_t *buf, unsigned tick)
     text(buf, margin, 26, "Muse Gadget", compact ? 2 : 3, 0xf5f8ff, H);
     text(buf, margin, compact ? 76 : 92, muse_device_name, compact ? 1 : 2, 0x86b5cd, H);
     if (muse_clock_ready()) {
-        uint64_t clock = (uint64_t)mbedtls_time(NULL) + 8 * 3600;
+        uint64_t clock = (uint64_t)mbedtls_time(NULL);
         char label[24];
-        snprintf(label, sizeof(label), "%02u:%02u:%02u", (unsigned)(clock / 3600 % 24),
+        snprintf(label, sizeof(label), "%02u:%02u:%02u UTC", (unsigned)(clock / 3600 % 24),
                  (unsigned)(clock / 60 % 60), (unsigned)(clock % 60));
         text(buf, compact ? margin : 700, compact ? 116 : 38, label, compact ? 2 : 3,
              0xb7d6eb, H);
@@ -544,15 +544,18 @@ static int jpeg_output(JDEC *decoder, void *bitmap, JRECT *area)
 {
     image_job_t *job = decoder->device;
     const uint8_t *rgb = bitmap;
-    int width = area->right - area->left + 1, height = area->bottom - area->top + 1;
+    int left = job->x + area->left, right = job->x + area->right;
+    int top = job->y + area->top, bottom = job->y + area->bottom;
+    if (left < 0 || top < 0 || right < left || bottom < top || right >= W || bottom >= H)
+        return 0;
     xSemaphoreTake(display_lock, portMAX_DELAY);
     if (!job_current(job)) {
         xSemaphoreGive(display_lock);
         return 0;
     }
-    for (int y = 0; y < height; y++)
-        for (int x = 0; x < width; x++, rgb += 3)
-            job->target[(job->y + area->top + y) * W + job->x + area->left + x] =
+    for (int y = top; y <= bottom; y++)
+        for (int x = left; x <= right; x++, rgb += 3)
+            job->target[y * W + x] =
                 native_color(((uint32_t)rgb[0] << 16) | ((uint32_t)rgb[1] << 8) | rgb[2]);
     xSemaphoreGive(display_lock);
     return 1;
@@ -561,7 +564,7 @@ static cJSON *render_download(image_job_t *job, uint8_t *data, size_t length, in
 {
     bool jpeg = length >= 2 && data[0] == 0xff && data[1] == 0xd8;
     int width = W, height = 0, scale = 0;
-    JDEC decoder;
+    JDEC decoder = {0};
     void *pool = NULL;
     JRESULT rc = JDR_OK;
     job->data = data;

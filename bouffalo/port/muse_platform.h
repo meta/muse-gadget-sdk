@@ -39,7 +39,6 @@ void muse_ble_wifi_scan_done(void);
 void muse_pairing_confirm(void);
 bool muse_pairing_confirm_generation(uint32_t generation);
 int muse_wifi_connect(const char *ssid, const char *password);
-void muse_ble_dispatch(const char *json, int decrypted);
 int muse_noise_start(const char *host, unsigned port, const char *vm_id, const char *token, int tls);
 void muse_noise_stop(void);
 #ifdef __cplusplus

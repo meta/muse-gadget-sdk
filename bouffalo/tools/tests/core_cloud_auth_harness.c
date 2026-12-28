@@ -18,7 +18,7 @@ bool link_pairing_commit_provisioning(uint32_t g,bool (*commit)(void))
 void muse_noise_stop(void) { stops++; muse_noise_active=muse_noise_connected=false; }
 int muse_noise_start(const char *host,unsigned port,const char *id,const char *token,int tls)
 {
-    assert(!strcmp(host,"synthetic-noise.invalid") && port==443 && tls==1);
+    assert(!strcmp(host,"hatch.metaaivm.com") && port==443 && tls==1);
     assert(!strcmp(id,"synthetic-vm") && !strcmp(token,"synthetic-vm-token"));
     starts++; muse_noise_active=muse_noise_connected=true; return 0;
 }
@@ -34,14 +34,14 @@ int muse_https_json(const char *url,const char *method,const char *auth,
                     const char *body,char **response,int *status)
 {
     assert(cursor<count); const reply_t *r=&replies[cursor++];
-    char expected[256]; snprintf(expected,sizeof(expected),"https://synthetic-api.invalid%s",r->path);
+    char expected[256]; snprintf(expected,sizeof(expected),"https://api.muse.ai%s",r->path);
     assert(!strcmp(url,expected) && !strcmp(auth,r->auth));
     bool refresh=!strcmp(r->path,"/device_token/refresh");
     assert(!strcmp(method,refresh?"POST":"GET"));
     if(refresh) {
         cJSON *request=muse_json_parse(body); assert(request);
         assert(!strcmp(field(request,"device_id"),muse_node_id));
-        assert(!strcmp(field(request,"sdk_token"),""));
+        assert(!strcmp(field(request,"sdk_token"),MUSE_SDK_TOKEN));
         cJSON_Delete(request);
         if(revoke_on_refresh) muse_cloud_revoke();
     } else assert(!body);
@@ -59,8 +59,8 @@ int main(int argc,char **argv)
     credentials_t creds={.magic=CREDS_MAGIC};
     strcpy(creds.access,"synthetic-old-access");
     strcpy(creds.refresh,"hatch_refresh:synthetic-old-refresh");
-    strcpy(creds.api,"https://synthetic-api.invalid");
-    strcpy(creds.noise,"synthetic-noise.invalid");
+    strcpy(creds.api,"https://api.muse.ai");
+    strcpy(creds.noise,"hatch.metaaivm.com");
     memcpy(&saved,&creds,sizeof(saved));
     replies[0]=(reply_t){"/fetch_vms","synthetic-old-access","{}",401,0};
     replies[1]=(reply_t){"/device_token/refresh","hatch_refresh:synthetic-old-refresh",
@@ -72,7 +72,34 @@ int main(int argc,char **argv)
     uint32_t generation=0;
     const char *expected="auth_failed";
     unsigned expected_writes=0;
-    if(!strcmp(scenario,"expired_401") || !strcmp(scenario,"expired_403")) {
+    if(!strcmp(scenario,"trial_report")) {
+        generation=7;
+        replies[0]=replies[1];
+        replies[1]=replies[2];
+        count=2;
+        rotated=success=true;
+    } else if(!strcmp(scenario,"invalid_api") || !strcmp(scenario,"invalid_noise")) {
+        if (!strcmp(scenario,"invalid_api")) strcpy(creds.api,"https://api.muse.ai.invalid");
+        else strcpy(creds.noise,"hatch.metaaivm.com:443");
+        count=0;
+        expected="error_server_host";
+    } else if(!strcmp(scenario,"trial_refresh_failed") || !strcmp(scenario,"trial_refresh_ok")) {
+        generation=7;
+        rotated=true;
+        success=!strcmp(scenario,"trial_refresh_ok");
+        if(!success) replies[2].status=503;
+    } else if(!strcmp(scenario,"preferred") || !strcmp(scenario,"missing_preferred")) {
+        copy_preferred_vm(&creds, !strcmp(scenario,"preferred") ? "synthetic-vm" : "absent");
+        replies[2].body="{\"vm_list\":["
+            "{\"vm_id\":\"first\",\"vm_auth_token\":\"first-token\"},"
+            "{\"vm_id\":\"synthetic-vm\",\"vm_auth_token\":\"synthetic-vm-token\"},"
+            "{\"vm_id\":\"other\",\"vm_auth_token\":\"other-token\",\"default\":true}]}";
+        if (!strcmp(scenario,"missing_preferred"))
+            replies[2].body="{\"vm_list\":[{\"vm_id\":\"other\",\"vm_auth_token\":\"other-token\"},"
+                "{\"vm_id\":\"synthetic-vm\",\"vm_auth_token\":\"synthetic-vm-token\",\"default\":true}]}";
+        success=rotated=true;
+        expected_writes=1;
+    } else if(!strcmp(scenario,"expired_401") || !strcmp(scenario,"expired_403")) {
         if(!strcmp(scenario,"expired_403")) replies[0].status=403;
         success=rotated=true; expected_writes=1;
     } else if(!strcmp(scenario,"refresh_denied")) {
@@ -106,6 +133,11 @@ int main(int argc,char **argv)
     assert(!strcmp(creds.refresh,rotated?"synthetic-new-refresh":"hatch_refresh:synthetic-old-refresh"));
     bool persisted=expected_writes && !storage_failure;
     assert(!strcmp(saved.access,persisted?"synthetic-new-access":"synthetic-old-access"));
+    if (!strcmp(scenario,"trial_report")) {
+        assert(sdk_report_attempted && !writes);
+        assert(store(&creds, generation) && writes==1);
+        assert(!strcmp(saved.access, "synthetic-new-access"));
+    }
     assert(revoked()==expect_revoked);
     if(expect_revoked) assert(!muse_noise_active && !muse_noise_connected && stops==1);
     return 0;

@@ -78,9 +78,12 @@ static void att_rx_reset(void)
     att_prepared = att_received = 0;
 }
 static QueueHandle_t commands;
-static SemaphoreHandle_t tx_lock;
+/* Connection callbacks use tx_lock. Only senders take notify_lock. */
+static SemaphoreHandle_t tx_lock, notify_lock;
 static SemaphoreHandle_t scan_done;
 static uint32_t connection_generation;
+static bool setup_complete, advertising_update;
+static void update_advertising(void);
 typedef struct {
     char *json;
     uint32_t generation;
@@ -116,7 +119,7 @@ static int rx_message_write(const void *data, u16_t len)
     }
     printf("MUSE BLE_RX_COMPLETE bytes=%u\r\n", (unsigned)rx_len);
     rx_buf[rx_len] = 0;
-    message_t msg = {.json = malloc(rx_len + 1), .generation = connection_generation};
+    message_t msg = {.json = malloc(rx_len + 1), .generation = __atomic_load_n(&connection_generation, __ATOMIC_RELAXED)};
     if (!msg.json) {
         printf("MUSE BLE_RX_REJECT allocation\r\n");
         return BT_GATT_ERR(BT_ATT_ERR_INSUFFICIENT_RESOURCES);
@@ -186,8 +189,9 @@ static ssize_t tx_read(struct bt_conn *conn, const struct bt_gatt_attr *attr, vo
 }
 static void ccc_changed(const struct bt_gatt_attr *attr, u16_t val)
 {
-    subscribed = (val == BT_GATT_CCC_NOTIFY);
-    printf("MUSE BLE_SUBSCRIBED enabled=%d value=%u\r\n", subscribed, val);
+    const bool enabled = val == BT_GATT_CCC_NOTIFY;
+    __atomic_store_n(&subscribed, enabled, __ATOMIC_RELAXED);
+    printf("MUSE BLE_SUBSCRIBED enabled=%d value=%u\r\n", enabled, val);
 }
 static struct bt_gatt_attr attrs[] = {
     BT_GATT_PRIMARY_SERVICE(&svc_uuid),
@@ -197,86 +201,101 @@ static struct bt_gatt_attr attrs[] = {
                            BT_GATT_PERM_READ, tx_read, NULL, NULL),
     BT_GATT_CCC(ccc_changed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE)};
 static struct bt_gatt_service service = BT_GATT_SERVICE(attrs);
-static void send_json(const char *json)
+/* Call with notify_lock held so fragments and encrypted record counters stay ordered. */
+static void notify_json(const char *json, uint32_t record)
 {
-    if (!tx_lock)
-        return;
     xSemaphoreTake(tx_lock, portMAX_DELAY);
-    if (active && subscribed) {
-        size_t n = strlen(json), packet = bt_gatt_get_mtu(active) - 3;
-        if (packet > 160)
-            packet = 160;
-        if (packet < 4 || (n + packet - 4) / (packet - 3) > 255)
-            goto done;
+    struct bt_conn *conn = active && __atomic_load_n(&subscribed, __ATOMIC_RELAXED) &&
+                                   (!record || link_pairing_record_session_is_current(record))
+                               ? bt_conn_ref(active)
+                               : NULL;
+    xSemaphoreGive(tx_lock);
+    if (!conn) {
+        printf("MUSE BLE_TX_SKIPPED no current subscription\r\n");
+        return;
+    }
+
+    unsigned mtu = bt_gatt_get_mtu(conn);
+    size_t n = strlen(json), packet = mtu > 3 ? mtu - 3 : 0;
+    if (packet > 160)
+        packet = 160;
+    if (packet >= 4 && (n + packet - 4) / (packet - 3) <= 255) {
         size_t usable = packet - 3, total = (n + usable - 1) / usable;
-        printf("MUSE BLE_TX bytes=%u chunks=%u mtu=%u\r\n", (unsigned)n, (unsigned)total,
-               bt_gatt_get_mtu(active));
-        bool delivered = true;
-        for (size_t i = 0; i < total; i++) {
+        printf("MUSE BLE_TX bytes=%u chunks=%u mtu=%u\r\n", (unsigned)n, (unsigned)total, mtu);
+        size_t i;
+        for (i = 0; i < total; i++) {
+            if (record && !link_pairing_record_session_is_current(record))
+                break;
             uint8_t buf[160] = {0xfe, (uint8_t)i, (uint8_t)total};
             size_t count = n - i * usable;
             if (count > usable)
                 count = usable;
             memcpy(buf + 3, json + i * usable, count);
-            int ret = bt_gatt_notify(active, &attrs[4], buf, count + 3);
+            int ret = bt_gatt_notify(conn, &attrs[4], buf, count + 3);
             if (ret) {
                 printf("MUSE BLE_NOTIFY_FAILED %d\r\n", ret);
-                delivered = false;
-                link_pairing_reset();
+                bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
                 break;
             }
-            vTaskDelay(pdMS_TO_TICKS(50));
+            if (i + 1 < total)
+                vTaskDelay(pdMS_TO_TICKS(50));
         }
-        if (delivered)
+        if (i == total)
             printf("MUSE BLE_TX_QUEUED chunks=%u\r\n", (unsigned)total);
-    } else {
-        printf("MUSE BLE_TX_SKIPPED not subscribed\r\n");
     }
-done:
-    xSemaphoreGive(tx_lock);
+    bt_conn_unref(conn);
+}
+static void send_json(const char *json)
+{
+    xSemaphoreTake(notify_lock, portMAX_DELAY);
+    notify_json(json, 0);
+    xSemaphoreGive(notify_lock);
 }
 static void send_status(const char *status, uint32_t generation)
 {
     printf("MUSE BLE_STATUS %s\r\n", status);
+    xSemaphoreTake(notify_lock, portMAX_DELAY);
     uint32_t record = 0;
     char *json = link_pairing_encrypt_status(status, generation, &record);
     if (json) {
         cache_status("encrypted_status");
-        send_json(json);
+        notify_json(json, record);
         free(json);
     } else if (!generation && (!strcmp(status, "error_encryption_required") ||
                                !strcmp(status, "error_pairing_invalid_hello") ||
                                !strcmp(status, "error_pairing_decrypt") ||
                                !strcmp(status, "error_pairing_unavailable"))) {
         cache_status(status);
-        send_json(status);
+        notify_json(status, 0);
     }
+    xSemaphoreGive(notify_lock);
 }
 void muse_ble_pairing_status(const char *status, uint32_t generation)
 {
     send_status(status, generation);
 }
-static bool setup_complete;
-static void advertise(void);
-void muse_ble_setup_complete(void)
+static void disconnect_active(void)
 {
-    __atomic_store_n(&setup_complete, true, __ATOMIC_RELEASE);
-    printf("MUSE SETUP_COMPLETE\r\n");
-}
-void muse_ble_setup_clear(void)
-{
-    __atomic_store_n(&setup_complete, false, __ATOMIC_RELEASE);
-    if (!tx_lock)
-        return;
     xSemaphoreTake(tx_lock, portMAX_DELAY);
     struct bt_conn *conn = active ? bt_conn_ref(active) : NULL;
     xSemaphoreGive(tx_lock);
     if (conn) {
         bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
         bt_conn_unref(conn);
-    } else {
-        advertise();
     }
+}
+void muse_ble_setup_complete(void)
+{
+    __atomic_store_n(&setup_complete, true, __ATOMIC_RELEASE);
+    __atomic_store_n(&advertising_update, true, __ATOMIC_RELEASE);
+    printf("MUSE SETUP_COMPLETE\r\n");
+}
+void muse_ble_setup_clear(void)
+{
+    __atomic_store_n(&setup_complete, false, __ATOMIC_RELEASE);
+    if (tx_lock)
+        disconnect_active();
+    __atomic_store_n(&advertising_update, true, __ATOMIC_RELEASE);
 }
 static void secure_json_wipe(cJSON *json)
 {
@@ -459,13 +478,16 @@ static void send_wifi_scan(void)
         added++;
     }
     char *plain = muse_json_print(r);
+    xSemaphoreTake(notify_lock, portMAX_DELAY);
     uint32_t record;
     char *enc = plain ? link_pairing_encrypt_json(plain, generation, &record) : NULL;
     if (enc) {
-        send_json(enc);
+        notify_json(enc, record);
         free(enc);
         printf("MUSE WIFI_SCAN_RESULT band=%s networks=%u\r\n", band, added);
-    } else {
+    }
+    xSemaphoreGive(notify_lock);
+    if (!enc) {
         printf("MUSE WIFI_SCAN_FAILED encoding\r\n");
         send_status("error_wifi_scan", generation);
     }
@@ -474,7 +496,7 @@ static void send_wifi_scan(void)
 cleanup:
     free(results);
 }
-void muse_ble_dispatch(const char *json, int decrypted)
+static void muse_ble_dispatch(const char *json, int decrypted)
 {
     if (!tx_lock)
         return;
@@ -516,6 +538,11 @@ void muse_ble_dispatch(const char *json, int decrypted)
         cJSON_Delete(info);
     } else if (!decrypted && !strcmp(act, "pairing_client_hello")) {
         char *reply = NULL;
+        if (__atomic_load_n(&setup_complete, __ATOMIC_ACQUIRE)) {
+            send_json("error_pairing_unavailable");
+            cJSON_Delete(root);
+            return;
+        }
         const char *err = link_pairing_handle_client_hello(root, &reply);
         if (err)
             send_status(err, 0);
@@ -529,8 +556,7 @@ void muse_ble_dispatch(const char *json, int decrypted)
         if (err) {
             send_status(err, 0);
             link_pairing_reset();
-            if (active)
-                bt_conn_disconnect(active, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+            disconnect_active();
         } else if (plain) {
             muse_ble_dispatch(plain, 1);
             mbedtls_platform_zeroize(plain, strlen(plain));
@@ -556,8 +582,14 @@ void muse_ble_dispatch(const char *json, int decrypted)
     } else if (!strcmp(act, "wifi_scan")) {
         send_wifi_scan();
     } else if (!strcmp(act, "provision_v2")) {
-        printf("MUSE PROVISION_V2_RECEIVED\r\n");
-        muse_cloud_provision(root);
+        if (__atomic_load_n(&setup_complete, __ATOMIC_ACQUIRE))
+            send_status("error_pairing_unavailable", 0);
+        else {
+            printf("MUSE PROVISION_V2_RECEIVED\r\n");
+            muse_cloud_provision(root);
+        }
+    } else if (!strcmp(act, "unpair")) {
+        muse_cloud_unpair();
     } else {
         send_status("error_unknown_action", 0);
     }
@@ -568,29 +600,45 @@ void muse_ble_dispatch(const char *json, int decrypted)
 static void command_task(void *arg)
 {
     message_t msg;
-    while (xQueueReceive(commands, &msg, portMAX_DELAY) == pdPASS) {
-        if (msg.generation == connection_generation)
+    for (;;) {
+        if (__atomic_exchange_n(&advertising_update, false, __ATOMIC_ACQ_REL))
+            update_advertising();
+        if (xQueueReceive(commands, &msg, pdMS_TO_TICKS(100)) != pdPASS)
+            continue;
+        if (msg.generation == __atomic_load_n(&connection_generation, __ATOMIC_RELAXED))
             muse_ble_dispatch(msg.json, 0);
         mbedtls_platform_zeroize(msg.json, strlen(msg.json));
         free(msg.json);
     }
 }
-static void advertise(void)
+static bool service_ready;
+static void update_advertising(void)
 {
+    if (!__atomic_load_n(&service_ready, __ATOMIC_ACQUIRE))
+        return;
+    if (__atomic_load_n(&setup_complete, __ATOMIC_ACQUIRE)) {
+        bt_le_adv_stop();
+        return;
+    }
+
+    xSemaphoreTake(tx_lock, portMAX_DELAY);
+    bool connected = active != NULL;
+    xSemaphoreGive(tx_lock);
+    if (connected)
+        return;
+
     uint8_t flags = BT_LE_AD_GENERAL | BT_LE_AD_NO_BREDR;
-    bool paired = __atomic_load_n(&setup_complete, __ATOMIC_ACQUIRE);
-    uint8_t manufacturer[] = {0xff, 0xff, paired ? 0x01 : 0x00};
+    uint8_t manufacturer[] = {0xff, 0xff, 0x00};
     struct bt_data ad[] = {BT_DATA(BT_DATA_FLAGS, &flags, 1),
                            BT_DATA(BT_DATA_UUID128_ALL, svc_uuid.val, 16),
                            BT_DATA(BT_DATA_MANUFACTURER_DATA, manufacturer, sizeof(manufacturer))};
     struct bt_data sd[] = {
         BT_DATA(BT_DATA_NAME_COMPLETE, muse_device_name, strlen(muse_device_name))};
-    int ret = bt_le_adv_start(BT_LE_ADV_CONN, ad, 3, sd, 1);
-    if (ret == -MUSE_BT_EALREADY) {
-        int updated = bt_le_adv_update_data(ad, 3, sd, 1);
-        printf("MUSE BLE_ADVERTISING already active name=%s paired=%d update=%d\r\n",
-               muse_device_name, paired, updated);
-    } else
+    const struct bt_le_adv_param *params =
+        BT_LE_ADV_PARAM(BT_LE_ADV_OPT_CONNECTABLE | BT_LE_ADV_OPT_ONE_TIME,
+                        BT_GAP_ADV_FAST_INT_MIN_2, BT_GAP_ADV_FAST_INT_MAX_2);
+    int ret = bt_le_adv_start(params, ad, 3, sd, 1);
+    if (ret != -MUSE_BT_EALREADY)
         printf("MUSE BLE_ADVERTISING ret=%d name=%s\r\n", ret, muse_device_name);
 }
 static void connected(struct bt_conn *conn, u8_t err)
@@ -600,8 +648,8 @@ static void connected(struct bt_conn *conn, u8_t err)
         return;
     xSemaphoreTake(tx_lock, portMAX_DELAY);
     active = bt_conn_ref(conn);
-    subscribed = false;
-    connection_generation++;
+    __atomic_store_n(&subscribed, false, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&connection_generation, 1, __ATOMIC_RELAXED);
     cache_status("idle");
     link_pairing_reset();
     xSemaphoreGive(tx_lock);
@@ -610,17 +658,20 @@ static void connected(struct bt_conn *conn, u8_t err)
 static void disconnected(struct bt_conn *conn, u8_t reason)
 {
     xSemaphoreTake(tx_lock, portMAX_DELAY);
-    if (active)
-        bt_conn_unref(active);
+    if (active != conn) {
+        xSemaphoreGive(tx_lock);
+        return;
+    }
+    bt_conn_unref(active);
     active = NULL;
-    subscribed = false;
-    connection_generation++;
+    __atomic_store_n(&subscribed, false, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&connection_generation, 1, __ATOMIC_RELAXED);
     rx_len = rx_total = rx_next = 0;
     att_rx_reset();
     link_pairing_reset();
     xSemaphoreGive(tx_lock);
     printf("MUSE BLE_DISCONNECTED reason=%u\r\n", reason);
-    advertise();
+    __atomic_store_n(&advertising_update, true, __ATOMIC_RELEASE);
 }
 static struct bt_conn_cb callbacks = {.connected = connected, .disconnected = disconnected};
 static void enabled(int err)
@@ -632,8 +683,10 @@ static void enabled(int err)
     bt_conn_cb_register(&callbacks);
     int ret = bt_gatt_service_register(&service);
     printf("MUSE GATT_REGISTER ret=%d\r\n", ret);
-    if (!ret)
-        advertise();
+    if (!ret) {
+        __atomic_store_n(&service_ready, true, __ATOMIC_RELEASE);
+        __atomic_store_n(&advertising_update, true, __ATOMIC_RELEASE);
+    }
 }
 static void ble_init_task(void *arg)
 {
@@ -649,10 +702,11 @@ void muse_ble_start(void)
     static StaticTask_t command_tcb;
     static StackType_t command_stack[4096] __attribute__((section(".psram_noinit"), aligned(16)));
     tx_lock = xSemaphoreCreateMutex();
+    notify_lock = xSemaphoreCreateMutex();
     status_lock = xSemaphoreCreateMutex();
     commands = xQueueCreate(8, sizeof(message_t));
     scan_done = xSemaphoreCreateBinary();
-    configASSERT(tx_lock && status_lock && commands && scan_done);
+    configASSERT(tx_lock && notify_lock && status_lock && commands && scan_done);
     configASSERT(
         xTaskCreateStatic(command_task, "muse_pair", 4096, NULL, 5, command_stack, &command_tcb));
 #if defined(BL616CL)

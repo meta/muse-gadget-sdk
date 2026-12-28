@@ -6,7 +6,7 @@
   "sdk_header": "bsp/common/audio_player/wave_player.h",
   "sdk_header_sha256": "33c42eb071b529891d39bbb4e04ab60c2a1d5ef20df900be4d29948c8d2c48c9",
   "local_source": "drivers/audio/player/wave_player.c",
-  "local_source_sha256": "ebc33b4de3d1cb5e7577680d4235eecd63838db6bd956dbf39f5df3b563bfc70",
+  "local_source_sha256": "a3aaeb06f4c007b501dea436db3da70af531da8849045def5cb9a6aa6b5ed620",
   "license": "Apache-2.0, copied from the SDK LICENSE",
   "scope": "Project-local maintained source fork; no generated source or shared SDK audio/Kconfig patch",
   "changes": [
