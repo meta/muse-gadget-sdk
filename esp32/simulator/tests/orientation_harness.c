@@ -427,6 +427,14 @@ int main(int argc, char **argv)
 
 #ifdef TEST_CLASSIC_FACE
     assert(!s_home);
+    int idle_y = s_big_y + (s3_18 ? 0 : 16);
+    assert(s_muse_y == idle_y);
+    voice_call_on();
+    run_frames(20);
+    assert(s_muse_y == s_big_y);
+    voice_call_off();
+    run_frames(20);
+    assert(s_muse_y == idle_y);
     const unsigned step = muse_board->round ? 1 : 2;   /* a rectangle turns only upside down */
     /* Tilted on the face (Auto, upright edge 0). */
     for (unsigned q = 0; q < 4; q += step) {

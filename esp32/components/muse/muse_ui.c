@@ -1852,7 +1852,7 @@ static const char *caption_label_tail(const char *text)
 static void update_control_hints(muse_mode_t mode);
 
 /* Switches to answer layout `which`, or back to the usual one for -1. */
-static void set_answer(int which)
+static void set_answer(int which, int face_y)
 {
     const answer_layout_t *was = s_answer >= 0 ? &s_answers[s_answer] : NULL;
     const answer_layout_t *l = which >= 0 ? &s_answers[which] : NULL;
@@ -1885,7 +1885,7 @@ static void set_answer(int which)
         lv_obj_align(s_reply_lbl, LV_ALIGN_CENTER, 0, l->top + l->h / 2);
         lv_obj_set_style_text_align(s_reply_lbl, l->align, 0);
     }
-    move_muse(l ? l->px : s_canvas_px, l ? l->y : s_big_y);
+    move_muse(l ? l->px : s_canvas_px, l ? l->y : face_y);
     update_control_hints(muse_state_mode(NULL));
 }
 
@@ -2916,7 +2916,7 @@ static void build_screen(void)
     s_canvas = lv_image_create(face);
     lv_image_set_src(s_canvas, &s_muse_src);
     lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);
-    s_muse_y = s_big_y;
+    s_muse_y = s_to_y = s_big_y;
     lv_obj_add_flag(s_canvas, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_canvas, on_canvas_clicked, LV_EVENT_CLICKED, NULL);
 #if CONFIG_MUSE_TAP_TO_INTERRUPT
@@ -4744,8 +4744,21 @@ static void update_status(muse_mode_t mode, float now)
         }
 #endif
     }
+    int face_y = s_big_y;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175
+    /* The classic face reserves two caption lines and the level meter.
+     * Return one line to the avatar only while both are clear. */
+    if (muse_board->round && !s_home && mode == MUSE_MODE_IDLE && !shown[0] &&
+        presence != MUSE_PRESENCE_BUSY && !muse_voice_in_call()) {
+        face_y += 16;
+    }
+    /* Compare the target so a frame mid-animation never restarts it. */
+    if (!s_home && answer < 0 && s_answer < 0 && face_y != s_to_y) {
+        move_muse(s_canvas_px, face_y);
+    }
+#endif
     if (answer != s_answer || relaid) {
-        set_answer(answer);
+        set_answer(answer, face_y);
         fresh = true;   /* the caption moves between labels */
     }
     /* Activity is a caption below Muse, rather than a long header above it.

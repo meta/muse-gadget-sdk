@@ -384,7 +384,7 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         target_compile_definitions(muse_orientation_${face}_test PRIVATE
             CONFIG_MUSE_MOTION_GESTURES=1 CONFIG_MUSE_SCREEN_ROTATION=1)
         if(face STREQUAL "classic")
-            target_compile_definitions(muse_orientation_${face}_test PRIVATE TEST_CLASSIC_FACE=1)
+            target_compile_definitions(muse_orientation_${face}_test PRIVATE TEST_CLASSIC_FACE=1 CONFIG_MUSE_BOARD_WAVESHARE_S3_175C=1)
         else()
             target_include_directories(muse_orientation_${face}_test BEFORE PRIVATE tests/confirm_fakes)
         endif()
