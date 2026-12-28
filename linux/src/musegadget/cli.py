@@ -44,6 +44,11 @@ def _setup_open(window: SetupWindow) -> None:
         print("No SDK token yet. Get one at gadgets.muse.ai and run "
               "`bash install.sh --sdk-token mgst_…`; gadgets without one will stop pairing.",
               file=sys.stderr)
+    print("Security warning\n"
+          "Pairing gives Muse the permissions of the configured Linux account.\n"
+          "By default, Muse can run commands and read, write or delete files on\n"
+          "this computer without asking each time. This can expose private data\n"
+          "or cause data loss. Only pair with a Muse you trust.", file=sys.stderr, flush=True)
     minutes, seconds = divmod(window.timeout_s, 60)
     duration = " ".join(f"{n} {unit}" + ("s" if n != 1 else "")
                         for n, unit in ((minutes, "minute"), (seconds, "second")) if n)
@@ -202,6 +207,16 @@ def cmd_send_user_msg(args: argparse.Namespace) -> int:
         return 0
     print("Sent to your Muse.")
     return 0
+
+
+def _mic_threshold(value: str) -> int:
+    try:
+        threshold = int(value)
+    except ValueError:
+        threshold = -1
+    if not 0 <= threshold <= 32767:
+        raise argparse.ArgumentTypeError("must be an integer from 0 to 32767")
+    return threshold
 
 
 def cmd_voice_call(args: argparse.Namespace) -> int:
@@ -566,7 +581,7 @@ def main(argv: list[str] | None = None) -> int:
     voice.add_argument("--out-wav", help="write played reply audio to this WAV")
     voice.add_argument("--live", action="store_true", help="use microphone and speaker (requires [voice])")
     voice.add_argument("--full-duplex", action="store_true", help="disable speaker mic gating; use headphones")
-    voice.add_argument("--mic-threshold", type=int, default=0,
+    voice.add_argument("--mic-threshold", type=_mic_threshold, default=0,
                        help="optional RMS mic gate, 0 disables it (range 0–32767)")
     voice.add_argument("--mic-stats", action="store_true",
                        help="report how much input --mic-threshold muted after each voice-only call")

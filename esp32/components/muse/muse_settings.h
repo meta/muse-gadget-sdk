@@ -119,6 +119,12 @@ int muse_settings_mic_gain(void);       /* dB, 0..MUSE_MIC_GAIN_MAX */
 int muse_settings_brightness(void);     /* muse_settings_brightness_min()..100 */
 int muse_settings_sleep_s(void);        /* 0 = never */
 #if CONFIG_MUSE_MOTION_GESTURES
+#if CONFIG_MUSE_SCREEN_ROTATION
+int muse_settings_orientation(void);
+void muse_settings_set_orientation(int mode);
+int muse_settings_upright(void);
+void muse_settings_set_upright(int edge);
+#endif
 bool muse_settings_lift_wake(void);
 bool muse_settings_face_down_quiet(void);
 void muse_settings_set_lift_wake(bool on);
@@ -203,10 +209,11 @@ int muse_settings_rotation(void);
 esp_err_t muse_settings_set_rotation(int quarter_turns);
 muse_talk_mode_t muse_settings_talk_mode(void);
 void muse_settings_set_talk_mode(muse_talk_mode_t mode);
-/* Settings > Chat: the Muse side chat voice notes and typed turns go to, and
- * whose replies the session follows (the session_id of POST /chat/stream and
- * /chat/subscribe, as the Linux client sends it). "" is the main chat. An id
- * Muse hasn't seen starts a new side chat. */
+/* Settings > Chat: the Muse side chat voice notes, live voice calls and typed
+ * turns go to, and whose replies the session follows (the session_id of POST
+ * /chat/stream and /chat/subscribe, and thread_id of hatch.voice.call.start, as
+ * the Linux client sends them). "" is the main chat. An id Muse hasn't seen
+ * starts a new side chat. */
 #define MUSE_CHAT_SESSION_MAX 36
 void muse_settings_chat_session(char *out, size_t n);
 /* The last side chat chosen, kept when the main chat is, so Settings can switch back ("" before any). */
