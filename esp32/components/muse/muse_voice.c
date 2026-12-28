@@ -32,6 +32,7 @@
 #include "sdkconfig.h"
 
 #include "mg_loud1s.h"   /* the loudest 1 s window in the "recorded" line (header-only) */
+#include "mg_note_silence.h"   /* silence gate for recorded voice notes (header-only) */
 #include "muse_adpcm.h"
 #if CONFIG_MUSE_LONG_VOICE_NOTE
 #include "muse_avatar_motion.h"
@@ -1211,6 +1212,7 @@ typedef struct {
     float tail_db[25];   /* the last 0.5 s, to see where speech ends and the release click lands */
     size_t chunks;
     mg_loud1s_t loud;    /* the loudest 1 s window, from each 10 ms half-chunk (mg_loud1s.h) */
+    mg_note_silence_t silence;   /* silence gate over 20 ms chunks, excluding final 160 ms */
 } rec_stats_t;
 
 /* The loudest second's ring (MG_LOUD1S_RING_BYTES, PSRAM), kept for good; NULL: not measured. */
@@ -1222,6 +1224,7 @@ static void stats_start(rec_stats_t *st)
         s_loud_ring = heap_caps_malloc(MG_LOUD1S_RING_BYTES, MUSE_BIG_CAPS);
     }
     mg_loud1s_reset(&st->loud, s_loud_ring);
+    mg_note_silence_reset(&st->silence);
 }
 
 /* Adds one captured chunk (up to MUSE_AUDIO_CHUNK frames, 20 ms) to the
@@ -1229,6 +1232,7 @@ static void stats_start(rec_stats_t *st)
  * second, from the sum already kept (nothing more per sample). */
 static void keep(rec_stats_t *st, const int16_t *pcm, size_t n)
 {
+    double chunk_before = st->acc;
     size_t half = n / 2;
     for (size_t h = 0, i = 0; h < 2; h++) {
         double before = st->acc;
@@ -1246,6 +1250,7 @@ static void keep(rec_stats_t *st, const int16_t *pcm, size_t n)
     }
     st->frames += n;
     if (n == MUSE_AUDIO_CHUNK) {
+        mg_note_silence_push(&st->silence, (uint32_t)((st->acc - chunk_before) / (double)n));
         float db = muse_audio_dbfs(pcm, n);
         st->floor_db = db < st->floor_db ? db : st->floor_db;
         st->tail_db[st->chunks++ % 25] = db;
@@ -1349,6 +1354,10 @@ static void take_pre(rec_stats_t *st, size_t chunks)
 /* record(): a read failed before the release (or the toggled note's stop
  * press): a press that came out short then is a mic error, never a tap (#311). */
 static bool s_capture_failed;
+/* record(): silence-gate result for the last recording (mg_note_silence.h). */
+static bool s_rec_silent;
+static uint32_t s_rec_loud_chunks;
+static size_t s_rec_chunks;
 
 /*
  * Records speech until release (the next press for a toggled note) or
@@ -1362,6 +1371,9 @@ static bool s_capture_failed;
  */
 static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t cap)
 {
+    s_rec_silent = false;
+    s_rec_loud_chunks = 0;
+    s_rec_chunks = 0;
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     /* A hands-free turn takes the chunks this task already read past its
      * seed (the wake task trails it) before anything goes. If overload
@@ -1590,6 +1602,9 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
     ESP_LOGI(TAG, "recorded %.2fs%s: rms %.1f dBFS, peak %.1f dBFS, floor %.1f dBFS%s, %d clipped, gain %d dB",
              (double)n / MUSE_AUDIO_RATE, released ? "" : " (max)", rms_db < -100.0f ? -100.0f : rms_db,
              20.0 * log10((st.peak + 1) / 32768.0), st.floor_db, loud, st.clipped, muse_audio_mic_gain());
+    s_rec_loud_chunks = mg_note_silence_loud_chunks(&st.silence);
+    s_rec_silent = mg_note_silence_is_silent(&st.silence);
+    s_rec_chunks = st.chunks;
     return ok;
 }
 
@@ -4326,6 +4341,17 @@ static void voice_task(void *arg)
         if (!ok) {
             pre_reset();
             go_idle(why);   /* Muse failed it while recording */
+            continue;
+        }
+        if (s_rec_silent && held >= MIN_HELD_FRAMES) {
+            ESP_LOGI(TAG, "silent note dropped: %lu loud chunks in %.2fs",
+                     (unsigned long)s_rec_loud_chunks,
+                     (double)s_rec_chunks * MUSE_AUDIO_CHUNK / MUSE_AUDIO_RATE);
+            muse_chat_turn_cancel();
+            drop_rec();
+            pre_reset();
+            if (atomic_load(&s_shutdown) || muse_state_mode(NULL) == MUSE_MODE_OFF) continue;
+            go_idle(CAPTION_NOTHING_HEARD);
             continue;
         }
         AT("note's reply (Wi-Fi)");

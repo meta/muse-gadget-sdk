@@ -775,7 +775,8 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
     else if(scenario>=12 && scenario<=14 && frame==3) push(MUSE_PTT_UP);
     else if(scenario==18 && frame==4) push(MUSE_PTT_UP);
     if(scenario==19) fail_read=frame==3;
-    for(size_t i=0;i<n;i++) p[i]=(int16_t)(100+frame);
+    int16_t sample = (int16_t)((scenario == 164 || toggle_off() ? 1000 : 100) + frame);   /* speech level above silent-note gate */
+    for(size_t i=0;i<n;i++) p[i]=sample;
     if (fail_until_frame && frame<=fail_until_frame) return ESP_FAIL;   /* closed: muse_audio says ESP_ERR_INVALID_STATE */
     return fail_read?ESP_FAIL:ESP_OK;
 }
