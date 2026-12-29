@@ -33,7 +33,7 @@ import tempfile
 import time
 import zlib
 
-KINDS = ('idle', 'waking', 'working', 'making_something', 'waiting_for_subagents', 'milestone_level_up')
+KINDS = ('idle', 'waking', 'working', 'making_something', 'waiting_for_subagents', 'milestone_level_up', 'speaking')
 MAX_PACK = 1024 * 1024
 HEADER = struct.Struct('<8sIHHHHII32sI')
 CLIP = struct.Struct('<HHIII')

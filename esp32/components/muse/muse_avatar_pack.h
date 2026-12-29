@@ -14,9 +14,10 @@
 #include <stdint.h>
 
 enum { MUSE_AVATAR_PACK_MAX = 1024 * 1024, MUSE_AVATAR_FRAME_MAX = 32768,
-       MUSE_AVATAR_CLIPS = 6, MUSE_AVATAR_PACK_HEADER = 64 };
+       MUSE_AVATAR_CLIPS = 7, MUSE_AVATAR_PACK_HEADER = 64 };
 typedef enum { MUSE_CLIP_IDLE, MUSE_CLIP_WAKING, MUSE_CLIP_WORKING,
-    MUSE_CLIP_MAKING, MUSE_CLIP_WAITING, MUSE_CLIP_CELEBRATE } muse_avatar_clip_kind_t;
+    MUSE_CLIP_MAKING, MUSE_CLIP_WAITING, MUSE_CLIP_CELEBRATE,
+    MUSE_CLIP_SPEAKING } muse_avatar_clip_kind_t;
 typedef struct { uint32_t offset, bytes, frames; bool loop; } muse_avatar_clip_t;
 typedef struct {
     const uint8_t *data;

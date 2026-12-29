@@ -275,7 +275,23 @@ int main(int argc,char **argv) {
         muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_IDLE);
         activity=MUSE_ACTIVITY_IDLE;muse_avatar_motion_tick(&pose);
         activity=MUSE_ACTIVITY_MILESTONE;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_CELEBRATE);
+        pose.mode=MUSE_MODE_SPEAKING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_SPEAKING);
+        pose.mode=MUSE_MODE_LISTENING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_IDLE);
+        /* Missing speaking clip (old 6-clip pack) falls back to idle. */
+        atomic_store(&s_coverage,(1u<<MUSE_CLIP_SPEAKING)-1);
         pose.mode=MUSE_MODE_SPEAKING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_IDLE);
+        assert(!muse_avatar_motion_preview(MUSE_CLIP_SPEAKING));
+        /* Priority fallback: if working is omitted, working/making/waiting fall back to idle while speaking still plays. */
+        atomic_store(&s_coverage,(1u<<MUSE_CLIP_IDLE)|(1u<<MUSE_CLIP_SPEAKING));
+        pose.mode=MUSE_MODE_SPEAKING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_SPEAKING);
+        pose.mode=MUSE_MODE_THINKING;pose.working=1.0f;activity=MUSE_ACTIVITY_WORKING;
+        muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_IDLE);
+        activity=MUSE_ACTIVITY_MAKING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_IDLE);
+        activity=MUSE_ACTIVITY_WAITING;muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_IDLE);
+        pose.mode=MUSE_MODE_IDLE;activity=MUSE_ACTIVITY_IDLE;
+        muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_IDLE);
+        assert(muse_avatar_motion_preview(MUSE_CLIP_SPEAKING));
+        muse_avatar_motion_tick(&pose);assert(atomic_load(&s_want)==MUSE_CLIP_SPEAKING);
         return 0;
     }
     if(scenario==8 || scenario==25)decode_cost=150000; /* over two frame intervals: decoding never catches up */

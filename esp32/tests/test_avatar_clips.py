@@ -161,6 +161,75 @@ static inline void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {test_
             data=clips.make_pack(bytes(32),{k:[unit,unit] for k in ('idle','waking','working')})
             path=Path(tmp)/'test.mav';path.write_bytes(data)
             self.run_harness(self.compile(tmp,HARNESS),path)
+    def test_seven_clip_and_legacy_six_clip_packs(self):
+        self.assertEqual(clips.KINDS.index('speaking'),6)
+        harness=r'''
+#include "muse_avatar_pack.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static void put32(unsigned char *p,uint32_t n) {for(int i=0;i<4;i++)p[i]=(unsigned char)(n>>(8*i));}
+static void repair(unsigned char *p,size_t n) {
+    put32(p+24,muse_avatar_pack_crc(p+64,n-64));put32(p+60,muse_avatar_pack_crc(p,60));
+}
+int main(int argc,char **argv) {
+    assert(argc==3);unsigned expected_mask=(unsigned)strtoul(argv[2],NULL,0);
+    FILE *f=fopen(argv[1],"rb");assert(f);fseek(f,0,SEEK_END);long length=ftell(f);rewind(f);
+    assert(length>64 && length<MUSE_AVATAR_PACK_MAX);size_t n=(size_t)length;
+    unsigned char *p=malloc(n),*copy=malloc(n);assert(p&&copy&&fread(p,1,n,f)==n);fclose(f);
+    unsigned char key[32]={0};muse_avatar_pack_t pack;
+    assert(muse_avatar_pack_parse(p,n,key,&pack));
+    assert(pack.coverage==expected_mask);
+    for(unsigned k=0;k<MUSE_AVATAR_CLIPS;k++) {
+        uint32_t cursor=0,len,count=0;const uint8_t *data;
+        if(pack.coverage&(1u<<k)) {
+            while(muse_avatar_pack_frame(&pack,k,&cursor,&data,&len)) count++;
+            assert(count==pack.clip[k].frames);
+        } else {
+            assert(!muse_avatar_pack_frame(&pack,k,&cursor,&data,&len));
+        }
+    }
+    if(pack.coverage&(1u<<MUSE_CLIP_SPEAKING)) assert(pack.clip[MUSE_CLIP_SPEAKING].loop);
+    /* Out-of-range kind (7) must be rejected even with valid outer CRCs. */
+    memcpy(copy,p,n);copy[64]=MUSE_AVATAR_CLIPS;repair(copy,n);
+    assert(!muse_avatar_pack_parse(copy,n,key,&pack));
+    free(copy);free(p);
+    puts("PASS 6-clip legacy and 7-clip speaking pack round-trip");
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            exe=self.compile(tmp,harness)
+            unit=b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
+            for names,mask in ((clips.KINDS[:6],'0x3f'),(clips.KINDS,'0x7f')):
+                with self.subTest(clips=len(names)):
+                    data=clips.make_pack(bytes(32),{k:[unit,unit] for k in names})
+                    path=Path(tmp)/f'pack-{len(names)}.mav';path.write_bytes(data)
+                    result=subprocess.run([str(exe),str(path),mask],capture_output=True,text=True,timeout=30,
+                        env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
+                    self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+    def test_export_skips_missing_local_speaking_variant(self):
+        data=bytes(range(256))*16
+        class Board:
+            def __init__(self,port):self.lines=[]
+            def __enter__(self):return self
+            def __exit__(self,*args):pass
+            def write(self,data):pass
+            def status(self):return {'device':{'link':{'paired':True,'state':'Online'}}}
+            def write_line(self,command):
+                if command=='avatar.assets':
+                    self.lines.append('@avatar_assets '+json.dumps({'source':'00'*32,'coverage':0x3f}))
+                    return
+                offset=int(command.split(',')[1])
+                chunk=data[offset:offset+4096]
+                self.lines.append('@avatar_asset '+json.dumps({'kind':0,'offset':offset,'status':206 if chunk else 416,'len':len(chunk),'crc':zlib.crc32(chunk)}))
+                self.lines.extend('@avatar_bytes '+base64.b64encode(chunk[i:i+360]).decode() for i in range(0,len(chunk),360))
+                self.lines.append('@avatar_end')
+            def read_line(self,end):return self.lines.pop(0)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(sys.modules,{'chat':types.SimpleNamespace(Board=Board)}), mock.patch.object(clips.time,'sleep'):
+            clips.export_clips('fake',tmp,['idle','speaking'])
+            self.assertEqual((Path(tmp)/'idle.mp4').read_bytes(),data)
+            self.assertFalse((Path(tmp)/'speaking.mp4').exists())
     def test_real_conversion_and_decoder(self):
         if not shutil.which('ffmpeg'):self.skipTest('ffmpeg required for actual conversion integration')
         with tempfile.TemporaryDirectory() as tmp:
@@ -312,6 +381,11 @@ int main(void) {
     assert(avatar_clip_refs_parse(good,strlen(good),&refs));
     assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=dark"));   /* dark first */
     assert(!refs.path[MUSE_CLIP_WAKING][0]);assert(!strcmp(refs.path[MUSE_CLIP_WORKING],AV "variant=working&media=video&appearance=dark"));
+    assert(!refs.path[MUSE_CLIP_SPEAKING][0]);
+    /* Local-only speaking kind ignores any stray server field without failing parse. */
+    const char *stray="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":{\"light\":\"" AV "variant=idle&media=video&appearance=light\"},\"speaking\":42}}}}";
+    assert(avatar_clip_refs_parse(stray,strlen(stray),&refs));
+    assert(!refs.path[MUSE_CLIP_SPEAKING][0]);
     /* Renditions are for stills: clips stay as given, the identity asks for the still's WebP copy, and
      * the pack binding hashes the still's own URL (avatar_identity_source_len), as avatar sync's does. */
     const char *copies="{\"ok\":true,\"result\":{\"updated_ms\":7,\"avatar\":{" STILL ",\"still_renditions\":{\"sizes\":[128,256,512],\"formats\":[\"webp\",\"jpeg\"]},\"video_variants\":{\"idle\":{\"light\":\"" AV "variant=idle&media=video&appearance=light\"}}}}}";

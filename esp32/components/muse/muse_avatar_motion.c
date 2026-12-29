@@ -487,7 +487,8 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
     static muse_activity_t last_activity;
     if(activity!=last_activity) {last_activity=activity;atomic_store(&s_milestone_complete,false);}
     int clip=pose->mode==MUSE_MODE_BOOT && (coverage&(1u<<MUSE_CLIP_WAKING))?MUSE_CLIP_WAKING:
-        pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;
+        pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:
+        pose->mode==MUSE_MODE_SPEAKING && (coverage&(1u<<MUSE_CLIP_SPEAKING))?MUSE_CLIP_SPEAKING:MUSE_CLIP_IDLE;
     if((pose->mode==MUSE_MODE_IDLE || pose->mode==MUSE_MODE_THINKING) &&
        activity!=MUSE_ACTIVITY_IDLE) {
         int desired=activity==MUSE_ACTIVITY_MAKING?MUSE_CLIP_MAKING:

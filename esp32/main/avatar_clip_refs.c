@@ -16,11 +16,13 @@ bool avatar_clip_refs_parse(const char *json,size_t len,avatar_clip_refs_t *out)
     cJSON *root=cJSON_ParseWithLength(json,len);
     cJSON *a=cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(root,"result"),"avatar");
     cJSON *v=cJSON_GetObjectItemCaseSensitive(a,"video_variants");
-    static const char *const names[]={"idle","waking","working","making_something","waiting_for_subagents","milestone_level_up"};
+    static const char *const names[MUSE_AVATAR_CLIPS]={"idle","waking","working","making_something","waiting_for_subagents","milestone_level_up",NULL};
     bool valid=cJSON_IsObject(v);
     memset(out->path,0,sizeof(out->path));
-    /* Each clip is {"light": URL, "dark": URL} of Gadget API avatar URLs. */
+    /* Each clip is {"light": URL, "dark": URL} of Gadget API avatar URLs.
+     * Local-only kinds (speaking) have no server variant and stay empty. */
     for (unsigned i=0;valid && i<MUSE_AVATAR_CLIPS;i++) {
+        if (!names[i]) continue;
         const cJSON *p=cJSON_GetObjectItemCaseSensitive(v,names[i]);
         if (!p || cJSON_IsNull(p)) continue;
         const char *url=cJSON_IsObject(p)?avatar_identity_pick_url(p,sizeof(out->path[i])):NULL;
