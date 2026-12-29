@@ -21,7 +21,9 @@ Bindings: sys_* (millis/time/log/info/random/timer/frame_rate/exit/
 brightness), ui_* (create/delete/clean/set/get/set_text/get_text/on/
 align/align_to/set_parent/text_width/span/style/style_create/style_set/
 style_add/animate/animate_stop/scroll_to_view/chart_series/chart_push),
-cv_* (fill/opa/rect/rect_style/border/line/arc/triangle/text/pixels),
+cv_* (fill/opa/rect/rect_style/border/line/arc/triangle/text/pixels,
+plus cv_double_buffer/cv_present: draw into a second PSRAM buffer
+(w*h*2 bytes) and flip, so LVGL only reads finished frames),
 muse_mode/caption/talk_key, chat_open/close/latest/info/text/send,
 file_read, state_save/load, dev_count/name/find/describe/read/open/
 close/call/field/take/action/event, snd_play/stop, plus the API

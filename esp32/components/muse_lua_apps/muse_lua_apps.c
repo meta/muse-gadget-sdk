@@ -73,7 +73,8 @@ enum { STOP_USER = 1, STOP_REPLACED = 2, STOP_CALL = 3, STOP_VIDEO = 4, STOP_EXI
 typedef struct {
     lv_obj_t *obj;
     int type;
-    uint8_t *canvas_buf;
+    uint8_t *canvas_buf;   /* front: bound to LVGL, what is displayed */
+    uint8_t *canvas_back;  /* back: cv_* draw target when double-buffered */
     int canvas_w, canvas_h, canvas_stride, canvas_opa;
     unsigned ui_events;
 } object_t;
@@ -445,6 +446,7 @@ static int f_ui_create(lua_State *L)
 static void free_object_rec(object_t *o)
 {
     heap_caps_free(o->canvas_buf);
+    heap_caps_free(o->canvas_back);
     memset(o, 0, sizeof *o);
 }
 
@@ -707,7 +709,7 @@ static object_t *canvas_ready(lua_State *L, int h)
 static void cv_px(object_t *c, int x, int y, uint16_t px)
 {
     if (x < 0 || y < 0 || x >= c->canvas_w || y >= c->canvas_h) return;
-    memcpy(c->canvas_buf + (size_t)y * c->canvas_stride + (size_t)x * 2, &px, 2);
+    memcpy((c->canvas_back ? c->canvas_back : c->canvas_buf) + (size_t)y * c->canvas_stride + (size_t)x * 2, &px, 2);
 }
 static void cv_rect_px(object_t *c, int x, int y, int w, int h, uint16_t px)
 {
@@ -719,10 +721,26 @@ static void cv_rect_px(object_t *c, int x, int y, int w, int h, uint16_t px)
     object_t *c = canvas_ready(L, li(L, 1)); \
     if (!c) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
 #define CV_END \
-    lv_obj_invalidate(c->obj); \
+    if (!c->canvas_back) lv_obj_invalidate(c->obj); \
     muse_app_view_unlock(); \
     return ret_i(L, 0)
 
+/* LVGL layer drawing (rounded rect/arc/triangle/text) writes into the
+ * buffer bound to the canvas object, so bind the back buffer for the
+ * duration of the draw and restore the front. Caller holds the display
+ * lock (CV_BEGIN), so no refresh can observe the temporary binding. */
+static void cv_layer_begin(object_t *c, lv_layer_t *layer)
+{
+    if (c->canvas_back)
+        lv_canvas_set_buffer(c->obj, c->canvas_back, c->canvas_w, c->canvas_h, LV_COLOR_FORMAT_RGB565);
+    lv_canvas_init_layer(c->obj, layer);
+}
+static void cv_layer_end(object_t *c, lv_layer_t *layer)
+{
+    lv_canvas_finish_layer(c->obj, layer);
+    if (c->canvas_back)
+        lv_canvas_set_buffer(c->obj, c->canvas_buf, c->canvas_w, c->canvas_h, LV_COLOR_FORMAT_RGB565);
+}
 static int f_cv_fill(lua_State *L)
 {
     CV_BEGIN;
@@ -750,10 +768,10 @@ static int f_cv_rect(lua_State *L)
         dsc.bg_opa = (lv_opa_t)c->canvas_opa;
         dsc.radius = radius;
         lv_layer_t layer;
-        lv_canvas_init_layer(c->obj, &layer);
+        cv_layer_begin(c, &layer);
         lv_area_t a = {x, y, x + w - 1, y + h - 1};
         lv_draw_rect(&layer, &dsc, &a);
-        lv_canvas_finish_layer(c->obj, &layer);
+        cv_layer_end(c, &layer);
     }
     CV_END;
 }
@@ -798,9 +816,9 @@ static int f_cv_arc(lua_State *L)
     dsc.color = lv_color_hex(li(L, 8));
     dsc.opa = (lv_opa_t)c->canvas_opa;
     lv_layer_t layer;
-    lv_canvas_init_layer(c->obj, &layer);
+    cv_layer_begin(c, &layer);
     lv_draw_arc(&layer, &dsc);
-    lv_canvas_finish_layer(c->obj, &layer);
+    cv_layer_end(c, &layer);
     CV_END;
 }
 static int f_cv_triangle(lua_State *L)
@@ -814,9 +832,9 @@ static int f_cv_triangle(lua_State *L)
     dsc.color = lv_color_hex(li(L, 8));
     dsc.opa = (lv_opa_t)c->canvas_opa;
     lv_layer_t layer;
-    lv_canvas_init_layer(c->obj, &layer);
+    cv_layer_begin(c, &layer);
     lv_draw_triangle(&layer, &dsc);
-    lv_canvas_finish_layer(c->obj, &layer);
+    cv_layer_end(c, &layer);
     CV_END;
 }
 static int f_cv_text(lua_State *L)
@@ -831,9 +849,9 @@ static int f_cv_text(lua_State *L)
     dsc.align = (lv_text_align_t)li(L, 7);
     lv_area_t a = {li(L, 2), li(L, 3), li(L, 2) + li(L, 4) - 1, li(L, 3) + 200};
     lv_layer_t layer;
-    lv_canvas_init_layer(c->obj, &layer);
+    cv_layer_begin(c, &layer);
     lv_draw_label(&layer, &dsc, &a);
-    lv_canvas_finish_layer(c->obj, &layer);
+    cv_layer_end(c, &layer);
     CV_END;
 }
 static int f_cv_pixels(lua_State *L)
@@ -850,6 +868,50 @@ static int f_cv_pixels(lua_State *L)
             cv_px(c, x + i, y + j, px);
         }
     CV_END;
+}
+
+/* cv_double_buffer(canvas, on): allocate a second PSRAM buffer of the
+ * same size and aim every cv_* draw at it; the displayed front buffer is
+ * untouched until cv_present. Cost: canvas_w * canvas_h * 2 bytes of
+ * PSRAM (480x480 = 460800). Turning it off frees the back buffer; the
+ * front keeps the last presented frame. */
+static int f_cv_double_buffer(lua_State *L)
+{
+    CV_BEGIN;
+    bool on = li(L, 2) != 0;
+    if (on && !c->canvas_back) {
+        size_t bytes = (size_t)c->canvas_stride * c->canvas_h;
+        c->canvas_back = psram_alloc(bytes);
+        if (!c->canvas_back) { muse_app_view_unlock(); return ret_i(L, ERR_NO_MEMORY); }
+        memcpy(c->canvas_back, c->canvas_buf, bytes);
+    } else if (!on && c->canvas_back) {
+        heap_caps_free(c->canvas_back);
+        c->canvas_back = NULL;
+        lv_obj_invalidate(c->obj);
+    }
+    muse_app_view_unlock();
+    return ret_i(L, 0);
+}
+/* cv_present(canvas [, sync]): flip front/back under the display lock and
+ * invalidate once, so LVGL only ever reads a finished frame. With sync
+ * (default) the new back is copied from the presented front, so the next
+ * frame may draw incrementally on top of it (snake's two cells); pass 0
+ * when the next frame redraws everything and the copy is waste. Without
+ * double buffering this is just an invalidate. */
+static int f_cv_present(lua_State *L)
+{
+    CV_BEGIN;
+    if (c->canvas_back) {
+        uint8_t *tmp = c->canvas_buf;
+        c->canvas_buf = c->canvas_back;
+        c->canvas_back = tmp;
+        lv_canvas_set_buffer(c->obj, c->canvas_buf, c->canvas_w, c->canvas_h, LV_COLOR_FORMAT_RGB565);
+        if (lua_isnoneornil(L, 2) || li(L, 2))
+            memcpy(c->canvas_back, c->canvas_buf, (size_t)c->canvas_stride * c->canvas_h);
+    }
+    lv_obj_invalidate(c->obj);
+    muse_app_view_unlock();
+    return ret_i(L, 0);
 }
 
 /* ---- async VM requests (chat_send, file_read, chat history) ---- */
@@ -1205,6 +1267,7 @@ static void register_gadget(lua_State *L)
         {"ui_align_to", f_ui_align_to}, {"ui_set_parent", f_ui_set_parent},
         {"ui_text_width", f_ui_text_width}, {"ui_span", f_ui_span},
         {"cv_fill", f_cv_fill}, {"cv_opa", f_cv_opa}, {"cv_rect", f_cv_rect},
+        {"cv_double_buffer", f_cv_double_buffer}, {"cv_present", f_cv_present},
         {"cv_border", f_cv_border}, {"cv_line", f_cv_line}, {"cv_arc", f_cv_arc},
         {"cv_triangle", f_cv_triangle}, {"cv_text", f_cv_text}, {"cv_pixels", f_cv_pixels},
         {"muse_mode", f_muse_mode}, {"muse_caption", f_muse_caption},
