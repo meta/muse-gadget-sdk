@@ -112,6 +112,7 @@ set(GADGET_REQUIRES
     muse_image_id
     # WebAssembly apps (CONFIG_MUSE_WASM_APPS); without them it builds nothing.
     muse_apps
+    muse_lua_apps
     # The M5Stack CoreMatrix's board support; it builds nothing on other boards.
     m5stack_corematrix
     # The voice board's. Requirements are resolved before the configuration

@@ -19,6 +19,9 @@
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
 #endif
+#if CONFIG_MUSE_LUA_APPS
+#include "muse_lua_apps.h"
+#endif
 #include "stack_monitor.h"
 #include "muse_wdt.h"
 #include "muse_stack.h"
@@ -2495,6 +2498,9 @@ static char *build_register_json(void) {
 #endif
 #if CONFIG_MUSE_WASM_APPS
     muse_apps_advertise(commands);   // app.run and app.stop
+#endif
+#if CONFIG_MUSE_LUA_APPS
+    muse_lua_apps_advertise(commands);   // lua.run, lua.stop, lua.status
 #endif
 
 #if CONFIG_HOMEHUB_VOICE_SPEAKER   // a microphone-only board has no volume to set

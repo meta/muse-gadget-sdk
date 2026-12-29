@@ -1,0 +1,2307 @@
+/* Lua apps: a Lua 5.4 runtime mirroring the WebAssembly apps API 1.5 groups
+ * (components/muse_apps/sdk/api) as a `gadget` Lua table, on the shared app
+ * view. See include/muse_lua_apps.h and README.md for the contract and the
+ * deliberate differences (state in NVS, chat history snapshot, no launcher).
+ *
+ * One app task owns the Lua state and every LVGL object the app makes;
+ * input, command, request and device callbacks only enqueue. The allocator
+ * is capped PSRAM; each callback runs under an instruction hook.
+ */
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <time.h>
+
+#include "capabilities_registry.h"
+#include "cJSON.h"
+#include "esp_heap_caps.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+#include "freertos/task.h"
+#include "lauxlib.h"
+#include "lua.h"
+#include "lualib.h"
+#include "muse_app_view.h"
+#include "muse_board.h"
+#include "muse_chat_priv.h"
+#include "muse_link.h"
+#include "muse_lua_apps.h"
+#include "muse_state.h"
+#include "muse_ui.h"
+#include "muse_voice.h"
+#include "nvs.h"
+
+static const char *TAG = "lua_apps";
+
+/* Error codes and ids, as in muse_apps_api.h (apps API 1.5). */
+enum {
+    ERR_ARG = -1, ERR_HANDLE = -2, ERR_NO_MEMORY = -3, ERR_LIMIT = -4,
+    ERR_BUSY = -5, ERR_OFFLINE = -6, ERR_DENIED = -7, ERR_UNSUPPORTED = -8,
+    ERR_TOO_LARGE = -9, ERR_NOT_FOUND = -10, ERR_TIMEOUT = -11, ERR_FAILED = -12,
+};
+enum {
+    EV_UI = 1, EV_BUTTON = 2, EV_TOUCH_DOWN = 4, EV_TOUCH_MOVE = 5,
+    EV_TOUCH_UP = 6, EV_GESTURE = 7, EV_TIMER = 8, EV_DONE = 9,
+    EV_CHAT = 10, EV_MUSE = 11, EV_DEV_DATA = 12, EV_DEV_EVENT = 13,
+    EV_SCREEN = 14, EV_CONNECTION = 15, EV_SOUND = 16,
+};
+enum { STOP_USER = 1, STOP_REPLACED = 2, STOP_CALL = 3, STOP_VIDEO = 4, STOP_EXIT = 5, STOP_UPDATE = 6 };
+
+#define MAX_OBJECTS 160
+#define MAX_TIMERS 8
+#define MAX_OPS 4
+#define MAX_CHAT 8
+#define SCRIPT_MAX (64 * 1024)
+#define LUA_MEM_CAP (1024 * 1024)
+#define HOOK_START 4000000
+#define HOOK_CALLBACK 1000000
+
+typedef struct {
+    lv_obj_t *obj;
+    int type;
+    uint8_t *canvas_buf;
+    int canvas_w, canvas_h, canvas_stride, canvas_opa;
+    unsigned ui_events;
+} object_t;
+
+typedef struct {
+    bool used;
+    int id;
+    int64_t deadline_us;
+    int period_ms;
+} lua_timer_t;
+
+typedef struct {
+    bool used;
+    int id;
+    int kind; /* 1 chat_send, 2 file_read, 3 chat_history */
+    int64_t req;
+    uint8_t *data;
+    size_t len, cap;
+    int status;
+} op_t;
+
+typedef struct {
+    int role; /* 1 user, 2 muse, 3 app */
+    char *text;
+} chat_msg_t;
+
+typedef enum {
+    MSG_RUN, MSG_STOP, MSG_INPUT, MSG_UI, MSG_OP_DONE, MSG_DEV_DATA,
+    MSG_DEV_EVENT, MSG_SOUND, MSG_EXIT,
+} msg_kind_t;
+
+typedef struct {
+    msg_kind_t kind;
+    int a, b, c;
+    char *script;   /* MSG_RUN: owned */
+    char name[48];  /* MSG_RUN */
+    unsigned perms; /* MSG_RUN: 1 chat.read, 2 chat.send */
+    op_t *op;       /* MSG_OP_DONE */
+    float values[CAPABILITY_FIELDS]; /* MSG_DEV_DATA */
+    int n_values;
+} msg_t;
+
+static QueueHandle_t s_queue;
+static muse_lua_result_fn s_send_result;
+static bool s_started;
+
+/* App-task state (only touched there, except the status snapshot). */
+static lua_State *s_L;
+static char s_name[48];
+static unsigned s_perms;
+static bool s_running;
+static int s_fps;
+static int64_t s_next_frame_us;
+static object_t s_objects[MAX_OBJECTS];
+static lua_timer_t s_timers[MAX_TIMERS];
+static op_t s_ops[MAX_OPS];
+static int s_next_op = 1;
+static chat_msg_t s_chat[MAX_CHAT];
+static int s_chat_count;
+static bool s_chat_open;
+static size_t s_mem_used, s_mem_peak;
+static char s_last_exit[96];
+static char s_log_tail[512];
+static bool s_exit_requested;
+static int s_exit_reason;
+static int s_dev_open_idx = -1;
+static lv_style_t *s_styles[32];
+static lv_chart_series_t *s_series[8];
+
+/* Status snapshot for lua.status from other tasks. */
+static volatile bool s_status_running;
+static char s_status_name[48];
+static volatile size_t s_status_mem;
+
+static void *psram_alloc(size_t n) { return heap_caps_malloc(n, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); }
+static char *psram_strdup(const char *s)
+{
+    size_t n = strlen(s) + 1;
+    char *p = psram_alloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+
+static void app_log(const char *fmt, ...)
+{
+    char buf[256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    ESP_LOGI(TAG, "%s", buf);
+    size_t cur = strlen(s_log_tail), add = strlen(buf) + 1;
+    if (cur + add >= sizeof s_log_tail) {
+        size_t drop = cur + add - sizeof s_log_tail + 1;
+        memmove(s_log_tail, s_log_tail + drop, cur - drop + 1);
+        cur -= drop;
+    }
+    memcpy(s_log_tail + cur, buf, add - 1);
+    s_log_tail[cur + add - 1] = '\n';
+    s_log_tail[cur + add] = '\0';
+}
+
+static bool enqueue(const msg_t *m)
+{
+    return s_queue && xQueueSend(s_queue, m, 0) == pdTRUE;
+}
+
+/* ---- Lua allocator: capped PSRAM ---- */
+static void *lua_alloc(void *ud, void *ptr, size_t osize, size_t nsize)
+{
+    (void)ud;
+    if (nsize == 0) {
+        s_mem_used -= osize;
+        heap_caps_free(ptr);
+        return NULL;
+    }
+    size_t next = s_mem_used - osize + nsize;
+    if (next > LUA_MEM_CAP) return NULL;
+    void *p = heap_caps_realloc(ptr, nsize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (p) {
+        s_mem_used = next;
+        if (next > s_mem_peak) s_mem_peak = next;
+        s_status_mem = next;
+    }
+    return p;
+}
+
+static void hook_limit(lua_State *L, lua_Debug *ar)
+{
+    (void)ar;
+    luaL_error(L, "instruction limit");
+}
+
+/* Call a global Lua function with int args; errors end the app. */
+static bool call_lua(const char *fn, int nargs, const int *args, int hook)
+{
+    if (!s_L) return false;
+    lua_getglobal(s_L, fn);
+    if (!lua_isfunction(s_L, -1)) {
+        lua_pop(s_L, 1);
+        return true; /* optional callback absent */
+    }
+    for (int i = 0; i < nargs; i++) lua_pushinteger(s_L, args[i]);
+    lua_sethook(s_L, hook_limit, LUA_MASKCOUNT, hook);
+    int rc = lua_pcall(s_L, nargs, 0, 0);
+    lua_sethook(s_L, NULL, 0, 0);
+    if (rc != LUA_OK) {
+        const char *err = lua_tostring(s_L, -1);
+        app_log("%s error: %s", fn, err ? err : "?");
+        snprintf(s_last_exit, sizeof s_last_exit, "%s error: %.70s", fn, err ? err : "?");
+        lua_pop(s_L, 1);
+        s_exit_requested = true;
+        s_exit_reason = STOP_EXIT;
+        return false;
+    }
+    return true;
+}
+
+/* ---- gadget table helpers ---- */
+static int li(lua_State *L, int i) { return (int)luaL_checkinteger(L, i); }
+static int ret_i(lua_State *L, int v) { lua_pushinteger(L, v); return 1; }
+
+static object_t *obj_at(int handle)
+{
+    if (handle == 1) return NULL; /* UI_ROOT, handled by callers */
+    if (handle < 2 || handle >= 2 + MAX_OBJECTS) return NULL;
+    object_t *o = &s_objects[handle - 2];
+    return o->obj ? o : NULL;
+}
+static lv_obj_t *lv_at(int handle)
+{
+    if (handle == 1) return muse_app_view_root();
+    object_t *o = obj_at(handle);
+    return o ? o->obj : NULL;
+}
+
+/* ---- sys_* / muse_* ---- */
+static int f_sys_millis(lua_State *L) { return ret_i(L, (int)(esp_timer_get_time() / 1000)); }
+static int f_sys_time(lua_State *L)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    lua_pushinteger(L, (lua_Integer)tv.tv_sec);
+    return 1;
+}
+static int f_sys_log(lua_State *L)
+{
+    app_log("%s", luaL_checkstring(L, 1));
+    return 0;
+}
+static int f_sys_info(lua_State *L)
+{
+    int key = li(L, 1), w = 0, h = 0;
+    bool round = false;
+    muse_app_view_size(&w, &h, &round);
+    switch (key) {
+    case 1: return ret_i(L, 105); /* API 1.5 as 105 */
+    case 2: return ret_i(L, w);
+    case 3: return ret_i(L, h);
+    case 4: return ret_i(L, round ? 1 : 0);
+    case 5: return ret_i(L, round ? (w - (int)(w * 0.7071f)) / 2 : 0);
+    case 6: return ret_i(L, 1); /* touch */
+    case 7: return ret_i(L, (int)muse_app_view_buttons_present());
+    case 8: return ret_i(L, 0); /* knob */
+    case 10: return ret_i(L, LUA_MEM_CAP);
+    case 11: return ret_i(L, (int)s_mem_used);
+    case 12: return ret_i(L, muse_link_req_ready() ? 1 : 0);
+    default: return ret_i(L, ERR_ARG);
+    }
+}
+static int f_sys_random(lua_State *L) { return ret_i(L, (int)esp_random()); }
+static int f_sys_timer(lua_State *L)
+{
+    int id = li(L, 1), ms = li(L, 2), repeat = li(L, 3);
+    if (ms < 10) return ret_i(L, ERR_ARG);
+    lua_timer_t *free_slot = NULL;
+    for (int i = 0; i < MAX_TIMERS; i++) {
+        if (s_timers[i].used && s_timers[i].id == id) { free_slot = &s_timers[i]; break; }
+        if (!s_timers[i].used && !free_slot) free_slot = &s_timers[i];
+    }
+    if (!free_slot) return ret_i(L, ERR_LIMIT);
+    free_slot->used = true;
+    free_slot->id = id;
+    free_slot->period_ms = repeat ? ms : 0;
+    free_slot->deadline_us = esp_timer_get_time() + (int64_t)ms * 1000;
+    return ret_i(L, 0);
+}
+static int f_sys_timer_stop(lua_State *L)
+{
+    int id = li(L, 1);
+    for (int i = 0; i < MAX_TIMERS; i++)
+        if (s_timers[i].used && s_timers[i].id == id) s_timers[i].used = false;
+    return ret_i(L, 0);
+}
+static int f_sys_frame_rate(lua_State *L)
+{
+    int fps = li(L, 1);
+    if (fps < 0 || fps > 30) return ret_i(L, ERR_ARG);
+    s_fps = fps;
+    s_next_frame_us = esp_timer_get_time();
+    return ret_i(L, 0);
+}
+static int f_sys_keep_awake(lua_State *L)
+{
+    /* The app view already holds the screen while open; nothing extra. */
+    (void)L;
+    return 0;
+}
+static int f_sys_exit(lua_State *L)
+{
+    (void)L;
+    s_exit_requested = true;
+    s_exit_reason = STOP_EXIT;
+    return 0;
+}
+static int f_sys_brightness(lua_State *L)
+{
+    int pct = li(L, 1);
+    if (!muse_board || !muse_board->set_brightness) return ret_i(L, ERR_UNSUPPORTED);
+    if (pct == -1) {
+        muse_ui_app_brightness(0);
+        return ret_i(L, 0);
+    }
+    if (pct < 1 || pct > 100) return ret_i(L, ERR_ARG);
+    muse_ui_app_brightness(pct);
+    return ret_i(L, 0);
+}
+static int f_muse_mode(lua_State *L)
+{
+    switch (muse_state_mode(NULL)) {
+    case MUSE_MODE_LISTENING: return ret_i(L, 1);
+    case MUSE_MODE_THINKING: return ret_i(L, 2);
+    case MUSE_MODE_SPEAKING: return ret_i(L, 3);
+    case MUSE_MODE_ERROR: return ret_i(L, 4);
+    default: return ret_i(L, 0);
+    }
+}
+static int f_muse_caption(lua_State *L)
+{
+    char buf[512];
+    uint32_t version = 0;
+    if (!muse_state_caption(buf, sizeof buf, &version)) return ret_i(L, ERR_NOT_FOUND);
+    lua_pushstring(L, buf);
+    return 1;
+}
+static int f_muse_talk_key(lua_State *L)
+{
+    muse_app_view_talk_to_muse(li(L, 1) != 0);
+    return 0;
+}
+
+/* ---- ui_* ---- */
+static void ui_event_cb(lv_event_t *e)
+{
+    int handle = (int)(intptr_t)lv_event_get_user_data(e);
+    unsigned bit = 0;
+    switch (lv_event_get_code(e)) {
+    case LV_EVENT_CLICKED: bit = 1; break;
+    case LV_EVENT_PRESSED: bit = 2; break;
+    case LV_EVENT_RELEASED: bit = 4; break;
+    case LV_EVENT_LONG_PRESSED: bit = 8; break;
+    case LV_EVENT_VALUE_CHANGED: bit = 16; break;
+    case LV_EVENT_FOCUSED: bit = 32; break;
+    case LV_EVENT_DEFOCUSED: bit = 64; break;
+    default: return;
+    }
+    msg_t m = {.kind = MSG_UI, .a = handle, .b = (int)bit};
+    enqueue(&m);
+}
+
+static const lv_font_t *font_for(int id)
+{
+    switch (id) {
+    case 1: return &lv_font_montserrat_14;
+    case 2: return &lv_font_montserrat_16;
+    case 3: return &lv_font_montserrat_20;
+    case 4: return &lv_font_montserrat_28;
+#if CONFIG_LV_FONT_MONTSERRAT_48
+    case 5: return &lv_font_montserrat_48;
+#endif
+    default: return lv_font_get_default();
+    }
+}
+
+static int f_ui_create(lua_State *L)
+{
+    int type = li(L, 1), parent_h = li(L, 2);
+    muse_app_view_lock();
+    lv_obj_t *parent = lv_at(parent_h);
+    if (!parent) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    int slot = -1;
+    for (int i = 0; i < MAX_OBJECTS; i++)
+        if (!s_objects[i].obj) { slot = i; break; }
+    if (slot < 0) { muse_app_view_unlock(); return ret_i(L, ERR_LIMIT); }
+    lv_obj_t *o = NULL;
+    switch (type) {
+    case 1: o = lv_obj_create(parent); break;
+    case 2: o = lv_label_create(parent); break;
+    case 3: o = lv_button_create(parent); break;
+    case 4: o = lv_image_create(parent); break;
+    case 6: o = lv_arc_create(parent); break;
+    case 7: o = lv_bar_create(parent); break;
+    case 8: o = lv_slider_create(parent); break;
+    case 9: o = lv_switch_create(parent); break;
+    case 10: o = lv_checkbox_create(parent); break;
+    case 16: o = lv_spinner_create(parent); break;
+    case 17: o = lv_chart_create(parent); break;
+    case 19: o = lv_canvas_create(parent); break;
+    default: muse_app_view_unlock(); return ret_i(L, ERR_UNSUPPORTED);
+    }
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_NO_MEMORY); }
+    object_t *rec = &s_objects[slot];
+    memset(rec, 0, sizeof *rec);
+    rec->obj = o;
+    rec->type = type;
+    rec->canvas_opa = 255;
+    lv_obj_add_event_cb(o, ui_event_cb, LV_EVENT_ALL, (void *)(intptr_t)(slot + 2));
+    muse_app_view_unlock();
+    return ret_i(L, slot + 2);
+}
+
+static void free_object_rec(object_t *o)
+{
+    heap_caps_free(o->canvas_buf);
+    memset(o, 0, sizeof *o);
+}
+
+static int f_ui_delete(lua_State *L)
+{
+    int h = li(L, 1);
+    object_t *o = obj_at(h);
+    if (!o) return ret_i(L, ERR_HANDLE);
+    muse_app_view_lock();
+    lv_obj_delete(o->obj);
+    muse_app_view_unlock();
+    /* Children LVGL deleted with it: drop their records too (stale pointers). */
+    for (int i = 0; i < MAX_OBJECTS; i++)
+        if (s_objects[i].obj && !lv_obj_is_valid(s_objects[i].obj)) free_object_rec(&s_objects[i]);
+    free_object_rec(o);
+    return ret_i(L, 0);
+}
+static int f_ui_clean(lua_State *L)
+{
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(li(L, 1));
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    lv_obj_clean(o);
+    for (int i = 0; i < MAX_OBJECTS; i++)
+        if (s_objects[i].obj && !lv_obj_is_valid(s_objects[i].obj)) free_object_rec(&s_objects[i]);
+    muse_app_view_unlock();
+    return ret_i(L, 0);
+}
+
+/* Property ids as in muse_apps_api.h; the subset apps use most. Style props
+ * accept an optional 4th arg: a PART_* selector (main/indicator/knob...). */
+static int f_ui_set(lua_State *L)
+{
+    int h = li(L, 1), prop = li(L, 2), v = li(L, 3);
+    int part = lua_isnoneornil(L, 4) ? 0 : li(L, 4);
+    lv_style_selector_t sel = (lv_style_selector_t)part;
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(h);
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    object_t *rec = obj_at(h);
+    int rc = 0;
+    switch (prop) {
+    case 1: lv_obj_set_x(o, v); break;
+    case 2: lv_obj_set_y(o, v); break;
+    case 3:
+        lv_obj_set_width(o, v == 0x2FFFFFFF ? LV_SIZE_CONTENT : (v >= 0x20000000 && v < 0x20000100) ? lv_pct(v - 0x20000000) : v);
+        if (rec && rec->type == 19) rec->canvas_w = v;
+        break;
+    case 4:
+        lv_obj_set_height(o, v == 0x2FFFFFFF ? LV_SIZE_CONTENT : (v >= 0x20000000 && v < 0x20000100) ? lv_pct(v - 0x20000000) : v);
+        if (rec && rec->type == 19) rec->canvas_h = v;
+        break;
+    case 10: v ? lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN) : lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN); break;
+    case 11: v ? lv_obj_add_flag(o, LV_OBJ_FLAG_CLICKABLE) : lv_obj_remove_flag(o, LV_OBJ_FLAG_CLICKABLE); break;
+    case 12: v ? lv_obj_add_flag(o, LV_OBJ_FLAG_SCROLLABLE) : lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE); break;
+    case 16: v ? lv_obj_add_state(o, LV_STATE_CHECKED) : lv_obj_remove_state(o, LV_STATE_CHECKED); break;
+    case 17: v ? lv_obj_add_state(o, LV_STATE_DISABLED) : lv_obj_remove_state(o, LV_STATE_DISABLED); break;
+    case 26: /* layout: 1 flex */
+        if (v == 1) lv_obj_set_layout(o, LV_LAYOUT_FLEX);
+        else if (v == 0) lv_obj_set_layout(o, LV_LAYOUT_NONE);
+        else rc = ERR_UNSUPPORTED;
+        break;
+    case 27: lv_obj_set_flex_flow(o, (lv_flex_flow_t)v); break;
+    case 28: lv_obj_set_flex_align(o, (lv_flex_align_t)v, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START); break;
+    case 29: lv_obj_set_flex_align(o, LV_FLEX_ALIGN_START, (lv_flex_align_t)v, LV_FLEX_ALIGN_START); break;
+    case 31: lv_obj_set_flex_grow(o, (uint8_t)v); break;
+    case 100: lv_obj_set_style_bg_color(o, lv_color_hex(v), sel); lv_obj_set_style_bg_opa(o, LV_OPA_COVER, sel); break;
+    case 101: lv_obj_set_style_bg_opa(o, (lv_opa_t)v, sel); break;
+    case 104: lv_obj_set_style_border_color(o, lv_color_hex(v), sel); break;
+    case 105: lv_obj_set_style_border_width(o, v, sel); break;
+    case 117: lv_obj_set_style_radius(o, v, sel); break;
+    case 118: lv_obj_set_style_pad_all(o, v, sel); break;
+    case 119: lv_obj_set_style_pad_left(o, v, sel); break;
+    case 120: lv_obj_set_style_pad_right(o, v, sel); break;
+    case 121: lv_obj_set_style_pad_top(o, v, sel); break;
+    case 122: lv_obj_set_style_pad_bottom(o, v, sel); break;
+    case 123: lv_obj_set_style_pad_row(o, v, sel); break;
+    case 124: lv_obj_set_style_pad_column(o, v, sel); break;
+    case 125: lv_obj_set_style_text_color(o, lv_color_hex(v), sel); break;
+    case 127: lv_obj_set_style_text_font(o, font_for(v), sel); break;
+    case 128: lv_obj_set_style_text_align(o, (lv_text_align_t)v, sel); break;
+    case 132: lv_obj_set_style_line_color(o, lv_color_hex(v), sel); break;
+    case 133: lv_obj_set_style_line_width(o, v, sel); break;
+    case 138: lv_obj_set_style_arc_color(o, lv_color_hex(v), sel); break;
+    case 139: lv_obj_set_style_arc_width(o, v, sel); break;
+    case 145: lv_obj_set_style_opa(o, (lv_opa_t)v, sel); break;
+    case 150: lv_obj_set_style_translate_x(o, v, sel); break;
+    case 151: lv_obj_set_style_translate_y(o, v, sel); break;
+    case 140: lv_obj_set_style_arc_opa(o, (lv_opa_t)v, sel); break;
+    case 211: if (rec && rec->type == 6) lv_arc_set_bg_start_angle(o, v); break;
+    case 212: if (rec && rec->type == 6) lv_arc_set_bg_end_angle(o, v); break;
+    case 201: if (rec && rec->type == 2) lv_label_set_long_mode(o, (lv_label_long_mode_t)v); break;
+    case 202:
+        if (rec && rec->type == 7) lv_bar_set_value(o, v, LV_ANIM_OFF);
+        else if (rec && rec->type == 8) lv_slider_set_value(o, v, LV_ANIM_OFF);
+        else if (rec && rec->type == 6) lv_arc_set_value(o, v);
+        break;
+    case 203:
+        if (rec && rec->type == 7) lv_bar_set_range(o, v, lv_bar_get_max_value(o));
+        else if (rec && rec->type == 8) lv_slider_set_range(o, v, lv_slider_get_max_value(o));
+        else if (rec && rec->type == 6) lv_arc_set_range(o, v, lv_arc_get_max_value(o));
+        else if (rec && rec->type == 17) lv_chart_set_range(o, LV_CHART_AXIS_PRIMARY_Y, v, 2000);
+        break;
+    case 204:
+        if (rec && rec->type == 7) lv_bar_set_range(o, lv_bar_get_min_value(o), v);
+        else if (rec && rec->type == 8) lv_slider_set_range(o, lv_slider_get_min_value(o), v);
+        else if (rec && rec->type == 6) lv_arc_set_range(o, lv_arc_get_min_value(o), v);
+        break;
+    case 208: if (rec && rec->type == 6) lv_arc_set_mode(o, (lv_arc_mode_t)v); break;
+    case 209: if (rec && rec->type == 6) lv_arc_set_start_angle(o, v); break;
+    case 210: if (rec && rec->type == 6) lv_arc_set_end_angle(o, v); break;
+    case 213: if (rec && rec->type == 6) lv_arc_set_rotation(o, v); break;
+    case 234: if (rec && rec->type == 17) lv_chart_set_type(o, (lv_chart_type_t)v); break;
+    case 235: if (rec && rec->type == 17) lv_chart_set_point_count(o, (uint32_t)v); break;
+    case 236: if (rec && rec->type == 17) lv_chart_set_update_mode(o, (lv_chart_update_mode_t)v); break;
+    default: rc = ERR_UNSUPPORTED; break;
+    }
+    muse_app_view_unlock();
+    return ret_i(L, rc);
+}
+static int f_ui_get(lua_State *L)
+{
+    int h = li(L, 1), prop = li(L, 2);
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(h);
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    object_t *rec = obj_at(h);
+    int v = ERR_UNSUPPORTED;
+    switch (prop) {
+    case 1: v = lv_obj_get_x(o); break;
+    case 2: v = lv_obj_get_y(o); break;
+    case 3: v = lv_obj_get_width(o); break;
+    case 4: v = lv_obj_get_height(o); break;
+    case 10: v = lv_obj_has_flag(o, LV_OBJ_FLAG_HIDDEN) ? 1 : 0; break;
+    case 16: v = lv_obj_has_state(o, LV_STATE_CHECKED) ? 1 : 0; break;
+    case 25: v = (int)lv_obj_get_child_count(o); break;
+    case 202:
+        if (rec && rec->type == 7) v = lv_bar_get_value(o);
+        else if (rec && rec->type == 8) v = lv_slider_get_value(o);
+        else if (rec && rec->type == 6) v = lv_arc_get_value(o);
+        break;
+    }
+    muse_app_view_unlock();
+    return ret_i(L, v);
+}
+static int f_ui_set_text(lua_State *L)
+{
+    int h = li(L, 1), prop = li(L, 2);
+    const char *text = luaL_checkstring(L, 3);
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(h);
+    object_t *rec = obj_at(h);
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    int rc = 0;
+    if (prop == 200 && rec && rec->type == 2) lv_label_set_text(o, text);
+    else if (prop == 200 && rec && rec->type == 10) lv_checkbox_set_text(o, text);
+    else if (prop == 200 && rec && rec->type == 3) {
+        lv_obj_t *label = lv_obj_get_child(o, 0);
+        if (!label) label = lv_label_create(o);
+        lv_label_set_text(label, text);
+        lv_obj_center(label);
+    } else rc = ERR_UNSUPPORTED;
+    muse_app_view_unlock();
+    return ret_i(L, rc);
+}
+static int f_ui_get_text(lua_State *L)
+{
+    int h = li(L, 1);
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(h);
+    object_t *rec = obj_at(h);
+    const char *text = NULL;
+    if (o && rec && rec->type == 2) text = lv_label_get_text(o);
+    if (!text) { muse_app_view_unlock(); return ret_i(L, ERR_UNSUPPORTED); }
+    lua_pushstring(L, text);
+    muse_app_view_unlock();
+    return 1;
+}
+static int f_ui_on(lua_State *L)
+{
+    object_t *rec = obj_at(li(L, 1));
+    if (!rec) return ret_i(L, ERR_HANDLE);
+    rec->ui_events = (unsigned)li(L, 2);
+    return ret_i(L, 0);
+}
+static int f_ui_align(lua_State *L)
+{
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(li(L, 1));
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    lv_obj_align(o, (lv_align_t)li(L, 2), li(L, 3), li(L, 4));
+    muse_app_view_unlock();
+    return ret_i(L, 0);
+}
+static int f_ui_align_to(lua_State *L)
+{
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(li(L, 1)), *base = lv_at(li(L, 2));
+    if (!o || !base) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    lv_obj_align_to(o, base, (lv_align_t)li(L, 3), li(L, 4), li(L, 5));
+    muse_app_view_unlock();
+    return ret_i(L, 0);
+}
+static int f_ui_set_parent(lua_State *L)
+{
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(li(L, 1)), *p = lv_at(li(L, 2));
+    if (!o || !p) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    lv_obj_set_parent(o, p);
+    muse_app_view_unlock();
+    return ret_i(L, 0);
+}
+static int f_ui_text_width(lua_State *L)
+{
+    const lv_font_t *f = font_for(li(L, 1));
+    const char *text = luaL_checkstring(L, 2);
+    lv_point_t size;
+    lv_text_get_size(&size, text, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    return ret_i(L, size.x);
+}
+static int f_ui_span(lua_State *L)
+{
+    int w = 0, h = 0;
+    bool round = false;
+    muse_app_view_size(&w, &h, &round);
+    if (!round) return ret_i(L, w);
+    int y = li(L, 1) - h / 2, r = w / 2;
+    int dy = y < 0 ? -y : y;
+    if (dy >= r) return ret_i(L, 0);
+    int half = 0;
+    while ((half + 1) * (half + 1) + dy * dy <= r * r) half++;
+    return ret_i(L, half * 2);
+}
+
+/* ---- cv_* : RGB565 canvas, direct pixels where simple ---- */
+static uint16_t rgb565(int color)
+{
+    int r = (color >> 16) & 0xFF, g = (color >> 8) & 0xFF, b = color & 0xFF;
+    return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+static object_t *canvas_ready(lua_State *L, int h)
+{
+    object_t *rec = obj_at(h);
+    if (!rec || rec->type != 19) return NULL;
+    if (!rec->canvas_buf) {
+        int w = rec->canvas_w > 0 ? rec->canvas_w : lv_obj_get_width(rec->obj);
+        int hh = rec->canvas_h > 0 ? rec->canvas_h : lv_obj_get_height(rec->obj);
+        if (w <= 0 || hh <= 0 || w > 480 || hh > 480) return NULL;
+        rec->canvas_w = w;
+        rec->canvas_h = hh;
+        rec->canvas_stride = (int)lv_draw_buf_width_to_stride((uint32_t)w, LV_COLOR_FORMAT_RGB565);
+        rec->canvas_buf = psram_alloc((size_t)rec->canvas_stride * hh);
+        if (!rec->canvas_buf) return NULL;
+        memset(rec->canvas_buf, 0, (size_t)rec->canvas_stride * hh);
+        lv_canvas_set_buffer(rec->obj, rec->canvas_buf, w, hh, LV_COLOR_FORMAT_RGB565);
+    }
+    (void)L;
+    return rec;
+}
+static void cv_px(object_t *c, int x, int y, uint16_t px)
+{
+    if (x < 0 || y < 0 || x >= c->canvas_w || y >= c->canvas_h) return;
+    memcpy(c->canvas_buf + (size_t)y * c->canvas_stride + (size_t)x * 2, &px, 2);
+}
+static void cv_rect_px(object_t *c, int x, int y, int w, int h, uint16_t px)
+{
+    for (int j = y; j < y + h; j++)
+        for (int i = x; i < x + w; i++) cv_px(c, i, j, px);
+}
+#define CV_BEGIN \
+    muse_app_view_lock(); \
+    object_t *c = canvas_ready(L, li(L, 1)); \
+    if (!c) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+#define CV_END \
+    lv_obj_invalidate(c->obj); \
+    muse_app_view_unlock(); \
+    return ret_i(L, 0)
+
+static int f_cv_fill(lua_State *L)
+{
+    CV_BEGIN;
+    cv_rect_px(c, 0, 0, c->canvas_w, c->canvas_h, rgb565(li(L, 2)));
+    CV_END;
+}
+static int f_cv_opa(lua_State *L)
+{
+    object_t *c = obj_at(li(L, 1));
+    if (!c) return ret_i(L, ERR_HANDLE);
+    c->canvas_opa = li(L, 2);
+    return ret_i(L, 0);
+}
+static int f_cv_rect(lua_State *L)
+{
+    CV_BEGIN;
+    int x = li(L, 2), y = li(L, 3), w = li(L, 4), h = li(L, 5), radius = li(L, 6);
+    uint16_t px = rgb565(li(L, 7));
+    if (radius <= 0) {
+        cv_rect_px(c, x, y, w, h, px);
+    } else {
+        lv_draw_rect_dsc_t dsc;
+        lv_draw_rect_dsc_init(&dsc);
+        dsc.bg_color = lv_color_hex(li(L, 7));
+        dsc.bg_opa = (lv_opa_t)c->canvas_opa;
+        dsc.radius = radius;
+        lv_layer_t layer;
+        lv_canvas_init_layer(c->obj, &layer);
+        lv_area_t a = {x, y, x + w - 1, y + h - 1};
+        lv_draw_rect(&layer, &dsc, &a);
+        lv_canvas_finish_layer(c->obj, &layer);
+    }
+    CV_END;
+}
+static int f_cv_border(lua_State *L)
+{
+    CV_BEGIN;
+    int x = li(L, 2), y = li(L, 3), w = li(L, 4), h = li(L, 5), width = li(L, 7);
+    uint16_t px = rgb565(li(L, 8));
+    cv_rect_px(c, x, y, w, width, px);
+    cv_rect_px(c, x, y + h - width, w, width, px);
+    cv_rect_px(c, x, y, width, h, px);
+    cv_rect_px(c, x + w - width, y, width, h, px);
+    CV_END;
+}
+static int f_cv_line(lua_State *L)
+{
+    CV_BEGIN;
+    int x1 = li(L, 2), y1 = li(L, 3), x2 = li(L, 4), y2 = li(L, 5), width = li(L, 6);
+    uint16_t px = rgb565(li(L, 7));
+    int dx = abs(x2 - x1), sx = x1 < x2 ? 1 : -1;
+    int dy = -abs(y2 - y1), sy = y1 < y2 ? 1 : -1, err = dx + dy;
+    for (;;) {
+        cv_rect_px(c, x1 - width / 2, y1 - width / 2, width, width, px);
+        if (x1 == x2 && y1 == y2) break;
+        int e2 = 2 * err;
+        if (e2 >= dy) { err += dy; x1 += sx; }
+        if (e2 <= dx) { err += dx; y1 += sy; }
+    }
+    CV_END;
+}
+static int f_cv_arc(lua_State *L)
+{
+    CV_BEGIN;
+    lv_draw_arc_dsc_t dsc;
+    lv_draw_arc_dsc_init(&dsc);
+    dsc.center.x = li(L, 2);
+    dsc.center.y = li(L, 3);
+    dsc.radius = (uint16_t)li(L, 4);
+    dsc.width = li(L, 5);
+    dsc.start_angle = li(L, 6);
+    dsc.end_angle = li(L, 7);
+    dsc.color = lv_color_hex(li(L, 8));
+    dsc.opa = (lv_opa_t)c->canvas_opa;
+    lv_layer_t layer;
+    lv_canvas_init_layer(c->obj, &layer);
+    lv_draw_arc(&layer, &dsc);
+    lv_canvas_finish_layer(c->obj, &layer);
+    CV_END;
+}
+static int f_cv_triangle(lua_State *L)
+{
+    CV_BEGIN;
+    lv_draw_triangle_dsc_t dsc;
+    lv_draw_triangle_dsc_init(&dsc);
+    dsc.p[0].x = li(L, 2); dsc.p[0].y = li(L, 3);
+    dsc.p[1].x = li(L, 4); dsc.p[1].y = li(L, 5);
+    dsc.p[2].x = li(L, 6); dsc.p[2].y = li(L, 7);
+    dsc.color = lv_color_hex(li(L, 8));
+    dsc.opa = (lv_opa_t)c->canvas_opa;
+    lv_layer_t layer;
+    lv_canvas_init_layer(c->obj, &layer);
+    lv_draw_triangle(&layer, &dsc);
+    lv_canvas_finish_layer(c->obj, &layer);
+    CV_END;
+}
+static int f_cv_text(lua_State *L)
+{
+    CV_BEGIN;
+    lv_draw_label_dsc_t dsc;
+    lv_draw_label_dsc_init(&dsc);
+    dsc.text = luaL_checkstring(L, 8);
+    dsc.font = font_for(li(L, 5));
+    dsc.color = lv_color_hex(li(L, 6));
+    dsc.opa = (lv_opa_t)c->canvas_opa;
+    dsc.align = (lv_text_align_t)li(L, 7);
+    lv_area_t a = {li(L, 2), li(L, 3), li(L, 2) + li(L, 4) - 1, li(L, 3) + 200};
+    lv_layer_t layer;
+    lv_canvas_init_layer(c->obj, &layer);
+    lv_draw_label(&layer, &dsc, &a);
+    lv_canvas_finish_layer(c->obj, &layer);
+    CV_END;
+}
+static int f_cv_pixels(lua_State *L)
+{
+    CV_BEGIN;
+    int x = li(L, 2), y = li(L, 3), w = li(L, 4), h = li(L, 5);
+    size_t len = 0;
+    const char *data = luaL_checklstring(L, 6, &len);
+    if (len < (size_t)w * h * 2) { muse_app_view_unlock(); return ret_i(L, ERR_ARG); }
+    for (int j = 0; j < h; j++)
+        for (int i = 0; i < w; i++) {
+            uint16_t px;
+            memcpy(&px, data + ((size_t)j * w + i) * 2, 2);
+            cv_px(c, x + i, y + j, px);
+        }
+    CV_END;
+}
+
+/* ---- async VM requests (chat_send, file_read, chat history) ---- */
+static void op_req_cb(void *ctx, int status, const uint8_t *data, size_t len, bool end)
+{
+    op_t *op = ctx;
+    if (status > 0) op->status = status;
+    if (data && len && op->len + len <= 64 * 1024) {
+        if (op->len + len + 1 > op->cap) {
+            size_t cap = (op->len + len + 1) * 2;
+            uint8_t *p = heap_caps_realloc(op->data, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (p) { op->data = p; op->cap = cap; }
+        }
+        if (op->data && op->len + len + 1 <= op->cap) {
+            memcpy(op->data + op->len, data, len);
+            op->len += len;
+            op->data[op->len] = '\0';
+        }
+    }
+    if (end) {
+        msg_t m = {.kind = MSG_OP_DONE, .op = op};
+        if (!enqueue(&m)) {
+            heap_caps_free(op->data);
+            memset(op, 0, sizeof *op);
+        }
+    }
+}
+static op_t *op_begin(int kind)
+{
+    for (int i = 0; i < MAX_OPS; i++) {
+        if (!s_ops[i].used) {
+            memset(&s_ops[i], 0, sizeof s_ops[i]);
+            s_ops[i].used = true;
+            s_ops[i].id = s_next_op++;
+            s_ops[i].kind = kind;
+            return &s_ops[i];
+        }
+    }
+    return NULL;
+}
+static int op_start(lua_State *L, op_t *op, const char *verb, const char *path,
+                    const char *const *headers, const char *body, size_t body_len)
+{
+    if (!muse_link_req_ready()) {
+        memset(op, 0, sizeof *op);
+        return ret_i(L, ERR_OFFLINE);
+    }
+    op->req = muse_link_req_open(verb, path, headers, body == NULL, op_req_cb, op);
+    if (op->req < 0) {
+        memset(op, 0, sizeof *op);
+        return ret_i(L, ERR_OFFLINE);
+    }
+    if (body && !muse_link_req_send(op->req, body, body_len, true, 5000)) {
+        muse_link_req_cancel(op->req);
+        memset(op, 0, sizeof *op);
+        return ret_i(L, ERR_FAILED);
+    }
+    return ret_i(L, op->id);
+}
+static void json_escape(char *out, size_t cap, const char *in)
+{
+    size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)in; *p && o + 7 < cap; p++) {
+        if (*p == '"' || *p == '\\') { out[o++] = '\\'; out[o++] = (char)*p; }
+        else if (*p == '\n') { out[o++] = '\\'; out[o++] = 'n'; }
+        else if (*p == '\r') { out[o++] = '\\'; out[o++] = 'r'; }
+        else if (*p == '\t') { out[o++] = '\\'; out[o++] = 't'; }
+        else if (*p < 0x20) o += (size_t)snprintf(out + o, cap - o, "\\u%04x", *p);
+        else out[o++] = (char)*p;
+    }
+    out[o] = '\0';
+}
+
+/* ---- chat_* ---- */
+static int f_chat_open(lua_State *L)
+{
+    if (!(s_perms & 1)) return ret_i(L, ERR_DENIED);
+    s_chat_open = true;
+    op_t *op = op_begin(3);
+    if (!op) return ret_i(L, ERR_LIMIT);
+    const char *headers[] = {"Accept: application/json", NULL};
+    return op_start(L, op, "GET", "/chat/history?limit=8", headers, NULL, 0);
+}
+static int f_chat_close(lua_State *L)
+{
+    (void)L;
+    s_chat_open = false;
+    return 0;
+}
+static int f_chat_latest(lua_State *L)
+{
+    if (!(s_perms & 1)) return ret_i(L, ERR_DENIED);
+    int n = li(L, 1);
+    if (n < 0 || n >= s_chat_count) return ret_i(L, ERR_NOT_FOUND);
+    return ret_i(L, s_chat_count - 1 - n);
+}
+static int f_chat_info(lua_State *L)
+{
+    if (!(s_perms & 1)) return ret_i(L, ERR_DENIED);
+    int id = li(L, 1), key = li(L, 2);
+    if (id < 0 || id >= s_chat_count) return ret_i(L, ERR_NOT_FOUND);
+    switch (key) {
+    case 1: return ret_i(L, s_chat[id].role);
+    case 2: return ret_i(L, (int)strlen(s_chat[id].text));
+    case 3: return ret_i(L, 1);
+    case 4: return ret_i(L, 0);
+    default: return ret_i(L, ERR_ARG);
+    }
+}
+static int f_chat_text(lua_State *L)
+{
+    if (!(s_perms & 1)) return ret_i(L, ERR_DENIED);
+    int id = li(L, 1);
+    if (id < 0 || id >= s_chat_count) return ret_i(L, ERR_NOT_FOUND);
+    lua_pushstring(L, s_chat[id].text);
+    return 1;
+}
+static int f_chat_send(lua_State *L)
+{
+    if (!(s_perms & 2)) return ret_i(L, ERR_DENIED);
+    const char *text = luaL_checkstring(L, 1);
+    if (!text[0] || strlen(text) > 2000) return ret_i(L, ERR_ARG);
+    char message[2200], escaped[6600], body[7200];
+    snprintf(message, sizeof message, "[%s on the gadget] %s", s_name, text);
+    json_escape(escaped, sizeof escaped, message);
+    char *o = body;
+    *o++ = '{';
+    size_t node = muse_chat_node_field(o, 512, muse_chat_node_id());
+    if (!node) return ret_i(L, ERR_OFFLINE);
+    o += node;
+    o += snprintf(o, sizeof body - (size_t)(o - body),
+                  "\"message\":\"%s\",\"output_modality\":\"text\"}", escaped);
+    op_t *op = op_begin(1);
+    if (!op) return ret_i(L, ERR_LIMIT);
+    const char *headers[] = {"Content-Type: application/json", NULL};
+    return op_start(L, op, "POST", "/chat/stream", headers, body, strlen(body));
+}
+
+/* ---- file_read / state_* ---- */
+static int f_file_read(lua_State *L)
+{
+    const char *path = luaL_checkstring(L, 1);
+    int offset = lua_isnoneornil(L, 2) ? 0 : li(L, 2);
+    if (strstr(path, "..") || strlen(path) > 200) return ret_i(L, ERR_ARG);
+    char full[260], range[64];
+    snprintf(full, sizeof full, "/fs/raw/%s", path[0] == '/' ? path + 1 : path);
+    snprintf(range, sizeof range, "Range: bytes=%d-%d", offset, offset + 32767);
+    const char *headers[] = {range, NULL};
+    op_t *op = op_begin(2);
+    if (!op) return ret_i(L, ERR_LIMIT);
+    return op_start(L, op, "GET", full, headers, NULL, 0);
+}
+static void state_key(char *out, size_t cap, const char *name)
+{
+    /* NVS keys cap at 15 chars: app initial + name, hashed when long. */
+    unsigned hash = 5381;
+    for (const char *p = s_name; *p; p++) hash = hash * 33 + (unsigned char)*p;
+    for (const char *p = name; *p; p++) hash = hash * 33 + (unsigned char)*p;
+    snprintf(out, cap, "lua%08x", hash);
+}
+static int f_state_save(lua_State *L)
+{
+    const char *name = luaL_checkstring(L, 1);
+    size_t len = 0;
+    const char *data = luaL_checklstring(L, 2, &len);
+    if (len > 4096) return ret_i(L, ERR_TOO_LARGE);
+    nvs_handle_t nvs;
+    if (nvs_open("lua_apps", NVS_READWRITE, &nvs) != ESP_OK) return ret_i(L, ERR_FAILED);
+    char key[16];
+    state_key(key, sizeof key, name);
+    esp_err_t err = nvs_set_blob(nvs, key, data, len);
+    if (err == ESP_OK) err = nvs_commit(nvs);
+    nvs_close(nvs);
+    return ret_i(L, err == ESP_OK ? 0 : ERR_FAILED);
+}
+static int f_state_load(lua_State *L)
+{
+    const char *name = luaL_checkstring(L, 1);
+    nvs_handle_t nvs;
+    if (nvs_open("lua_apps", NVS_READONLY, &nvs) != ESP_OK) return ret_i(L, ERR_NOT_FOUND);
+    char key[16];
+    state_key(key, sizeof key, name);
+    size_t len = 0;
+    esp_err_t err = nvs_get_blob(nvs, key, NULL, &len);
+    if (err != ESP_OK || len > 4096) { nvs_close(nvs); return ret_i(L, ERR_NOT_FOUND); }
+    char *buf = psram_alloc(len + 1);
+    if (!buf) { nvs_close(nvs); return ret_i(L, ERR_NO_MEMORY); }
+    err = nvs_get_blob(nvs, key, buf, &len);
+    nvs_close(nvs);
+    if (err != ESP_OK) { heap_caps_free(buf); return ret_i(L, ERR_FAILED); }
+    lua_pushlstring(L, buf, len);
+    heap_caps_free(buf);
+    return 1;
+}
+
+/* ---- dev_* ---- */
+static int f_dev_count(lua_State *L) { return ret_i(L, capabilities_registry_count()); }
+static int f_dev_name(lua_State *L)
+{
+    const capability_t *d = capabilities_registry_at(li(L, 1));
+    if (!d) return ret_i(L, ERR_NOT_FOUND);
+    lua_pushstring(L, d->name);
+    return 1;
+}
+static int f_dev_find(lua_State *L)
+{
+    const char *name = luaL_checkstring(L, 1);
+    for (int i = 0; i < capabilities_registry_count(); i++) {
+        const capability_t *d = capabilities_registry_at(i);
+        if (d && !strcmp(d->name, name)) return ret_i(L, i);
+    }
+    return ret_i(L, ERR_NOT_FOUND);
+}
+static int f_dev_describe(lua_State *L)
+{
+    const capability_t *d = capabilities_registry_at(li(L, 1));
+    if (!d) return ret_i(L, ERR_NOT_FOUND);
+    lua_newtable(L);
+    lua_pushstring(L, d->name); lua_setfield(L, -2, "name");
+    lua_pushstring(L, d->desc ? d->desc : ""); lua_setfield(L, -2, "desc");
+    lua_newtable(L);
+    for (int i = 0; i < d->n_fields; i++) {
+        lua_pushstring(L, d->fields[i].name);
+        lua_rawseti(L, -2, i + 1);
+    }
+    lua_setfield(L, -2, "fields");
+    return 1;
+}
+static int f_dev_read(lua_State *L)
+{
+    const capability_t *d = capabilities_registry_at(li(L, 1));
+    if (!d || !d->read) return ret_i(L, ERR_UNSUPPORTED);
+    float values[CAPABILITY_FIELDS] = {0};
+    int n = d->read(d, values);
+    if (n < 0) return ret_i(L, ERR_FAILED);
+    lua_newtable(L);
+    for (int i = 0; i < n && i < CAPABILITY_FIELDS; i++) {
+        lua_pushnumber(L, values[i]);
+        lua_rawseti(L, -2, i + 1);
+    }
+    return 1;
+}
+static void dev_data_cb(const capability_t *dev, int64_t t_us, const float *values, int n)
+{
+    (void)t_us;
+    msg_t m = {.kind = MSG_DEV_DATA, .n_values = n < CAPABILITY_FIELDS ? n : CAPABILITY_FIELDS};
+    for (int i = 0; i < capabilities_registry_count(); i++)
+        if (capabilities_registry_at(i) == dev) m.a = i;
+    memcpy(m.values, values, sizeof(float) * (size_t)m.n_values);
+    enqueue(&m);
+}
+static void dev_event_cb(const capability_t *dev, int event)
+{
+    msg_t m = {.kind = MSG_DEV_EVENT, .b = event};
+    for (int i = 0; i < capabilities_registry_count(); i++)
+        if (capabilities_registry_at(i) == dev) m.a = i;
+    enqueue(&m);
+}
+static int f_dev_open(lua_State *L)
+{
+    int idx = li(L, 1), rate = lua_isnoneornil(L, 2) ? 0 : li(L, 2);
+    const capability_t *d = capabilities_registry_at(idx);
+    if (!d) return ret_i(L, ERR_NOT_FOUND);
+    capabilities_registry_set_listener(dev_data_cb, dev_event_cb);
+    if (d->start && d->start(d, rate) < 0) return ret_i(L, ERR_FAILED);
+    s_dev_open_idx = idx;
+    return ret_i(L, 0);
+}
+static int f_dev_close(lua_State *L)
+{
+    const capability_t *d = capabilities_registry_at(li(L, 1));
+    if (d && d->stop) d->stop(d);
+    if (s_dev_open_idx == li(L, 1)) s_dev_open_idx = -1;
+    return ret_i(L, 0);
+}
+static int f_dev_call(lua_State *L)
+{
+    int idx = li(L, 1), action = li(L, 2);
+    const capability_t *d = capabilities_registry_at(idx);
+    if (!d || !d->call || action < 0 || action >= d->n_actions) return ret_i(L, ERR_ARG);
+    float params[CAPABILITY_PARAMS] = {0};
+    int n = 0;
+    if (lua_istable(L, 3)) {
+        n = (int)luaL_len(L, 3);
+        if (n > CAPABILITY_PARAMS) n = CAPABILITY_PARAMS;
+        for (int i = 0; i < n; i++) {
+            lua_rawgeti(L, 3, i + 1);
+            params[i] = (float)lua_tonumber(L, -1);
+            lua_pop(L, 1);
+        }
+    }
+    const char *text = lua_isstring(L, 4) ? lua_tostring(L, 4) : NULL;
+    int rc = d->call(d, action, params, n, text);
+    return ret_i(L, rc == CAPABILITY_BUSY ? ERR_BUSY : rc < 0 ? ERR_FAILED : 0);
+}
+
+/* ---- snd_* ---- */
+typedef struct { int16_t *pcm; } sound_ctx_t;
+static void sound_done(void *ctx, bool played, int left)
+{
+    sound_ctx_t *s = ctx;
+    heap_caps_free(s->pcm);
+    heap_caps_free(s);
+    msg_t m = {.kind = MSG_SOUND, .a = played ? 1 : 0, .b = left};
+    enqueue(&m);
+}
+static int f_snd_play(lua_State *L)
+{
+    size_t len = 0;
+    const char *data = luaL_checklstring(L, 1, &len);
+    if (len < 2 || len > 64 * 1024) return ret_i(L, ERR_ARG);
+    sound_ctx_t *s = psram_alloc(sizeof *s);
+    if (!s) return ret_i(L, ERR_NO_MEMORY);
+    s->pcm = psram_alloc(len);
+    if (!s->pcm) { heap_caps_free(s); return ret_i(L, ERR_NO_MEMORY); }
+    memcpy(s->pcm, data, len);
+    int queued = muse_voice_play_sound(s->pcm, len / 2, sound_done, s);
+    if (!queued) {
+        heap_caps_free(s->pcm);
+        heap_caps_free(s);
+        return ret_i(L, ERR_BUSY);
+    }
+    return ret_i(L, queued);
+}
+static int f_snd_stop(lua_State *L)
+{
+    muse_voice_stop_sound();
+    return ret_i(L, 0);
+}
+
+/* ---- registration ---- */
+static int f_ui_style(lua_State *), f_ui_style_create(lua_State *), f_ui_style_set(lua_State *),
+    f_ui_style_add(lua_State *), f_ui_animate(lua_State *), f_ui_animate_stop(lua_State *),
+    f_ui_scroll_to_view(lua_State *), f_ui_chart_series(lua_State *), f_ui_chart_push(lua_State *),
+    f_cv_rect_style(lua_State *), f_dev_field(lua_State *), f_dev_take(lua_State *),
+    f_dev_action(lua_State *), f_dev_event(lua_State *);
+static void set_const(lua_State *L, const char *name, int v)
+{
+    lua_pushinteger(L, v);
+    lua_setfield(L, -2, name);
+}
+static void register_gadget(lua_State *L)
+{
+    static const luaL_Reg fns[] = {
+        {"sys_millis", f_sys_millis}, {"sys_time", f_sys_time}, {"sys_log", f_sys_log},
+        {"sys_info", f_sys_info}, {"sys_random", f_sys_random}, {"sys_timer", f_sys_timer},
+        {"sys_timer_stop", f_sys_timer_stop}, {"sys_frame_rate", f_sys_frame_rate},
+        {"sys_keep_awake", f_sys_keep_awake}, {"sys_exit", f_sys_exit},
+        {"sys_brightness", f_sys_brightness},
+        {"ui_create", f_ui_create}, {"ui_delete", f_ui_delete}, {"ui_clean", f_ui_clean},
+        {"ui_set", f_ui_set}, {"ui_get", f_ui_get}, {"ui_set_text", f_ui_set_text},
+        {"ui_get_text", f_ui_get_text}, {"ui_on", f_ui_on}, {"ui_align", f_ui_align},
+        {"ui_align_to", f_ui_align_to}, {"ui_set_parent", f_ui_set_parent},
+        {"ui_text_width", f_ui_text_width}, {"ui_span", f_ui_span},
+        {"cv_fill", f_cv_fill}, {"cv_opa", f_cv_opa}, {"cv_rect", f_cv_rect},
+        {"cv_border", f_cv_border}, {"cv_line", f_cv_line}, {"cv_arc", f_cv_arc},
+        {"cv_triangle", f_cv_triangle}, {"cv_text", f_cv_text}, {"cv_pixels", f_cv_pixels},
+        {"muse_mode", f_muse_mode}, {"muse_caption", f_muse_caption},
+        {"muse_talk_key", f_muse_talk_key},
+        {"chat_open", f_chat_open}, {"chat_close", f_chat_close},
+        {"chat_latest", f_chat_latest}, {"chat_info", f_chat_info},
+        {"chat_text", f_chat_text}, {"chat_send", f_chat_send},
+        {"file_read", f_file_read}, {"state_save", f_state_save}, {"state_load", f_state_load},
+        {"dev_count", f_dev_count}, {"dev_name", f_dev_name}, {"dev_find", f_dev_find},
+        {"dev_describe", f_dev_describe}, {"dev_read", f_dev_read}, {"dev_open", f_dev_open},
+        {"dev_close", f_dev_close}, {"dev_call", f_dev_call},
+        {"snd_play", f_snd_play}, {"snd_stop", f_snd_stop},
+        {"ui_style", f_ui_style}, {"ui_style_create", f_ui_style_create},
+        {"ui_style_set", f_ui_style_set}, {"ui_style_add", f_ui_style_add},
+        {"ui_animate", f_ui_animate}, {"ui_animate_stop", f_ui_animate_stop},
+        {"ui_scroll_to_view", f_ui_scroll_to_view},
+        {"ui_chart_series", f_ui_chart_series}, {"ui_chart_push", f_ui_chart_push},
+        {"cv_rect_style", f_cv_rect_style},
+        {"dev_field", f_dev_field}, {"dev_take", f_dev_take},
+        {"dev_action", f_dev_action}, {"dev_event", f_dev_event},
+        {NULL, NULL},
+    };
+    lua_newtable(L);
+    luaL_setfuncs(L, fns, 0);
+    set_const(L, "UI_ROOT", 1);
+    set_const(L, "SIZE_CONTENT", 0x2FFFFFFF);
+    set_const(L, "RADIUS_CIRCLE", 0x7FFF);
+    set_const(L, "OPA_TRANSP", 0);
+    set_const(L, "OPA_COVER", 255);
+    set_const(L, "EV_UI", 1);
+    set_const(L, "EV_BUTTON", 2);
+    set_const(L, "EV_KNOB", 3);
+    set_const(L, "EV_TOUCH_DOWN", 4);
+    set_const(L, "EV_TOUCH_MOVE", 5);
+    set_const(L, "EV_TOUCH_UP", 6);
+    set_const(L, "EV_GESTURE", 7);
+    set_const(L, "EV_TIMER", 8);
+    set_const(L, "EV_DONE", 9);
+    set_const(L, "EV_CHAT", 10);
+    set_const(L, "EV_MUSE", 11);
+    set_const(L, "EV_DEV_DATA", 12);
+    set_const(L, "EV_DEV_EVENT", 13);
+    set_const(L, "EV_SCREEN", 14);
+    set_const(L, "EV_CONNECTION", 15);
+    set_const(L, "EV_SOUND", 16);
+    set_const(L, "ERR_ARG", -1);
+    set_const(L, "ERR_HANDLE", -2);
+    set_const(L, "ERR_NO_MEMORY", -3);
+    set_const(L, "ERR_LIMIT", -4);
+    set_const(L, "ERR_BUSY", -5);
+    set_const(L, "ERR_OFFLINE", -6);
+    set_const(L, "ERR_DENIED", -7);
+    set_const(L, "ERR_UNSUPPORTED", -8);
+    set_const(L, "ERR_TOO_LARGE", -9);
+    set_const(L, "ERR_NOT_FOUND", -10);
+    set_const(L, "ERR_TIMEOUT", -11);
+    set_const(L, "ERR_FAILED", -12);
+    set_const(L, "INFO_API_VERSION", 1);
+    set_const(L, "INFO_SCREEN_WIDTH", 2);
+    set_const(L, "INFO_SCREEN_HEIGHT", 3);
+    set_const(L, "INFO_ROUND", 4);
+    set_const(L, "INFO_SAFE_INSET", 5);
+    set_const(L, "INFO_TOUCH", 6);
+    set_const(L, "INFO_BUTTONS", 7);
+    set_const(L, "INFO_KNOB", 8);
+    set_const(L, "INFO_MEM_BUDGET", 10);
+    set_const(L, "INFO_MEM_USED", 11);
+    set_const(L, "INFO_CONNECTED", 12);
+    set_const(L, "STOP_USER", 1);
+    set_const(L, "STOP_REPLACED", 2);
+    set_const(L, "STOP_CALL", 3);
+    set_const(L, "STOP_VIDEO", 4);
+    set_const(L, "STOP_EXIT", 5);
+    set_const(L, "STOP_UPDATE", 6);
+    set_const(L, "BUTTON_PRIMARY", 1);
+    set_const(L, "BUTTON_SECONDARY", 2);
+    set_const(L, "BUTTON_UP", 3);
+    set_const(L, "BUTTON_DOWN", 4);
+    set_const(L, "BUTTON_LEFT", 5);
+    set_const(L, "BUTTON_RIGHT", 6);
+    set_const(L, "BUTTON_ENTER", 7);
+    set_const(L, "BUTTON_BACK", 8);
+    set_const(L, "BTN_DOWN", 1);
+    set_const(L, "BTN_UP", 2);
+    set_const(L, "BTN_LONG", 3);
+    set_const(L, "GESTURE_LEFT", 1);
+    set_const(L, "GESTURE_RIGHT", 2);
+    set_const(L, "GESTURE_UP", 3);
+    set_const(L, "GESTURE_DOWN", 4);
+    set_const(L, "MUSE_IDLE", 0);
+    set_const(L, "MUSE_LISTENING", 1);
+    set_const(L, "MUSE_THINKING", 2);
+    set_const(L, "MUSE_SPEAKING", 3);
+    set_const(L, "MUSE_ERROR", 4);
+    set_const(L, "CHAT_MESSAGE", 1);
+    set_const(L, "CHAT_TEXT", 2);
+    set_const(L, "CHAT_DONE", 3);
+    set_const(L, "CHAT_BUSY", 4);
+    set_const(L, "CHAT_CONNECTED", 5);
+    set_const(L, "CHAT_INFO_ROLE", 1);
+    set_const(L, "CHAT_INFO_LENGTH", 2);
+    set_const(L, "CHAT_INFO_DONE", 3);
+    set_const(L, "CHAT_INFO_TRUNCATED", 4);
+    set_const(L, "ROLE_USER", 1);
+    set_const(L, "ROLE_MUSE", 2);
+    set_const(L, "ROLE_APP", 3);
+    set_const(L, "PART_MAIN", 0);
+    set_const(L, "PART_SCROLLBAR", 256);
+    set_const(L, "PART_INDICATOR", 512);
+    set_const(L, "PART_KNOB", 768);
+    set_const(L, "PART_SELECTED", 1024);
+    set_const(L, "PART_ITEMS", 1280);
+    set_const(L, "PART_CURSOR", 1536);
+    set_const(L, "STATE_DEFAULT", 0);
+    set_const(L, "STATE_CHECKED", 1);
+    set_const(L, "STATE_FOCUSED", 2);
+    set_const(L, "STATE_PRESSED", 4);
+    set_const(L, "STATE_DISABLED", 8);
+    set_const(L, "STATE_EDITED", 16);
+    set_const(L, "ALIGN_DEFAULT", 0);
+    set_const(L, "ALIGN_TOP_LEFT", 1);
+    set_const(L, "ALIGN_TOP_MID", 2);
+    set_const(L, "ALIGN_TOP_RIGHT", 3);
+    set_const(L, "ALIGN_BOTTOM_LEFT", 4);
+    set_const(L, "ALIGN_BOTTOM_MID", 5);
+    set_const(L, "ALIGN_BOTTOM_RIGHT", 6);
+    set_const(L, "ALIGN_LEFT_MID", 7);
+    set_const(L, "ALIGN_RIGHT_MID", 8);
+    set_const(L, "ALIGN_CENTER", 9);
+    set_const(L, "ALIGN_OUT_TOP_LEFT", 10);
+    set_const(L, "ALIGN_OUT_TOP_MID", 11);
+    set_const(L, "ALIGN_OUT_TOP_RIGHT", 12);
+    set_const(L, "ALIGN_OUT_BOTTOM_LEFT", 13);
+    set_const(L, "ALIGN_OUT_BOTTOM_MID", 14);
+    set_const(L, "ALIGN_OUT_BOTTOM_RIGHT", 15);
+    set_const(L, "ALIGN_OUT_LEFT_TOP", 16);
+    set_const(L, "ALIGN_OUT_LEFT_MID", 17);
+    set_const(L, "ALIGN_OUT_LEFT_BOTTOM", 18);
+    set_const(L, "ALIGN_OUT_RIGHT_TOP", 19);
+    set_const(L, "ALIGN_OUT_RIGHT_MID", 20);
+    set_const(L, "ALIGN_OUT_RIGHT_BOTTOM", 21);
+    set_const(L, "TEXT_ALIGN_AUTO", 0);
+    set_const(L, "TEXT_ALIGN_LEFT", 1);
+    set_const(L, "TEXT_ALIGN_CENTER", 2);
+    set_const(L, "TEXT_ALIGN_RIGHT", 3);
+    set_const(L, "FONT_DEFAULT", 0);
+    set_const(L, "FONT_14", 1);
+    set_const(L, "FONT_16", 2);
+    set_const(L, "FONT_20", 3);
+    set_const(L, "FONT_28", 4);
+    set_const(L, "FONT_48", 5);
+    set_const(L, "LAYOUT_NONE", 0);
+    set_const(L, "LAYOUT_FLEX", 1);
+    set_const(L, "LAYOUT_GRID", 2);
+    set_const(L, "FLEX_ROW", 0);
+    set_const(L, "FLEX_COLUMN", 1);
+    set_const(L, "FLEX_ROW_WRAP", 2);
+    set_const(L, "FLEX_COLUMN_WRAP", 3);
+    set_const(L, "FLEX_ROW_REVERSE", 4);
+    set_const(L, "FLEX_COLUMN_REVERSE", 5);
+    set_const(L, "PLACE_START", 0);
+    set_const(L, "PLACE_END", 1);
+    set_const(L, "PLACE_CENTER", 2);
+    set_const(L, "PLACE_SPACE_EVENLY", 3);
+    set_const(L, "PLACE_SPACE_AROUND", 4);
+    set_const(L, "PLACE_SPACE_BETWEEN", 5);
+    set_const(L, "DIR_NONE", 0);
+    set_const(L, "DIR_LEFT", 1);
+    set_const(L, "DIR_RIGHT", 2);
+    set_const(L, "DIR_TOP", 4);
+    set_const(L, "DIR_BOTTOM", 8);
+    set_const(L, "DIR_HOR", 3);
+    set_const(L, "DIR_VER", 12);
+    set_const(L, "DIR_ALL", 15);
+    set_const(L, "LONG_WRAP", 0);
+    set_const(L, "LONG_DOTS", 1);
+    set_const(L, "LONG_SCROLL", 2);
+    set_const(L, "LONG_SCROLL_CIRCULAR", 3);
+    set_const(L, "LONG_CLIP", 4);
+    set_const(L, "GRAD_NONE", 0);
+    set_const(L, "GRAD_VER", 1);
+    set_const(L, "GRAD_HOR", 2);
+    set_const(L, "BORDER_NONE", 0);
+    set_const(L, "BORDER_BOTTOM", 1);
+    set_const(L, "BORDER_TOP", 2);
+    set_const(L, "BORDER_LEFT", 4);
+    set_const(L, "BORDER_RIGHT", 8);
+    set_const(L, "BORDER_FULL", 15);
+    set_const(L, "ARC_NORMAL", 0);
+    set_const(L, "ARC_SYMMETRICAL", 1);
+    set_const(L, "ARC_REVERSE", 2);
+    set_const(L, "BAR_NORMAL", 0);
+    set_const(L, "BAR_SYMMETRICAL", 1);
+    set_const(L, "BAR_RANGE", 2);
+    set_const(L, "ORIENT_AUTO", 0);
+    set_const(L, "ORIENT_HORIZONTAL", 1);
+    set_const(L, "ORIENT_VERTICAL", 2);
+    set_const(L, "CHART_NONE", 0);
+    set_const(L, "CHART_LINE", 1);
+    set_const(L, "CHART_BAR", 2);
+    set_const(L, "EASE_LINEAR", 0);
+    set_const(L, "EASE_IN", 1);
+    set_const(L, "EASE_OUT", 2);
+    set_const(L, "EASE_IN_OUT", 3);
+    set_const(L, "EASE_OVERSHOOT", 4);
+    set_const(L, "EASE_BOUNCE", 5);
+    set_const(L, "EASE_STEP", 6);
+    set_const(L, "ANIM_REPEAT", 256);
+    set_const(L, "ANIM_REVERSE", 512);
+    set_const(L, "W_OBJ", 1);
+    set_const(L, "W_LABEL", 2);
+    set_const(L, "W_BUTTON", 3);
+    set_const(L, "W_IMAGE", 4);
+    set_const(L, "W_LINE", 5);
+    set_const(L, "W_ARC", 6);
+    set_const(L, "W_BAR", 7);
+    set_const(L, "W_SLIDER", 8);
+    set_const(L, "W_SWITCH", 9);
+    set_const(L, "W_CHECKBOX", 10);
+    set_const(L, "W_ROLLER", 11);
+    set_const(L, "W_DROPDOWN", 12);
+    set_const(L, "W_TEXTAREA", 13);
+    set_const(L, "W_KEYBOARD", 14);
+    set_const(L, "W_SCALE", 15);
+    set_const(L, "W_SPINNER", 16);
+    set_const(L, "W_CHART", 17);
+    set_const(L, "W_TABLE", 18);
+    set_const(L, "W_CANVAS", 19);
+    set_const(L, "P_X", 1);
+    set_const(L, "P_Y", 2);
+    set_const(L, "P_WIDTH", 3);
+    set_const(L, "P_HEIGHT", 4);
+    set_const(L, "P_MIN_WIDTH", 5);
+    set_const(L, "P_MAX_WIDTH", 6);
+    set_const(L, "P_MIN_HEIGHT", 7);
+    set_const(L, "P_MAX_HEIGHT", 8);
+    set_const(L, "P_ALIGN", 9);
+    set_const(L, "P_HIDDEN", 10);
+    set_const(L, "P_CLICKABLE", 11);
+    set_const(L, "P_SCROLLABLE", 12);
+    set_const(L, "P_CHECKABLE", 13);
+    set_const(L, "P_EVENT_BUBBLE", 14);
+    set_const(L, "P_FLOATING", 15);
+    set_const(L, "P_CHECKED", 16);
+    set_const(L, "P_DISABLED", 17);
+    set_const(L, "P_SCROLL_DIR", 18);
+    set_const(L, "P_SCROLLBAR_MODE", 19);
+    set_const(L, "P_SCROLL_SNAP_X", 20);
+    set_const(L, "P_SCROLL_SNAP_Y", 21);
+    set_const(L, "P_SCROLL_X", 22);
+    set_const(L, "P_SCROLL_Y", 23);
+    set_const(L, "P_INDEX", 24);
+    set_const(L, "P_CHILD_COUNT", 25);
+    set_const(L, "P_LAYOUT", 26);
+    set_const(L, "P_FLEX_FLOW", 27);
+    set_const(L, "P_FLEX_MAIN_PLACE", 28);
+    set_const(L, "P_FLEX_CROSS_PLACE", 29);
+    set_const(L, "P_FLEX_TRACK_PLACE", 30);
+    set_const(L, "P_FLEX_GROW", 31);
+    set_const(L, "P_BG_COLOR", 100);
+    set_const(L, "P_BG_OPA", 101);
+    set_const(L, "P_BG_GRAD_COLOR", 102);
+    set_const(L, "P_BG_GRAD_DIR", 103);
+    set_const(L, "P_BORDER_COLOR", 104);
+    set_const(L, "P_BORDER_WIDTH", 105);
+    set_const(L, "P_BORDER_OPA", 106);
+    set_const(L, "P_BORDER_SIDE", 107);
+    set_const(L, "P_OUTLINE_COLOR", 108);
+    set_const(L, "P_OUTLINE_WIDTH", 109);
+    set_const(L, "P_OUTLINE_PAD", 110);
+    set_const(L, "P_SHADOW_COLOR", 111);
+    set_const(L, "P_SHADOW_WIDTH", 112);
+    set_const(L, "P_SHADOW_OPA", 113);
+    set_const(L, "P_SHADOW_OFFSET_X", 114);
+    set_const(L, "P_SHADOW_OFFSET_Y", 115);
+    set_const(L, "P_SHADOW_SPREAD", 116);
+    set_const(L, "P_RADIUS", 117);
+    set_const(L, "P_PAD_ALL", 118);
+    set_const(L, "P_PAD_LEFT", 119);
+    set_const(L, "P_PAD_RIGHT", 120);
+    set_const(L, "P_PAD_TOP", 121);
+    set_const(L, "P_PAD_BOTTOM", 122);
+    set_const(L, "P_PAD_ROW", 123);
+    set_const(L, "P_PAD_COLUMN", 124);
+    set_const(L, "P_TEXT_COLOR", 125);
+    set_const(L, "P_TEXT_OPA", 126);
+    set_const(L, "P_TEXT_FONT", 127);
+    set_const(L, "P_TEXT_ALIGN", 128);
+    set_const(L, "P_TEXT_LETTER_SPACE", 129);
+    set_const(L, "P_TEXT_LINE_SPACE", 130);
+    set_const(L, "P_TEXT_DECOR", 131);
+    set_const(L, "P_LINE_COLOR", 132);
+    set_const(L, "P_LINE_WIDTH", 133);
+    set_const(L, "P_LINE_OPA", 134);
+    set_const(L, "P_LINE_ROUNDED", 135);
+    set_const(L, "P_LINE_DASH_WIDTH", 136);
+    set_const(L, "P_LINE_DASH_GAP", 137);
+    set_const(L, "P_ARC_COLOR", 138);
+    set_const(L, "P_ARC_WIDTH", 139);
+    set_const(L, "P_ARC_OPA", 140);
+    set_const(L, "P_ARC_ROUNDED", 141);
+    set_const(L, "P_IMAGE_OPA", 142);
+    set_const(L, "P_IMAGE_RECOLOR", 143);
+    set_const(L, "P_IMAGE_RECOLOR_OPA", 144);
+    set_const(L, "P_OPA", 145);
+    set_const(L, "P_TRANSFORM_ROTATION", 146);
+    set_const(L, "P_TRANSFORM_SCALE", 147);
+    set_const(L, "P_TRANSFORM_PIVOT_X", 148);
+    set_const(L, "P_TRANSFORM_PIVOT_Y", 149);
+    set_const(L, "P_TRANSLATE_X", 150);
+    set_const(L, "P_TRANSLATE_Y", 151);
+    set_const(L, "P_LENGTH", 152);
+    set_const(L, "P_CLIP_CORNER", 153);
+    set_const(L, "P_ANIM_DURATION", 154);
+    set_const(L, "P_TEXT", 200);
+    set_const(L, "P_LONG_MODE", 201);
+    set_const(L, "P_VALUE", 202);
+    set_const(L, "P_MIN_VALUE", 203);
+    set_const(L, "P_MAX_VALUE", 204);
+    set_const(L, "P_START_VALUE", 205);
+    set_const(L, "P_BAR_MODE", 206);
+    set_const(L, "P_ORIENTATION", 207);
+    set_const(L, "P_ARC_MODE", 208);
+    set_const(L, "P_START_ANGLE", 209);
+    set_const(L, "P_END_ANGLE", 210);
+    set_const(L, "P_BG_START_ANGLE", 211);
+    set_const(L, "P_BG_END_ANGLE", 212);
+    set_const(L, "P_ROTATION", 213);
+    set_const(L, "P_OPTIONS", 214);
+    set_const(L, "P_SELECTED", 215);
+    set_const(L, "P_VISIBLE_ROWS", 216);
+    set_const(L, "P_INFINITE", 217);
+    set_const(L, "P_LIST_DIR", 218);
+    set_const(L, "P_PLACEHOLDER", 219);
+    set_const(L, "P_ONE_LINE", 220);
+    set_const(L, "P_PASSWORD", 221);
+    set_const(L, "P_MAX_LENGTH", 222);
+    set_const(L, "P_ACCEPTED_CHARS", 223);
+    set_const(L, "P_CURSOR_POS", 224);
+    set_const(L, "P_TEXTAREA", 225);
+    set_const(L, "P_KEYBOARD_MODE", 226);
+    set_const(L, "P_SCALE_MODE", 227);
+    set_const(L, "P_TOTAL_TICKS", 228);
+    set_const(L, "P_MAJOR_TICK_EVERY", 229);
+    set_const(L, "P_LABEL_SHOW", 230);
+    set_const(L, "P_ANGLE_RANGE", 231);
+    set_const(L, "P_SPIN_TIME", 232);
+    set_const(L, "P_ARC_SWEEP", 233);
+    set_const(L, "P_CHART_TYPE", 234);
+    set_const(L, "P_POINT_COUNT", 235);
+    set_const(L, "P_UPDATE_MODE", 236);
+    set_const(L, "P_HOR_DIV_LINES", 237);
+    set_const(L, "P_VER_DIV_LINES", 238);
+    set_const(L, "P_ROW_COUNT", 239);
+    set_const(L, "P_COLUMN_COUNT", 240);
+    set_const(L, "P_IMAGE_SCALE", 241);
+    set_const(L, "P_OFFSET_X", 242);
+    set_const(L, "P_OFFSET_Y", 243);
+    set_const(L, "P_INNER_ALIGN", 244);
+    set_const(L, "P_Y_INVERT", 245);
+    set_const(L, "UI_CLICKED", 1);
+    set_const(L, "UI_PRESSED", 2);
+    set_const(L, "UI_RELEASED", 4);
+    set_const(L, "UI_LONG_PRESSED", 8);
+    set_const(L, "UI_VALUE_CHANGED", 16);
+    set_const(L, "UI_FOCUSED", 32);
+    set_const(L, "UI_DEFOCUSED", 64);
+    lua_setglobal(L, "gadget");
+}
+
+static int l_print(lua_State *L)
+{
+    int n = lua_gettop(L);
+    char buf[256];
+    size_t o = 0;
+    for (int i = 1; i <= n; i++) {
+        const char *s = luaL_tolstring(L, i, NULL);
+        o += (size_t)snprintf(buf + o, sizeof buf - o, "%s%s", i > 1 ? "\t" : "", s);
+        lua_pop(L, 1);
+        if (o >= sizeof buf - 1) break;
+    }
+    app_log("%s", buf);
+    return 0;
+}
+
+static lua_State *new_sandbox(void)
+{
+    s_mem_used = 0;
+    s_mem_peak = 0;
+    lua_State *L = lua_newstate(lua_alloc, NULL);
+    if (!L) return NULL;
+    static const luaL_Reg libs[] = {
+        {LUA_GNAME, luaopen_base}, {LUA_COLIBNAME, luaopen_coroutine},
+        {LUA_TABLIBNAME, luaopen_table}, {LUA_STRLIBNAME, luaopen_string},
+        {LUA_MATHLIBNAME, luaopen_math}, {LUA_UTF8LIBNAME, luaopen_utf8},
+        {NULL, NULL},
+    };
+    for (const luaL_Reg *lib = libs; lib->func; lib++) {
+        luaL_requiref(L, lib->name, lib->func, 1);
+        lua_pop(L, 1);
+    }
+    /* Nothing that reaches outside the gadget table. */
+    const char *gone[] = {"dofile", "loadfile", "load", "require", "collectgarbage", NULL};
+    for (int i = 0; gone[i]; i++) {
+        lua_pushnil(L);
+        lua_setglobal(L, gone[i]);
+    }
+    lua_pushcfunction(L, l_print);
+    lua_setglobal(L, "print");
+    register_gadget(L);
+    return L;
+}
+
+/* ---- lifecycle (app task) ---- */
+static void view_input(int type, int a, int b)
+{
+    msg_t m = {.kind = MSG_INPUT, .a = type, .b = a, .c = b};
+    enqueue(&m);
+}
+static void view_exit(int reason)
+{
+    msg_t m = {.kind = MSG_EXIT, .a = reason};
+    enqueue(&m);
+}
+
+static void stop_app(int reason)
+{
+    if (!s_running) return;
+    int args[1] = {reason};
+    call_lua("on_stop", 1, args, HOOK_CALLBACK);
+    if (s_dev_open_idx >= 0) {
+        const capability_t *d = capabilities_registry_at(s_dev_open_idx);
+        if (d && d->stop) d->stop(d);
+        s_dev_open_idx = -1;
+    }
+    muse_voice_stop_sound();
+    muse_app_view_close();
+    for (int i = 0; i < MAX_OBJECTS; i++) free_object_rec(&s_objects[i]);
+    for (int i = 0; i < MAX_TIMERS; i++) s_timers[i].used = false;
+    for (int i = 0; i < MAX_OPS; i++) {
+        if (s_ops[i].used && s_ops[i].req >= 0) muse_link_req_cancel(s_ops[i].req);
+        heap_caps_free(s_ops[i].data);
+        memset(&s_ops[i], 0, sizeof s_ops[i]);
+    }
+    for (int i = 0; i < s_chat_count; i++) heap_caps_free(s_chat[i].text);
+    s_chat_count = 0;
+    s_chat_open = false;
+    for (int i = 0; i < 32; i++) { heap_caps_free(s_styles[i]); s_styles[i] = NULL; }
+    for (int i = 0; i < 8; i++) s_series[i] = NULL;
+    if (s_L) lua_close(s_L);
+    s_L = NULL;
+    s_running = false;
+    s_status_running = false;
+    s_exit_requested = false;
+    app_log("%s stopped reason=%d mem_peak=%u", s_name, reason, (unsigned)s_mem_peak);
+}
+
+static bool start_app(char *script, const char *name, unsigned perms)
+{
+    if (s_running) stop_app(STOP_REPLACED);
+    snprintf(s_name, sizeof s_name, "%s", name[0] ? name : "lua");
+    snprintf(s_status_name, sizeof s_status_name, "%s", s_name);
+    s_perms = perms;
+    s_fps = 0;
+    s_last_exit[0] = '\0';
+    s_L = new_sandbox();
+    if (!s_L) {
+        snprintf(s_last_exit, sizeof s_last_exit, "no memory for Lua state");
+        return false;
+    }
+    static const muse_app_view_cbs_t cbs = {.input = view_input, .exit = view_exit};
+    if (!muse_app_view_open(&cbs)) {
+        snprintf(s_last_exit, sizeof s_last_exit, "app view unavailable (UI not up)");
+        lua_close(s_L);
+        s_L = NULL;
+        return false;
+    }
+    s_running = true;
+    s_status_running = true;
+    lua_sethook(s_L, hook_limit, LUA_MASKCOUNT, HOOK_START);
+    int rc = luaL_loadbuffer(s_L, script, strlen(script), s_name);
+    if (rc == LUA_OK) rc = lua_pcall(s_L, 0, 0, 0);
+    lua_sethook(s_L, NULL, 0, 0);
+    if (rc != LUA_OK) {
+        const char *err = lua_tostring(s_L, -1);
+        app_log("load error: %s", err ? err : "?");
+        snprintf(s_last_exit, sizeof s_last_exit, "load error: %.80s", err ? err : "?");
+        lua_pop(s_L, 1);
+        stop_app(STOP_EXIT);
+        return false;
+    }
+    if (!call_lua("on_start", 0, NULL, HOOK_START)) {
+        stop_app(STOP_EXIT);
+        return false;
+    }
+    app_log("%s started mem=%u", s_name, (unsigned)s_mem_used);
+    return true;
+}
+
+static void parse_chat_history(op_t *op)
+{
+    if (!op->data) return;
+    cJSON *root = cJSON_Parse((const char *)op->data);
+    if (!root) return;
+    cJSON *msgs = cJSON_GetObjectItem(root, "messages");
+    if (!cJSON_IsArray(msgs)) msgs = root;
+    if (!cJSON_IsArray(msgs)) { cJSON_Delete(root); return; }
+    for (int i = 0; i < s_chat_count; i++) heap_caps_free(s_chat[i].text);
+    s_chat_count = 0;
+    int total = cJSON_GetArraySize(msgs);
+    int from = total > MAX_CHAT ? total - MAX_CHAT : 0;
+    for (int i = from; i < total && s_chat_count < MAX_CHAT; i++) {
+        cJSON *m = cJSON_GetArrayItem(msgs, i);
+        cJSON *role = cJSON_GetObjectItem(m, "role");
+        cJSON *text = cJSON_GetObjectItem(m, "text");
+        if (!cJSON_IsString(text)) text = cJSON_GetObjectItem(m, "content");
+        if (!cJSON_IsString(text)) continue;
+        chat_msg_t *dst = &s_chat[s_chat_count];
+        dst->role = cJSON_IsString(role) && !strcmp(role->valuestring, "user") ? 1 : 2;
+        char tmp[4096];
+        snprintf(tmp, sizeof tmp, "%s", text->valuestring);
+        dst->text = psram_strdup(tmp);
+        if (dst->text) s_chat_count++;
+    }
+    cJSON_Delete(root);
+}
+
+static void handle_op_done(op_t *op)
+{
+    int result = op->status >= 200 && op->status < 300 ? 0 : ERR_FAILED;
+    if (op->status == 206) result = 0;
+    if (op->kind == 3 && result == 0) parse_chat_history(op);
+    int args[3] = {EV_DONE, op->id, result};
+    /* file_read data rides EV_DONE's handler via a global the app can read:
+     * gadget.last_file. Simpler than a second callback shape. */
+    if (op->kind == 2 && s_L) {
+        lua_getglobal(s_L, "gadget");
+        if (op->data) lua_pushlstring(s_L, (const char *)op->data, op->len);
+        else lua_pushnil(s_L);
+        lua_setfield(s_L, -2, "last_file");
+        lua_pop(s_L, 1);
+    }
+    int id = op->id, kind = op->kind;
+    heap_caps_free(op->data);
+    memset(op, 0, sizeof *op);
+    if (kind == 3) {
+        int chat_args[3] = {EV_CHAT, 5, s_chat_count}; /* CHAT_CONNECTED */
+        call_lua("on_event", 3, chat_args, HOOK_CALLBACK);
+    }
+    (void)id;
+    call_lua("on_event", 3, args, HOOK_CALLBACK);
+}
+
+static void app_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        int64_t now = esp_timer_get_time();
+        int wait_ms = 100;
+        if (s_running) {
+            if (s_fps > 0) {
+                int64_t d = (s_next_frame_us - now) / 1000;
+                if (d < wait_ms) wait_ms = d < 0 ? 0 : (int)d;
+            }
+            for (int i = 0; i < MAX_TIMERS; i++) {
+                if (!s_timers[i].used) continue;
+                int64_t d = (s_timers[i].deadline_us - now) / 1000;
+                if (d < wait_ms) wait_ms = d < 0 ? 0 : (int)d;
+            }
+        }
+        msg_t m;
+        if (xQueueReceive(s_queue, &m, pdMS_TO_TICKS(wait_ms)) == pdTRUE) {
+            switch (m.kind) {
+            case MSG_RUN: {
+                bool ok = start_app(m.script, m.name, m.perms);
+                printf("@lua.run %s %s\n", ok ? "ok" : "error", ok ? s_name : s_last_exit);
+                heap_caps_free(m.script);
+                break;
+            }
+            case MSG_STOP: stop_app(m.a ? m.a : STOP_USER); break;
+            case MSG_EXIT: stop_app(m.a); break;
+            case MSG_INPUT:
+                if (s_running) {
+                    int args[3] = {m.a, m.b, m.c};
+                    call_lua("on_event", 3, args, HOOK_CALLBACK);
+                }
+                break;
+            case MSG_UI:
+                if (s_running) {
+                    object_t *rec = obj_at(m.a);
+                    if (rec && (rec->ui_events == 0 || (rec->ui_events & (unsigned)m.b))) {
+                        int args[3] = {EV_UI, m.a, m.b};
+                        call_lua("on_event", 3, args, HOOK_CALLBACK);
+                    }
+                }
+                break;
+            case MSG_OP_DONE:
+                if (s_running) handle_op_done(m.op);
+                else {
+                    heap_caps_free(m.op->data);
+                    memset(m.op, 0, sizeof *m.op);
+                }
+                break;
+            case MSG_DEV_DATA:
+                if (s_running && s_L) {
+                    lua_getglobal(s_L, "gadget");
+                    lua_newtable(s_L);
+                    for (int i = 0; i < m.n_values; i++) {
+                        lua_pushnumber(s_L, m.values[i]);
+                        lua_rawseti(s_L, -2, i + 1);
+                    }
+                    lua_setfield(s_L, -2, "last_dev");
+                    lua_pop(s_L, 1);
+                    int args[3] = {EV_DEV_DATA, m.a, m.n_values};
+                    call_lua("on_event", 3, args, HOOK_CALLBACK);
+                }
+                break;
+            case MSG_DEV_EVENT:
+                if (s_running) {
+                    int args[3] = {EV_DEV_EVENT, m.a, m.b};
+                    call_lua("on_event", 3, args, HOOK_CALLBACK);
+                }
+                break;
+            case MSG_SOUND:
+                if (s_running) {
+                    int args[3] = {EV_SOUND, m.a, m.b};
+                    call_lua("on_event", 3, args, HOOK_CALLBACK);
+                }
+                break;
+            }
+        }
+        if (s_running) {
+            now = esp_timer_get_time();
+            for (int i = 0; i < MAX_TIMERS; i++) {
+                if (!s_timers[i].used || now < s_timers[i].deadline_us) continue;
+                int id = s_timers[i].id;
+                if (s_timers[i].period_ms) s_timers[i].deadline_us = now + (int64_t)s_timers[i].period_ms * 1000;
+                else s_timers[i].used = false;
+                int args[3] = {EV_TIMER, id, 0};
+                call_lua("on_event", 3, args, HOOK_CALLBACK);
+                if (!s_running) break;
+            }
+            if (s_running && s_fps > 0 && now >= s_next_frame_us) {
+                s_next_frame_us = now + 1000000 / s_fps;
+                call_lua("on_frame", 0, NULL, HOOK_CALLBACK);
+            }
+            if (s_running && s_exit_requested) stop_app(s_exit_reason);
+        }
+    }
+}
+
+/* ---- entry points ---- */
+static void parse_manifest(const char *script, char *name, size_t name_cap, unsigned *perms)
+{
+    name[0] = '\0';
+    *perms = 0;
+    const char *line = strstr(script, "-- gadget:");
+    if (!line || line > script + 256) return;
+    const char *end = strchr(line, '\n');
+    char buf[256];
+    size_t n = end ? (size_t)(end - line) : strlen(line);
+    if (n >= sizeof buf) n = sizeof buf - 1;
+    memcpy(buf, line, n);
+    buf[n] = '\0';
+    char *p = strstr(buf, "name=");
+    if (p) {
+        p += 5;
+        size_t i = 0;
+        while (p[i] && !isspace((unsigned char)p[i]) && i + 1 < name_cap) {
+            name[i] = p[i];
+            i++;
+        }
+        name[i] = '\0';
+    }
+    if (strstr(buf, "chat.read")) *perms |= 1;
+    if (strstr(buf, "chat.send")) *perms |= 2;
+}
+
+static bool queue_run(const char *script, size_t len)
+{
+    if (!script || len == 0 || len > SCRIPT_MAX) return false;
+    char *copy = psram_alloc(len + 1);
+    if (!copy) return false;
+    memcpy(copy, script, len);
+    copy[len] = '\0';
+    msg_t m = {.kind = MSG_RUN, .script = copy};
+    parse_manifest(copy, m.name, sizeof m.name, &m.perms);
+    if (!enqueue(&m)) {
+        heap_caps_free(copy);
+        return false;
+    }
+    return true;
+}
+
+void muse_lua_apps_start(muse_lua_result_fn send_result)
+{
+    if (s_started) return;
+    s_started = true;
+    s_send_result = send_result;
+    s_queue = xQueueCreateWithCaps(32, sizeof(msg_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    xTaskCreateWithCaps(app_task, "lua_apps", 16384, NULL, 5, NULL,
+                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    ESP_LOGI(TAG, "Lua apps ready");
+}
+
+void muse_lua_apps_vm_changed(void)
+{
+    msg_t m = {.kind = MSG_STOP, .a = STOP_REPLACED};
+    enqueue(&m);
+}
+
+void muse_lua_apps_advertise(cJSON *commands)
+{
+    cJSON *run = cJSON_CreateObject();
+    cJSON_AddStringToObject(run, "description",
+                            "Runs a Lua app on the screen, replacing the face. Give `script` "
+                            "(Lua source defining on_start/on_event/on_frame/on_stop, using the "
+                            "gadget table) or `path` (a .lua file on this VM). First line may "
+                            "declare: -- gadget: name=x permissions=chat.read,chat.send");
+    cJSON *params = cJSON_CreateObject();
+    cJSON *script = cJSON_CreateObject();
+    cJSON_AddStringToObject(script, "type", "string");
+    cJSON_AddItemToObject(params, "script", script);
+    cJSON *path = cJSON_CreateObject();
+    cJSON_AddStringToObject(path, "type", "string");
+    cJSON_AddItemToObject(params, "path", path);
+    cJSON_AddItemToObject(run, "params", params);
+    cJSON_AddItemToObject(commands, "lua.run", run);
+
+    cJSON *stop = cJSON_CreateObject();
+    cJSON_AddStringToObject(stop, "description", "Stops the running Lua app.");
+    cJSON_AddItemToObject(commands, "lua.stop", stop);
+
+    cJSON *status = cJSON_CreateObject();
+    cJSON_AddStringToObject(status, "description", "The running Lua app, its memory and log tail.");
+    cJSON_AddItemToObject(commands, "lua.status", status);
+}
+
+bool muse_lua_apps_handles(const char *command)
+{
+    return !strcmp(command, "lua.run") || !strcmp(command, "lua.stop") ||
+           !strcmp(command, "lua.status");
+}
+
+static cJSON *result_ok(void)
+{
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddBoolToObject(r, "ok", true);
+    return r;
+}
+static cJSON *result_err(const char *msg)
+{
+    cJSON *r = cJSON_CreateObject();
+    cJSON_AddBoolToObject(r, "ok", false);
+    cJSON_AddStringToObject(r, "error", msg);
+    return r;
+}
+
+/* lua.run {path}: fetch the .lua file from the VM, then queue it. Runs on a
+ * short-lived task so the command can answer at once with _async. */
+typedef struct {
+    char *path;
+    char *request_id;
+    uint64_t generation;
+    uint8_t *data;
+    size_t len, cap;
+    int status;
+    bool done;
+} fetch_t;
+static void fetch_cb(void *ctx, int status, const uint8_t *data, size_t len, bool end)
+{
+    fetch_t *f = ctx;
+    if (status > 0) f->status = status;
+    if (data && len && f->len + len <= SCRIPT_MAX) {
+        if (f->len + len + 1 > f->cap) {
+            size_t cap = (f->len + len + 1) * 2;
+            uint8_t *p = heap_caps_realloc(f->data, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (p) { f->data = p; f->cap = cap; }
+        }
+        if (f->data && f->len + len + 1 <= f->cap) {
+            memcpy(f->data + f->len, data, len);
+            f->len += len;
+        }
+    }
+    if (end) f->done = true;
+}
+static void fetch_task(void *arg)
+{
+    fetch_t *f = arg;
+    char full[300];
+    snprintf(full, sizeof full, "/fs/raw/%s", f->path[0] == '/' ? f->path + 1 : f->path);
+    int64_t id = muse_link_req_ready() ? muse_link_req_open("GET", full, NULL, true, fetch_cb, f) : -1;
+    if (id >= 0) {
+        for (int i = 0; i < 200 && !f->done; i++) vTaskDelay(pdMS_TO_TICKS(50));
+        if (!f->done) muse_link_req_cancel(id);
+    }
+    bool ok = f->done && f->status >= 200 && f->status < 300 && f->data &&
+              queue_run((const char *)f->data, f->len);
+    if (s_send_result && f->request_id)
+        s_send_result(f->generation, f->request_id,
+                      ok ? result_ok() : result_err("could not fetch or run the Lua file"));
+    heap_caps_free(f->data);
+    heap_caps_free(f->path);
+    heap_caps_free(f->request_id);
+    heap_caps_free(f);
+    vTaskDeleteWithCaps(NULL);
+}
+
+cJSON *muse_lua_apps_command(const char *command, cJSON *params, const char *request_id,
+                             uint64_t session_generation)
+{
+    if (!strcmp(command, "lua.stop")) {
+        msg_t m = {.kind = MSG_STOP, .a = STOP_USER};
+        enqueue(&m);
+        return result_ok();
+    }
+    if (!strcmp(command, "lua.status")) {
+        cJSON *r = result_ok();
+        cJSON_AddBoolToObject(r, "running", s_status_running);
+        cJSON_AddStringToObject(r, "name", s_status_running ? s_status_name : "");
+        cJSON_AddNumberToObject(r, "mem_used", (double)s_status_mem);
+        cJSON_AddStringToObject(r, "last_exit", s_last_exit);
+        cJSON_AddStringToObject(r, "log", s_log_tail);
+        return r;
+    }
+    /* lua.run */
+    cJSON *script = params ? cJSON_GetObjectItem(params, "script") : NULL;
+    cJSON *path = params ? cJSON_GetObjectItem(params, "path") : NULL;
+    if (cJSON_IsString(script)) {
+        return queue_run(script->valuestring, strlen(script->valuestring))
+                   ? result_ok()
+                   : result_err("script empty or too large");
+    }
+    if (cJSON_IsString(path)) {
+        fetch_t *f = psram_alloc(sizeof *f);
+        if (!f) return result_err("no memory");
+        memset(f, 0, sizeof *f);
+        f->path = psram_strdup(path->valuestring);
+        f->request_id = request_id ? psram_strdup(request_id) : NULL;
+        f->generation = session_generation;
+        if (!f->path || xTaskCreateWithCaps(fetch_task, "lua_fetch", 8192, f, 5, NULL,
+                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+            heap_caps_free(f->path);
+            heap_caps_free(f->request_id);
+            heap_caps_free(f);
+            return result_err("no memory");
+        }
+        cJSON *r = cJSON_CreateObject();
+        cJSON_AddBoolToObject(r, "_async", true);
+        return r;
+    }
+    return result_err("give script or path");
+}
+
+/* ---- console bench ---- */
+static char *s_console_buf;
+static size_t s_console_len, s_console_cap;
+static const char b64tab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+static bool console_append_b64(const char *s)
+{
+    size_t n = strlen(s);
+    if (s_console_len + n * 3 / 4 + 4 > SCRIPT_MAX) return false;
+    if (s_console_len + n * 3 / 4 + 4 > s_console_cap) {
+        size_t cap = (s_console_len + n * 3 / 4 + 4) * 2;
+        char *p = heap_caps_realloc(s_console_buf, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!p) return false;
+        s_console_buf = p;
+        s_console_cap = cap;
+    }
+    int val = 0, bits = -8;
+    for (size_t i = 0; i < n; i++) {
+        const char *hit = strchr(b64tab, s[i]);
+        if (!hit) continue;
+        val = (val << 6) | (int)(hit - b64tab);
+        bits += 6;
+        if (bits >= 0) {
+            s_console_buf[s_console_len++] = (char)((val >> bits) & 0xFF);
+            bits -= 8;
+        }
+    }
+    s_console_buf[s_console_len] = '\0';
+    return true;
+}
+
+bool muse_lua_apps_console(const char *line)
+{
+    if (!strcmp(line, "lua.begin")) {
+        s_console_len = 0;
+        if (s_console_buf) s_console_buf[0] = '\0';
+        printf("@lua.begin ok\n");
+        return true;
+    }
+    if (!strncmp(line, "lua+=", 5)) {
+        printf("@lua+= %s %u\n", console_append_b64(line + 5) ? "ok" : "error",
+               (unsigned)s_console_len);
+        return true;
+    }
+    if (!strncmp(line, "lua=", 4)) {
+        bool ok = console_append_b64(line + 4) && queue_run(s_console_buf, s_console_len);
+        printf("@lua %s %u\n", ok ? "queued" : "error", (unsigned)s_console_len);
+        s_console_len = 0;
+        return true;
+    }
+    if (!strcmp(line, "lua.stop")) {
+        msg_t m = {.kind = MSG_STOP, .a = STOP_USER};
+        enqueue(&m);
+        printf("@lua.stop ok\n");
+        return true;
+    }
+    if (!strcmp(line, "lua.status")) {
+        printf("@lua.status running=%d name=%s mem=%u last_exit=%s\n",
+               s_status_running ? 1 : 0, s_status_running ? s_status_name : "-",
+               (unsigned)s_status_mem, s_last_exit);
+        return true;
+    }
+    if (!strncmp(line, "lua.event=", 10)) {
+        int type = 0, a = 0, b = 0;
+        sscanf(line + 10, "%d,%d,%d", &type, &a, &b);
+        msg_t m = {.kind = MSG_INPUT, .a = type, .b = a, .c = b};
+        enqueue(&m);
+        printf("@lua.event ok\n");
+        return true;
+    }
+    return false;
+}
+
+/* ---- ui_style / animate / chart / misc (added for the sample apps) ---- */
+#define MAX_STYLES 32
+static int f_ui_style(lua_State *L)
+{
+    /* ui_style(obj, part, prop, value) == ui_set(obj, prop, value, part) */
+    lua_pushinteger(L, li(L, 1));
+    lua_pushinteger(L, li(L, 3));
+    lua_pushinteger(L, li(L, 4));
+    lua_pushinteger(L, li(L, 2));
+    lua_replace(L, 1);
+    lua_replace(L, 2);
+    lua_replace(L, 3);
+    lua_replace(L, 4);
+    return f_ui_set(L);
+}
+static int f_ui_style_create(lua_State *L)
+{
+    for (int i = 0; i < MAX_STYLES; i++) {
+        if (!s_styles[i]) {
+            s_styles[i] = psram_alloc(sizeof(lv_style_t));
+            if (!s_styles[i]) return ret_i(L, ERR_NO_MEMORY);
+            lv_style_init(s_styles[i]);
+            return ret_i(L, i + 1);
+        }
+    }
+    return ret_i(L, ERR_LIMIT);
+}
+static int f_ui_style_set(lua_State *L)
+{
+    int id = li(L, 1), prop = li(L, 2), v = li(L, 3);
+    if (id < 1 || id > MAX_STYLES || !s_styles[id - 1]) return ret_i(L, ERR_HANDLE);
+    lv_style_t *s = s_styles[id - 1];
+    switch (prop) {
+    case 100: lv_style_set_bg_color(s, lv_color_hex(v)); lv_style_set_bg_opa(s, LV_OPA_COVER); break;
+    case 101: lv_style_set_bg_opa(s, (lv_opa_t)v); break;
+    case 104: lv_style_set_border_color(s, lv_color_hex(v)); break;
+    case 105: lv_style_set_border_width(s, v); break;
+    case 117: lv_style_set_radius(s, v); break;
+    case 118: lv_style_set_pad_all(s, v); break;
+    case 123: lv_style_set_pad_row(s, v); break;
+    case 124: lv_style_set_pad_column(s, v); break;
+    case 125: lv_style_set_text_color(s, lv_color_hex(v)); break;
+    case 127: lv_style_set_text_font(s, font_for(v)); break;
+    case 128: lv_style_set_text_align(s, (lv_text_align_t)v); break;
+    case 132: lv_style_set_line_color(s, lv_color_hex(v)); break;
+    case 133: lv_style_set_line_width(s, v); break;
+    case 138: lv_style_set_arc_color(s, lv_color_hex(v)); break;
+    case 139: lv_style_set_arc_width(s, v); break;
+    case 145: lv_style_set_opa(s, (lv_opa_t)v); break;
+    default: return ret_i(L, ERR_UNSUPPORTED);
+    }
+    return ret_i(L, 0);
+}
+static int f_ui_style_add(lua_State *L)
+{
+    int id = li(L, 2);
+    if (id < 1 || id > MAX_STYLES || !s_styles[id - 1]) return ret_i(L, ERR_HANDLE);
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(li(L, 1));
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    lv_obj_add_style(o, s_styles[id - 1], (lv_style_selector_t)li(L, 3));
+    muse_app_view_unlock();
+    return ret_i(L, 0);
+}
+typedef struct { lv_obj_t *obj; int prop; } anim_ctx_t;
+static void anim_exec(void *var, int32_t v)
+{
+    anim_ctx_t *ctx = var;
+    if (!lv_obj_is_valid(ctx->obj)) return;
+    if (ctx->prop == 145) lv_obj_set_style_opa(ctx->obj, (lv_opa_t)v, 0);
+    else if (ctx->prop == 1) lv_obj_set_x(ctx->obj, v);
+    else if (ctx->prop == 2) lv_obj_set_y(ctx->obj, v);
+    else if (ctx->prop == 3) lv_obj_set_width(ctx->obj, v);
+    else if (ctx->prop == 4) lv_obj_set_height(ctx->obj, v);
+    else if (ctx->prop == 150) lv_obj_set_style_translate_x(ctx->obj, v, 0);
+    else if (ctx->prop == 151) lv_obj_set_style_translate_y(ctx->obj, v, 0);
+    else if (ctx->prop == 202) lv_arc_set_value(ctx->obj, v);
+}
+static int f_ui_animate(lua_State *L)
+{
+    int h = li(L, 1), prop = li(L, 2), to = li(L, 3), ms = li(L, 4), easing = li(L, 5);
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(h);
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    int from = prop == 145 ? lv_obj_get_style_opa(o, 0) : prop == 1 ? lv_obj_get_x(o)
+             : prop == 2 ? lv_obj_get_y(o) : prop == 3 ? lv_obj_get_width(o)
+             : prop == 4 ? lv_obj_get_height(o) : prop == 202 ? lv_arc_get_value(o) : 0;
+    anim_ctx_t *ctx = psram_alloc(sizeof *ctx);
+    if (!ctx) { muse_app_view_unlock(); return ret_i(L, ERR_NO_MEMORY); }
+    ctx->obj = o;
+    ctx->prop = prop;
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, ctx);
+    lv_anim_set_values(&a, from, to);
+    lv_anim_set_duration(&a, (uint32_t)ms);
+    if (easing & 256) lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    if (easing & 512) lv_anim_set_reverse_duration(&a, (uint32_t)ms);
+    lv_anim_set_exec_cb(&a, anim_exec);
+    lv_anim_start(&a);
+    muse_app_view_unlock();
+    return ret_i(L, 0);
+}
+static int f_ui_animate_stop(lua_State *L)
+{
+    (void)L;
+    return ret_i(L, 0); /* animations end with the app view; stopping is a no-op for now */
+}
+static int f_ui_scroll_to_view(lua_State *L)
+{
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(li(L, 1));
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    lv_obj_scroll_to_view(o, li(L, 2) ? LV_ANIM_ON : LV_ANIM_OFF);
+    muse_app_view_unlock();
+    return ret_i(L, 0);
+}
+#define MAX_SERIES 8
+static int f_ui_chart_series(lua_State *L)
+{
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(li(L, 1));
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    for (int i = 0; i < MAX_SERIES; i++) {
+        if (!s_series[i]) {
+            s_series[i] = lv_chart_add_series(o, lv_color_hex(li(L, 2)), LV_CHART_AXIS_PRIMARY_Y);
+            muse_app_view_unlock();
+            return ret_i(L, s_series[i] ? i + 1 : ERR_NO_MEMORY);
+        }
+    }
+    muse_app_view_unlock();
+    return ret_i(L, ERR_LIMIT);
+}
+static int f_ui_chart_push(lua_State *L)
+{
+    int id = li(L, 2);
+    if (id < 1 || id > MAX_SERIES || !s_series[id - 1]) return ret_i(L, ERR_HANDLE);
+    muse_app_view_lock();
+    lv_obj_t *o = lv_at(li(L, 1));
+    if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    lv_chart_set_next_value(o, s_series[id - 1], li(L, 3));
+    muse_app_view_unlock();
+    return ret_i(L, 0);
+}
+static int f_cv_rect_style(lua_State *L)
+{
+    /* cv_rect_style(canvas,x,y,w,h,style): fill with the style's bg color if set */
+    int id = li(L, 6);
+    (void)id;
+    lua_pushinteger(L, 0x5FA87D);
+    lua_replace(L, 7);
+    lua_pushinteger(L, 0);
+    lua_replace(L, 6);
+    return f_cv_rect(L);
+}
+static int f_dev_field(lua_State *L)
+{
+    const capability_t *d = capabilities_registry_at(li(L, 1));
+    const char *name = luaL_checkstring(L, 2);
+    if (!d) return ret_i(L, ERR_NOT_FOUND);
+    for (int i = 0; i < d->n_fields; i++)
+        if (!strcmp(d->fields[i].name, name)) return ret_i(L, i);
+    return ret_i(L, ERR_NOT_FOUND);
+}
+static int f_dev_take(lua_State *L)
+{
+    /* Streamed readings arrive as EV_DEV_DATA + gadget.last_dev; take = read now. */
+    return f_dev_read(L);
+}
+static int f_dev_action(lua_State *L)
+{
+    const capability_t *d = capabilities_registry_at(li(L, 1));
+    const char *name = luaL_checkstring(L, 2);
+    if (!d) return ret_i(L, ERR_NOT_FOUND);
+    for (int i = 0; i < d->n_actions; i++)
+        if (!strcmp(d->actions[i].name, name)) return ret_i(L, i);
+    return ret_i(L, ERR_NOT_FOUND);
+}
+static int f_dev_event(lua_State *L)
+{
+    const capability_t *d = capabilities_registry_at(li(L, 1));
+    const char *name = luaL_checkstring(L, 2);
+    if (!d) return ret_i(L, ERR_NOT_FOUND);
+    for (int i = 0; i < d->n_events; i++)
+        if (!strcmp(d->events[i], name)) return ret_i(L, i);
+    return ret_i(L, ERR_NOT_FOUND);
+}
