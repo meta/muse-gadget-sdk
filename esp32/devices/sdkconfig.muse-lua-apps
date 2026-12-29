@@ -1,0 +1,3 @@
+# Lua apps (lua.run), for any board with the full UI and PSRAM:
+#   MUSE_LUA_APPS=1 tools/muse/board.sh build|flash <board>
+CONFIG_MUSE_LUA_APPS=y

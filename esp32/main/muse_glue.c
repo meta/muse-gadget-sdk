@@ -59,6 +59,9 @@
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
 #endif
+#if CONFIG_MUSE_LUA_APPS
+#include "muse_lua_apps.h"
+#endif
 #if CONFIG_CAPABILITIES_REGISTRY
 #include "board_capabilities.h"
 #endif
@@ -976,7 +979,7 @@ static void safe_wifi_task(void *arg) {
 }
 #endif
 
-#if CONFIG_MUSE_WASM_APPS || CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_WASM_APPS || CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_LUA_APPS
 // The console's lines: the gadget's own (glue_console_command, which ends
 // with the SDK token's), then avatar sync's and the app loader (muse_apps.h).
 static bool console_line(const char *line) {
@@ -986,6 +989,9 @@ static bool console_line(const char *line) {
 #endif
 #if CONFIG_MUSE_WASM_APPS
     if (muse_apps_console(line)) return true;
+#endif
+#if CONFIG_MUSE_LUA_APPS
+    if (muse_lua_apps_console(line)) return true;
 #endif
     return false;
 }
@@ -1013,10 +1019,13 @@ void muse_glue_start(void) {
     muse_input_power_init();
     s_ready = xEventGroupCreate();
     muse_link_register(&s_ops);
-#if CONFIG_MUSE_WASM_APPS || CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_WASM_APPS || CONFIG_MUSE_AVATAR_SYNC || CONFIG_MUSE_LUA_APPS
     muse_input_set_console_hook(console_line);
 #if CONFIG_MUSE_WASM_APPS
     muse_apps_start(noise_ctrl_send_command_result);
+#endif
+#if CONFIG_MUSE_LUA_APPS
+    muse_lua_apps_start(noise_ctrl_send_command_result);
 #endif
 #else
     muse_input_set_console_hook(glue_console_command);

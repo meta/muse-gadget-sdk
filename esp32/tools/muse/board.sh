@@ -209,6 +209,9 @@ fi
 if [ -n "${MUSE_APPS:-}" ]; then
     B=$B-apps; defaults="$defaults;devices/sdkconfig.muse-apps"
 fi
+if [ -n "${MUSE_LUA_APPS:-}" ]; then
+    B=$B-lua-apps; defaults="$defaults;devices/sdkconfig.muse-lua-apps"
+fi
 if [ -n "${MUSE_CJK:-}" ]; then
     B=$B-cjk; defaults="$defaults;devices/sdkconfig.muse-cjk"
 fi

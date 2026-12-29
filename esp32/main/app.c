@@ -57,6 +57,9 @@
 #if CONFIG_MUSE_WASM_APPS
 #include "muse_apps.h"
 #endif
+#if CONFIG_MUSE_LUA_APPS
+#include "muse_lua_apps.h"
+#endif
 #include "token_fp.h"
 #include "config_store.h"
 #include "owner_data.h"
@@ -5207,6 +5210,11 @@ static cJSON *on_ws_command(
 #if CONFIG_MUSE_WASM_APPS
     if (muse_apps_handles(command)) {
         return muse_apps_command(command, params, request_id, session_generation);
+    }
+#endif
+#if CONFIG_MUSE_LUA_APPS
+    if (muse_lua_apps_handles(command)) {
+        return muse_lua_apps_command(command, params, request_id, session_generation);
     }
 #endif
 #if CONFIG_HOMEHUB_DISPLAY_COMMANDS
