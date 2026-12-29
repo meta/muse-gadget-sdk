@@ -1,5 +1,5 @@
 -- gadget: name=snake
--- Swipe to steer (or tap a side of the board). Eat, grow, don't bite
+-- Swipe to steer. Eat, grow, don't bite
 -- yourself, and don't hit the walls. Aux (right) button pauses and shows
 -- the speed bar (levels 1-7); aux again or Resume hides it and resumes.
 local g = gadget
@@ -49,7 +49,6 @@ local function draw_all()
   draw_walls()
   draw_food()
   for _, s in ipairs(snake) do draw_cell(s[1], s[2], BODY) end
-  g.cv_present(canvas)
   draw_score()
 end
 local function reset()
@@ -96,7 +95,6 @@ function on_start()
   canvas = g.ui_create(g.W_CANVAS, g.UI_ROOT)
   g.ui_set(canvas, g.P_WIDTH, N * CELL); g.ui_set(canvas, g.P_HEIGHT, N * CELL)
   g.ui_align(canvas, g.ALIGN_CENTER, 0, 8)
-  g.cv_double_buffer(canvas, 1)  -- draw to back, cv_present flips
   score_label = g.ui_create(g.W_LABEL, g.UI_ROOT)
   g.ui_set(score_label, g.P_TEXT_FONT, g.FONT_20)
   g.ui_set(score_label, g.P_TEXT_COLOR, 0xD8D5CC)
@@ -158,14 +156,12 @@ local function step()
     place_food()
     draw_cell(head[1], head[2], BODY)  -- over the eaten food
     draw_food()
-    g.cv_present(canvas)
-    draw_score()
+      draw_score()
     g.sys_log(string.format("snake: eat score=%d head=%d,%d", score, head[1], head[2]))
   else
     local tail = table.remove(snake)
     erase_cell(tail[1], tail[2])
     draw_cell(head[1], head[2], BODY)
-    g.cv_present(canvas)  -- sync copy keeps back == presented frame
   end
 end
 local function steer(dx, dy)
@@ -183,29 +179,21 @@ function on_event(ev, a, b)
   elseif ev == g.EV_BUTTON and a == g.BUTTON_SECONDARY and b == g.BTN_DOWN then
     set_paused(not paused)
   elseif paused then
-    -- swallow steering touches/gestures while the speed bar is up
+    -- swallow steering touches while the speed bar is up
   elseif ev == g.EV_TOUCH_DOWN then
     touch_x, touch_y = a, b
-    if not alive then reset() end
   elseif ev == g.EV_TOUCH_UP and touch_x then
     local dx, dy = a - touch_x, b - touch_y
     if math.abs(dx) < 24 and math.abs(dy) < 24 then
-      local w, h = g.sys_info(g.INFO_SCREEN_WIDTH), g.sys_info(g.INFO_SCREEN_HEIGHT)
-      if math.abs(a - w / 2) > math.abs(b - h / 2) then
-        steer(a > w / 2 and 1 or -1, 0)
+      if not alive then reset() end  -- tap only retries when dead
+    elseif alive then  -- swipe only steering
+      if math.abs(dx) > math.abs(dy) then
+        steer(dx > 0 and 1 or -1, 0)
       else
-        steer(0, b > h / 2 and 1 or -1)
+        steer(0, dy > 0 and 1 or -1)
       end
-    elseif math.abs(dx) > math.abs(dy) then
-      steer(dx > 0 and 1 or -1, 0)
-    else
-      steer(0, dy > 0 and 1 or -1)
     end
     touch_x = nil
-  elseif ev == g.EV_GESTURE then
-    local dirs = {[1] = {-1, 0}, [2] = {1, 0}, [3] = {0, -1}, [4] = {0, 1}}
-    local d = dirs[a]
-    if d then steer(d[1], d[2]) end
   elseif ev == g.EV_BUTTON and b == g.BTN_DOWN then
     if not alive then reset() end
   end

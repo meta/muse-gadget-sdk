@@ -41,4 +41,4 @@ Differences from WASM apps, deliberate for now:
 
 Examples in `examples/`: hello, stopwatch, timer, chat, dashboard,
 whoopie, canvas_effects, orientation_test (migrated from the WASM
-examples), snake.
+examples), snake, shmup (IMU-controlled shoot-em-up; needs the QMI8658 devices).
