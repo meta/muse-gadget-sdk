@@ -29,6 +29,12 @@ if(NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 include(FetchContent)
+# DOWNLOAD_EXTRACT_TIMESTAMP needs CMake 3.24+; pass it only there so
+# older CMake still configures and newer CMake stays warning-free.
+set(_muse_extract_timestamp "")
+if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.24")
+    set(_muse_extract_timestamp DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+endif()
 find_package(Threads REQUIRED)
 
 set(CMAKE_C_STANDARD 11)
@@ -93,6 +99,7 @@ if(NOT MUSE_SIM_SDL_TARGET)
         SDL2
         URL "https://github.com/libsdl-org/SDL/archive/refs/tags/release-${MUSE_SIM_SDL_FETCH_VERSION}.tar.gz"
         URL_HASH "SHA256=03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b"
+        ${_muse_extract_timestamp}
     )
     FetchContent_MakeAvailable(SDL2)
     set(MUSE_SIM_SDL_TARGET SDL2::SDL2-static)
@@ -168,6 +175,7 @@ else()
         lvgl
         URL "https://github.com/lvgl/lvgl/archive/refs/tags/v${MUSE_SIM_LVGL_VERSION}.tar.gz"
         URL_HASH "SHA256=b20ee3acc1bba13c62d854f9ebd62e4c51e0b443b1e0225892e86442defa84df"
+        ${_muse_extract_timestamp}
     )
     FetchContent_MakeAvailable(lvgl)
     set(MUSE_SIM_LVGL_TARGET lvgl::lvgl)
