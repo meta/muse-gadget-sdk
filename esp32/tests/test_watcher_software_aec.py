@@ -59,14 +59,14 @@ class WatcherSoftwareAecTest(unittest.TestCase):
         # A board overlay sets a target; this one is stacked on the Watcher's, so it sets none.
         self.assertNotIn("CONFIG_IDF_TARGET", overlay)
 
-    def test_it_is_opt_in_and_only_this_overlay_enables_it(self):
+    def test_it_is_opt_in_and_only_allowed_overlays_enable_it(self):
         kconfig = read("components", "muse", "Kconfig")
         block = kconfig[kconfig.index("config MUSE_VOICE_SOFTWARE_AEC") :]
         block = block[: block.index("help")]
         self.assertIn("default n", block)
         enabling = sorted(p.name for p in (ROOT / "devices").glob("sdkconfig.*")
                           if value(p.read_text(), "MUSE_VOICE_SOFTWARE_AEC") == "y")
-        self.assertEqual(enabling, ["sdkconfig.muse-sensecap-watcher-aec"])
+        self.assertEqual(enabling, ["sdkconfig.muse-sensecap-watcher-aec", "sdkconfig.pam-puck"])
         for defaults in ROOT.glob("sdkconfig.defaults*"):
             self.assertNotIn("CONFIG_MUSE_VOICE_SOFTWARE_AEC", defaults.read_text())
 
