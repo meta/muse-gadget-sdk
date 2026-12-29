@@ -198,12 +198,13 @@ static void run_samples(int n) {
     int target = data_reads + n, guard = 0;
     while (data_reads < target) { run(1); CHECK(++guard < 4 * n + 20); }
 }
-/* Until a second has passed. */
-static void run_second(void) {
-    int64_t target = clock_us + 1000000;
+/* Until us of fake time have passed. */
+static void run_for(int64_t us) {
+    int64_t target = clock_us + us;
     int guard = 0;
     while (clock_us < target) { run(1); CHECK(++guard < 1000); }
 }
+static void run_second(void) { run_for(1000000); }
 
 /* ---- The registry ---- */
 static int pushes[DEV_N], events[DEV_N][9];
@@ -420,6 +421,24 @@ int main(int argc, char **argv) {
         CHECK(pushes[DEV_ACCEL] == a + 5 && pushes[DEV_GYRO] == g + 5);
         return 0;
     }
+    if (!strcmp(mode, "rate_change")) {
+        /* Accel open at 1 Hz while gyro, also open, changes its rate every
+         * 500 ms (dev_open again on an open device): accel keeps its pace. */
+        CHECK(qmi8658_device_register(&plain));
+        chip(0, 0, 1, 0, 0, 0);
+        CHECK(!start(DEV_ACCEL, 1) && !start(DEV_GYRO, 25));
+        run_samples(1);
+        int a = pushes[DEV_ACCEL], g[8];
+        for (int k = 0; k < 8; k++) {
+            CHECK(!start(DEV_GYRO, k % 2 ? 25 : 50));
+            int before = pushes[DEV_GYRO];
+            run_for(500000);
+            g[k] = pushes[DEV_GYRO] - before;
+        }
+        CHECK(pushes[DEV_ACCEL] - a >= 3 && pushes[DEV_ACCEL] - a <= 5);
+        for (int k = 0; k < 8; k += 2) CHECK(g[k] > g[k + 1] * 3 / 2);   /* and gyro follows its rates */
+        return 0;
+    }
     if (!strcmp(mode, "bus_error")) {
         /* Reads failing on the bus while a device is open: polled at the
          * chip's rate, not retried as fast as a sample not yet ready. */
@@ -462,7 +481,7 @@ int main(int argc, char **argv) {
 '''
 
 MODES = ('lifecycle', 'reopen_orientation', 'reopen_accel', 'switch_off', 'start_fail_off', 'boot_off',
-         'boot_off_retry', 'idle', 'read_open', 'drdy', 'bus_error', 'register')
+         'boot_off_retry', 'idle', 'read_open', 'drdy', 'rate_change', 'bus_error', 'register')
 
 
 class Qmi8658DeviceTest(unittest.TestCase):

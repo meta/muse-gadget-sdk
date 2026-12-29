@@ -211,10 +211,14 @@ static TickType_t chip_idle(void)
 }
 
 /* A device opened since the last look starts afresh: accel with no gesture
- * pending, orientation levelled again with yaw at zero. */
+ * pending, orientation levelled again with yaw at zero. Only a device whose
+ * subscription or rate changed starts its thinning again; the others keep
+ * their pace. */
 static void apply(const want_t *w)
 {
     for (int i = 0; i < DEV_N; i++) {
+        if (w->on[i] != s.applied.on[i] || w->epoch[i] != s.applied.epoch[i] || w->rate[i] != s.applied.rate[i])
+            s.phase[i] = 0;
         if (!w->on[i] || (s.applied.on[i] && w->epoch[i] == s.applied.epoch[i])) continue;
         if (i == DEV_ACCEL) imu_events_init(&s.events);
         if (i == DEV_ORIENTATION) {
@@ -223,7 +227,6 @@ static void apply(const want_t *w)
             memset(s.bias, 0, sizeof(s.bias));
         }
     }
-    memset(s.phase, 0, sizeof(s.phase));
     s.applied = *w;
 }
 
