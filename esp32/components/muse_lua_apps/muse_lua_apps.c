@@ -2238,6 +2238,205 @@ static void store_answer(store_req_t *r, bool ok, const char *what, const char *
     }
 }
 
+/* Lua source minifier for install-time storage.
+ *
+ * Token-aware, single pass, output never longer than input (+1 for NUL):
+ *  - line/long comments stripped, EXCEPT a leading "-- gadget:" manifest
+ *    line, which is kept verbatim (name/permissions are parsed from it)
+ *  - short strings ('...' "..." with backslash escapes) and long strings
+ *    ([[..]] [=[..]=]) copied byte-for-byte
+ *  - whitespace collapsed; a single space is emitted only where removing
+ *    it would merge tokens: name/number adjacency, "- -" (would start a
+ *    comment), ". ." / digit-dot (would form .. or a malformed number),
+ *    "[ [" (would start a long string)
+ * Returns new length, or (size_t)-1 on unterminated string/comment
+ * (caller should then store the original source unchanged).
+ */
+
+static bool is_name_char(char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_';
+}
+static bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+/* If s[i..] opens a long bracket "[=*[", return level+1 and set *body to
+ * the index just past it; else return 0. */
+static int long_bracket_open(const char *s, size_t len, size_t i, size_t *body)
+{
+    if (i >= len || s[i] != '[') return 0;
+    size_t j = i + 1;
+    while (j < len && s[j] == '=') j++;
+    if (j < len && s[j] == '[') {
+        *body = j + 1;
+        return (int)(j - i); /* level = j-i-1, stored +1 */
+    }
+    return 0;
+}
+
+/* Index just past the matching "]=*]" for level+1, or len+1 if absent. */
+static size_t long_bracket_close(const char *s, size_t len, size_t i, int level1)
+{
+    int level = level1 - 1;
+    for (; i < len; i++) {
+        if (s[i] != ']') continue;
+        size_t j = i + 1;
+        int eq = 0;
+        while (j < len && s[j] == '=') { j++; eq++; }
+        if (eq == level && j < len && s[j] == ']') return j + 1;
+    }
+    return len + 1;
+}
+
+static bool needs_space(char prev, char next)
+{
+    if (!prev) return false;
+    if (is_name_char(prev) && is_name_char(next)) return true;
+    if (prev == '-' && next == '-') return true;   /* -- comment */
+    if (prev == '.' && next == '.') return true;   /* .. concat */
+    if (is_digit(prev) && next == '.') return true;/* 1 ..x / 1.5 */
+    if (prev == '.' && is_digit(next)) return true;/* x. .5 style */
+    if (prev == '[' && next == '[') return true;   /* long string */
+    if (prev == '[' && next == '=') return true;   /* [=[ long string */
+    return false;
+}
+
+static size_t lua_minify(char *buf, size_t len)
+{
+    size_t r = 0, w = 0;
+    char prev = 0; /* last emitted char */
+
+    /* Keep a leading manifest line verbatim. */
+    if (len >= 10 && !strncmp(buf, "-- gadget:", 10)) {
+        while (r < len && buf[r] != '\n') buf[w++] = buf[r++];
+        if (r < len) { buf[w++] = '\n'; r++; }
+        prev = '\n';
+    }
+
+    while (r < len) {
+        char c = buf[r];
+
+        /* whitespace: skip (space re-added only if token merge) */
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n' ||
+            c == '\f' || c == '\v') {
+            r++;
+            continue;
+        }
+
+        /* manifest comment anywhere: keep verbatim */
+        if (c == '-' && r + 10 <= len && !strncmp(buf + r, "-- gadget:", 10)) {
+            if (w && prev != '\n') buf[w++] = '\n';
+            while (r < len && buf[r] != '\n') buf[w++] = buf[r++];
+            buf[w++] = '\n';
+            prev = '\n';
+            continue;
+        }
+
+        /* comments */
+        if (c == '-' && r + 1 < len && buf[r + 1] == '-') {
+            size_t body;
+            int lvl = long_bracket_open(buf, len, r + 2, &body);
+            if (lvl) {
+                size_t end = long_bracket_close(buf, len, body, lvl);
+                if (end > len) return (size_t)-1;
+                r = end;
+            } else {
+                while (r < len && buf[r] != '\n') r++;
+            }
+            continue;
+        }
+
+        /* token start: decide separating space by its first char */
+        if (needs_space(prev, c)) buf[w++] = ' ';
+
+        /* short string: copy verbatim incl. escapes */
+        if (c == '"' || c == '\'') {
+            char quote = c;
+            buf[w++] = buf[r++];
+            bool closed = false;
+            while (r < len) {
+                char d = buf[r];
+                buf[w++] = buf[r++];
+                if (d == '\\' && r < len) { buf[w++] = buf[r++]; continue; }
+                if (d == quote) { closed = true; break; }
+                if (d == '\n') break; /* unterminated in Lua */
+            }
+            if (!closed) return (size_t)-1;
+            prev = quote;
+            continue;
+        }
+
+        /* long string: copy verbatim */
+        {
+            size_t body;
+            int lvl = (c == '[') ? long_bracket_open(buf, len, r, &body) : 0;
+            if (lvl) {
+                size_t end = long_bracket_close(buf, len, body, lvl);
+                if (end > len) return (size_t)-1;
+                while (r < end) buf[w++] = buf[r++];
+                prev = ']';
+                continue;
+            }
+        }
+
+        /* name / keyword / number: copy run of name chars and dots in
+         * numbers (1.5, 0x1F, 1e-3 handled: '-' after e stays attached
+         * only inside the run check below) */
+        if (is_name_char(c)) {
+            bool number = is_digit(c);
+            while (r < len && is_name_char(buf[r])) {
+                char d = buf[r];
+                buf[w++] = buf[r++];
+                /* exponent sign: 1e-3 / 1E+3 / 0x1p-2 */
+                if (number && (d == 'e' || d == 'E' || d == 'p' || d == 'P') &&
+                    r < len && (buf[r] == '-' || buf[r] == '+'))
+                    buf[w++] = buf[r++];
+            }
+            /* fraction: 1.5 / 1. (but not 1..2 concat) */
+            if (number && r < len && buf[r] == '.' &&
+                !(r + 1 < len && buf[r + 1] == '.')) {
+                buf[w++] = buf[r++];
+                while (r < len && is_name_char(buf[r])) {
+                    char d = buf[r];
+                    buf[w++] = buf[r++];
+                    if ((d == 'e' || d == 'E' || d == 'p' || d == 'P') &&
+                        r < len && (buf[r] == '-' || buf[r] == '+'))
+                        buf[w++] = buf[r++];
+                }
+            }
+            prev = buf[w - 1];
+            continue;
+        }
+
+        /* operators / punctuation: longest match so ".." "..." "//"
+         * "==" "~=" "<=" ">=" "::" "<<" ">>" stay single tokens */
+        {
+            static const char *const ops3[] = {"...", NULL};
+            static const char *const ops2[] = {
+                "..", "//", "==", "~=", "<=", ">=", "::", "<<", ">>", NULL
+            };
+            size_t take = 1;
+            for (int i = 0; ops3[i]; i++)
+                if (r + 3 <= len && !strncmp(buf + r, ops3[i], 3)) take = 3;
+            if (take == 1)
+                for (int i = 0; ops2[i]; i++)
+                    if (r + 2 <= len && !strncmp(buf + r, ops2[i], 2)) take = 2;
+            /* a '.' starting a number (.5): keep digits attached */
+            if (c == '.' && r + 1 < len && is_digit(buf[r + 1])) {
+                buf[w++] = buf[r++];
+                while (r < len && is_name_char(buf[r])) buf[w++] = buf[r++];
+                prev = buf[w - 1];
+                continue;
+            }
+            while (take--) buf[w++] = buf[r++];
+            prev = buf[w - 1];
+            continue;
+        }
+    }
+    if (w < len) buf[w] = '\0';
+    return w;
+}
+
 static void store_do_install(store_req_t *r)
 {
     char manifest_name[48];
@@ -2256,6 +2455,25 @@ static void store_do_install(store_req_t *r)
     if (full) {
         store_answer(r, false, "install", "too_many_apps");
         return;
+    }
+    /* Minify before storing: comments/whitespace go, strings and the
+     * manifest line stay. On any doubt keep the original source. */
+    {
+        char *min = psram_alloc(r->len + 1);
+        if (min) {
+            memcpy(min, r->script, r->len + 1);
+            size_t min_len = lua_minify(min, r->len);
+            if (min_len != (size_t)-1 && min_len > 0 && min_len < r->len) {
+                ESP_LOGI(TAG, "install %s: minified %u -> %u bytes", r->id,
+                         (unsigned)r->len, (unsigned)min_len);
+                heap_caps_free(r->script);
+                r->script = min;
+                r->len = min_len;
+                r->script[r->len] = '\0';
+            } else {
+                heap_caps_free(min);
+            }
+        }
     }
     char *ram = NULL;
     if (s_persistent) {
