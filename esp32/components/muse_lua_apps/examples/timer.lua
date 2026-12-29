@@ -1,14 +1,15 @@
 -- gadget: name=timer
--- Countdown: tap +/- to set minutes, tap the ring to start/pause, long talk exits.
+-- Countdown: tap +/- to set minutes, tap START/PAUSE to run, long talk exits.
 local g = gadget
-local ring, time_label, state_label, minus_btn, plus_btn
+local ring, time_label, state_label, minus_btn, plus_btn, start_btn
 local total_ms, left_ms, running, ends_at = 5 * 60000, 5 * 60000, false, 0
 local function show()
   local s = math.max(0, (left_ms + 999) // 1000)
   g.ui_set_text(time_label, g.P_TEXT, string.format("%02d:%02d", s // 60, s % 60))
   g.ui_set(ring, g.P_VALUE, total_ms > 0 and left_ms * 600 // total_ms or 0)
-  g.ui_set_text(state_label, g.P_TEXT, running and "RUNNING" or (left_ms <= 0 and "DONE" or "TAP TO START"))
+  g.ui_set_text(state_label, g.P_TEXT, running and "RUNNING" or (left_ms <= 0 and "DONE" or "READY"))
   g.ui_style(ring, g.PART_INDICATOR, g.P_ARC_COLOR, left_ms <= 0 and 0xC05A50 or 0x5FA87D)
+  if start_btn then g.ui_set_text(start_btn, g.P_TEXT, running and "PAUSE" or "START") end
 end
 local function beep()
   local pcm = {}
@@ -33,14 +34,17 @@ function on_start()
   state_label = g.ui_create(g.W_LABEL, g.UI_ROOT)
   g.ui_set(state_label, g.P_TEXT_FONT, g.FONT_14); g.ui_set(state_label, g.P_TEXT_COLOR, 0x8E8CA8)
   g.ui_align(state_label, g.ALIGN_CENTER, 0, 10)
+  start_btn = g.ui_create(g.W_BUTTON, g.UI_ROOT)
+  g.ui_set(start_btn, g.P_WIDTH, 168); g.ui_set(start_btn, g.P_HEIGHT, 56)
+  g.ui_align(start_btn, g.ALIGN_CENTER, 0, 66); g.ui_on(start_btn, g.UI_CLICKED)
   minus_btn = g.ui_create(g.W_BUTTON, g.UI_ROOT)
-  g.ui_set(minus_btn, g.P_WIDTH, 72); g.ui_set(minus_btn, g.P_HEIGHT, 48)
+  g.ui_set(minus_btn, g.P_WIDTH, 128); g.ui_set(minus_btn, g.P_HEIGHT, 64)
   g.ui_set_text(minus_btn, g.P_TEXT, "-1m")
-  g.ui_align(minus_btn, g.ALIGN_BOTTOM_MID, -52, -40); g.ui_on(minus_btn, g.UI_CLICKED)
+  g.ui_align(minus_btn, g.ALIGN_BOTTOM_MID, -78, -24); g.ui_on(minus_btn, g.UI_CLICKED)
   plus_btn = g.ui_create(g.W_BUTTON, g.UI_ROOT)
-  g.ui_set(plus_btn, g.P_WIDTH, 72); g.ui_set(plus_btn, g.P_HEIGHT, 48)
+  g.ui_set(plus_btn, g.P_WIDTH, 128); g.ui_set(plus_btn, g.P_HEIGHT, 64)
   g.ui_set_text(plus_btn, g.P_TEXT, "+1m")
-  g.ui_align(plus_btn, g.ALIGN_BOTTOM_MID, 52, -40); g.ui_on(plus_btn, g.UI_CLICKED)
+  g.ui_align(plus_btn, g.ALIGN_BOTTOM_MID, 78, -24); g.ui_on(plus_btn, g.UI_CLICKED)
   show()
 end
 function on_frame()
@@ -58,7 +62,7 @@ function on_event(ev, a, b)
     total_ms = math.max(60000, math.min(99 * 60000, total_ms + (a == plus_btn and 60000 or -60000)))
     left_ms = total_ms
     show()
-  elseif ev == g.EV_TOUCH_DOWN or (ev == g.EV_BUTTON and b == g.BTN_DOWN) then
+  elseif (ev == g.EV_UI and a == start_btn) or (ev == g.EV_BUTTON and b == g.BTN_DOWN) then
     if left_ms <= 0 then left_ms = total_ms end
     running = not running
     if running then ends_at = g.sys_millis() + left_ms end
