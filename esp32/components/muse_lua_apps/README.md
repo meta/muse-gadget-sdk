@@ -35,13 +35,14 @@ cv_blit(canvas, sprite, x, y) copies it in with one memcpy per opaque
 row run, no LVGL layer, cv_sprite_size/free manage handles),
 muse_mode/caption/talk_key, chat_open/close/latest/info/text/send,
 file_read, state_save/load, dev_count/name/find/describe/read/open/
-close/call/field/take/action/event, snd_play/stop, plus the API
+close/call/field/take/action/event, snd_play/stop, spawn/sleep/
+wait_event/chat_next/dev_next, plus the API
 constants (EV_*, W_*, P_*, ALIGN_*, FONT_*, BUTTON_*, ...).
 
 Differences from WASM apps, deliberate for now:
-- `file_read` data arrives in `gadget.last_file` with EV_DONE, and
-  streamed device readings in `gadget.last_dev` with EV_DEV_DATA,
-  instead of caller buffers.
+- Streamed device readings arrive in `gadget.last_dev` with
+  EV_DEV_DATA (and as dev_next's return value), instead of caller
+  buffers.
 - No LVGL-native API; the widget set is obj/label/button/image/arc/bar/
   slider/switch/checkbox/spinner/chart/canvas.
 - `dev_find` returns a 0-based index (>= 0) or a negative error.

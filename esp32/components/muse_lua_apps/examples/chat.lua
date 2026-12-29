@@ -48,7 +48,11 @@ function on_event(ev, a, b)
   elseif ev == g.EV_UI and a == close_btn then
     g.sys_exit()
   elseif ev == g.EV_UI and a == send_btn then
-    g.chat_send("Hi from the chat app")
+    -- chat_send is await-only: the task waits for its result.
+    g.spawn(function()
+      local rc = g.chat_send("Hi from the chat app")
+      if rc < 0 then g.ui_set_text(mode_label, g.P_TEXT, "send failed: " .. rc) end
+    end)
   end
 end
 function on_stop() g.muse_talk_key(0); g.chat_close() end

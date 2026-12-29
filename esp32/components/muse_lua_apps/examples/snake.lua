@@ -69,7 +69,8 @@ local function show_pause()
 end
 local function set_speed(level)
   speed = math.max(1, math.min(7, level))
-  g.state_save("speed", tostring(speed))
+  local v = speed
+  g.spawn(function() g.state_save("speed", tostring(v)) end)
   g.sys_timer(1, SPEED_MS[speed], 1)
   if paused then show_pause() end
   g.sys_log("snake: speed " .. speed)
@@ -120,17 +121,26 @@ function on_start()
   g.ui_set(resume_btn, g.P_WIDTH, 168); g.ui_set(resume_btn, g.P_HEIGHT, 56)
   g.ui_set_text(resume_btn, g.P_TEXT, "RESUME")
   g.ui_align(resume_btn, g.ALIGN_CENTER, 0, 56); g.ui_on(resume_btn, g.UI_CLICKED)
-  best = tonumber(g.state_load("best") or "") or 0
-  speed = math.max(1, math.min(7, tonumber(g.state_load("speed") or "") or 4))
   paused = false
   show_pause()
   reset()
   g.sys_timer(1, SPEED_MS[speed], 1)
-  g.sys_log("snake: started speed=" .. speed)
+  -- state_load is await-only; best/speed land when the task resumes.
+  g.spawn(function()
+    best = tonumber(g.state_load("best") or "") or best
+    speed = math.max(1, math.min(7, tonumber(g.state_load("speed") or "") or speed))
+    g.sys_timer(1, SPEED_MS[speed], 1)
+    draw_score()
+    g.sys_log("snake: started speed=" .. speed)
+  end)
 end
 local function die(why)
   alive = false
-  if score > best then best = score; g.state_save("best", tostring(best)) end
+  if score > best then
+    best = score
+    local v = best
+    g.spawn(function() g.state_save("best", tostring(v)) end)
+  end
   beep(160, 300)
   g.sys_log("snake: game over " .. why .. " score=" .. score)
   draw_score()

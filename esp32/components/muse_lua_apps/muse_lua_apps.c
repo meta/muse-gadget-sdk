@@ -66,7 +66,7 @@ enum {
 };
 enum {
     EV_UI = 1, EV_BUTTON = 2, EV_TOUCH_DOWN = 4, EV_TOUCH_MOVE = 5,
-    EV_TOUCH_UP = 6, EV_GESTURE = 7, EV_TIMER = 8, EV_DONE = 9,
+    EV_TOUCH_UP = 6, EV_GESTURE = 7, EV_TIMER = 8,
     EV_CHAT = 10, EV_MUSE = 11, EV_DEV_DATA = 12, EV_DEV_EVENT = 13,
     EV_SCREEN = 14, EV_CONNECTION = 15, EV_SOUND = 16,
 };
@@ -109,12 +109,14 @@ typedef struct {
 typedef struct {
     bool used;
     int id;
-    int kind; /* 1 chat_send, 2 file_read, 3 chat_history, 4 state_save */
+    int kind; /* 1 chat_send, 2 file_read, 3 chat_history, 4 state_save, 5 state_load */
     int64_t req;
     uint8_t *data;
     size_t len, cap;
     int status;
     uint32_t gen; /* the app run that started it; a later run ignores it */
+    bool cut;     /* state_load: the reply ran past the cap */
+    char tag[40]; /* state_load: the state name, for the cache */
 } op_t;
 
 typedef struct {
@@ -182,6 +184,7 @@ __attribute__((weak)) extern void muse_apps_stop_external(void);
 static int s_exit_reason;
 static int s_dev_open_idx = -1;
 static lv_style_t *s_styles[32];
+static uint32_t s_event_seq; /* dispatch_event's count, for wait_event */
 static lv_chart_series_t *s_series[8];
 
 /* Status snapshot for lua.status from other tasks. */
@@ -271,6 +274,239 @@ static bool call_lua(const char *fn, int nargs, const int *args, int hook)
         return false;
     }
     return true;
+}
+
+
+/* ---- coroutine tasks (gadget.spawn) ----
+ * spawn(fn, ...) runs fn as a coroutine task. The async bindings are
+ * await-only: inside a task they yield and resume with their result
+ * (chat_send/state_save/ui_image_load: 0 or an ERR_; file_read and
+ * state_load: the string or nil,err), and sleep/wait_event/chat_next/
+ * dev_next wait for time or an event. Outside a task they answer
+ * ERR_UNSUPPORTED (nil,err for file_read/state_load) and start
+ * nothing: there is no op-id/EV_DONE shape. The yield carries four
+ * integers (kind, id, shape, a_filter); the waiter below is what the
+ * completion resumes. A coroutine the app resumes itself is its own
+ * business: only spawn's tasks are resumed by the engine. */
+static int li(lua_State *L, int i), ret_i(lua_State *L, int v);
+enum { WAIT_OP = 1, WAIT_IMAGE, WAIT_EVENT, WAIT_SLEEP };
+enum { SHAPE_RESULT = 1, SHAPE_FILE, SHAPE_LOAD, SHAPE_EVENT, SHAPE_CHAT, SHAPE_DEV };
+#define MAX_WAITERS 16
+typedef struct {
+    bool used;
+    lua_State *co;
+    int ref;        /* the thread, in the registry */
+    int kind;       /* WAIT_* */
+    int id;         /* op id, image handle, or event (0 = any) */
+    int a_filter;   /* WAIT_EVENT: the event's a to match, or -1 */
+    int shape;      /* SHAPE_*: what the resume passes back */
+    int64_t deadline_us; /* WAIT_SLEEP */
+    uint32_t seq;   /* s_event_seq when registered: no same-event wake */
+} waiter_t;
+static waiter_t s_waiters[MAX_WAITERS];
+
+static bool waiter_register(lua_State *co, int ref, int nres)
+{
+    if (nres != 4) {
+        lua_pop(co, nres);
+        return false;
+    }
+    int kind = (int)lua_tointeger(co, -4);
+    int id = (int)lua_tointeger(co, -3);
+    int shape = (int)lua_tointeger(co, -2);
+    int a_filter = (int)lua_tointeger(co, -1);
+    lua_pop(co, 4);
+    if (kind < WAIT_OP || kind > WAIT_SLEEP || shape < SHAPE_RESULT || shape > SHAPE_DEV ||
+        ((kind == WAIT_OP || kind == WAIT_IMAGE) && id <= 0) ||
+        (kind == WAIT_EVENT && (id < 0 || id > 16)) ||
+        (kind == WAIT_SLEEP && (id < 0 || id > 3600000)))
+        return false;
+    for (int i = 0; i < MAX_WAITERS; i++) {
+        if (s_waiters[i].used) continue;
+        s_waiters[i] = (waiter_t){.used = true, .co = co, .ref = ref, .kind = kind,
+                                  .id = id, .a_filter = a_filter, .shape = shape,
+                                  .deadline_us = esp_timer_get_time() + (int64_t)id * 1000,
+                                  .seq = s_event_seq};
+        return true;
+    }
+    app_log("spawn: too many waiting tasks");
+    return false;
+}
+
+/* Resume a spawned task with nargs values already on its stack. A yield
+ * parks it on a waiter; finishing or erroring releases it (an error ends
+ * the app, as a callback error does). */
+static void resume_co(lua_State *co, int ref, int nargs, lua_State *from)
+{
+    lua_sethook(co, hook_limit, LUA_MASKCOUNT, HOOK_CALLBACK);
+    int nres = 0;
+    int rc = lua_resume(co, from ? from : s_L, nargs, &nres);
+    lua_sethook(co, NULL, 0, 0);
+    if (rc == LUA_YIELD) {
+        if (waiter_register(co, ref, nres)) return;
+        lua_pop(co, nres);
+        app_log("spawn: task yielded outside an async binding");
+        snprintf(s_last_exit, sizeof s_last_exit, "spawn: bad yield");
+        s_exit_requested = true;
+        s_exit_reason = STOP_EXIT;
+    } else if (rc != LUA_OK) {
+        const char *err = lua_tostring(co, -1);
+        app_log("spawn error: %s", err ? err : "?");
+        snprintf(s_last_exit, sizeof s_last_exit, "spawn error: %.70s", err ? err : "?");
+        lua_pop(co, 1);
+        s_exit_requested = true;
+        s_exit_reason = STOP_EXIT;
+    } else {
+        lua_pop(co, nres);
+    }
+    luaL_unref(s_L, LUA_REGISTRYINDEX, ref);
+}
+
+static bool waiter_take(int kind, int id, waiter_t *out)
+{
+    for (int i = 0; i < MAX_WAITERS; i++) {
+        if (s_waiters[i].used && s_waiters[i].kind == kind && s_waiters[i].id == id) {
+            *out = s_waiters[i];
+            s_waiters[i].used = false;
+            return true;
+        }
+    }
+    return false;
+}
+
+/* An event for on_event, then for every task waiting on it (chat_next,
+ * dev_next, wait_event): a stream has many readers, unlike an op, whose
+ * one waiter takes the result. */
+static void dispatch_event(int ev, int a, int b)
+{
+    uint32_t seq = ++s_event_seq;
+    int args[3] = {ev, a, b};
+    call_lua("on_event", 3, args, HOOK_CALLBACK);
+    for (;;) {
+        waiter_t w;
+        bool found = false;
+        for (int i = 0; i < MAX_WAITERS; i++) {
+            waiter_t *t = &s_waiters[i];
+            if (t->used && t->kind == WAIT_EVENT && (t->id == 0 || t->id == ev) &&
+                (t->a_filter < 0 || t->a_filter == a) && t->seq < seq) {
+                w = *t;
+                t->used = false;
+                found = true;
+                break;
+            }
+        }
+        if (!found || !s_running) break;
+        int n;
+        if (w.shape == SHAPE_CHAT) {
+            lua_pushinteger(w.co, a);
+            lua_pushinteger(w.co, b);
+            n = 2;
+        } else if (w.shape == SHAPE_DEV) {
+            lua_pushinteger(w.co, a);
+            lua_getglobal(s_L, "gadget");
+            lua_getfield(s_L, -1, "last_dev");
+            lua_xmove(s_L, w.co, 1);
+            lua_pop(s_L, 1);
+            n = 2;
+        } else {
+            lua_pushinteger(w.co, ev);
+            lua_pushinteger(w.co, a);
+            lua_pushinteger(w.co, b);
+            n = 3;
+        }
+        resume_co(w.co, w.ref, n, NULL);
+    }
+}
+
+/* The await face of an async binding, as a C closure over the raw
+ * binding: in a task it yields (lua_yieldk, so the resume values become
+ * its return values); outside a task it answers ERR_UNSUPPORTED and
+ * starts nothing. Upvalues: raw, shape, mode (0 op, 1 image,
+ * 2 state_load, whose raw form answers a cached string at once). */
+static int async_cont(lua_State *L, int status, lua_KContext ctx)
+{
+    (void)status;
+    return lua_gettop(L) - (int)ctx; /* the resume values, past the args */
+}
+static int yield_wait(lua_State *L, int kind, int id, int shape, int a_filter)
+{
+    int base = lua_gettop(L);
+    lua_pushinteger(L, kind);
+    lua_pushinteger(L, id);
+    lua_pushinteger(L, shape);
+    lua_pushinteger(L, a_filter);
+    return lua_yieldk(L, 4, base, async_cont);
+}
+static int f_async_wrap(lua_State *L)
+{
+    int nargs = lua_gettop(L);
+    int shape = (int)lua_tointeger(L, lua_upvalueindex(2));
+    int mode = (int)lua_tointeger(L, lua_upvalueindex(3));
+    if (!lua_isyieldable(L)) {
+        if (shape == SHAPE_FILE || shape == SHAPE_LOAD) {
+            lua_pushnil(L);
+            lua_pushinteger(L, ERR_UNSUPPORTED);
+            return 2; /* nil, err */
+        }
+        return ret_i(L, ERR_UNSUPPORTED);
+    }
+    int handle = mode == 1 ? li(L, 1) : 0;
+    lua_pushvalue(L, lua_upvalueindex(1));
+    lua_insert(L, 1);
+    lua_call(L, nargs, 1);
+    if (mode == 2 && lua_type(L, -1) == LUA_TSTRING) return 1; /* cached */
+    int id = (int)lua_tointeger(L, -1);
+    if (mode == 1) {
+        if (id < 0) return 1;
+        return yield_wait(L, WAIT_IMAGE, handle, SHAPE_RESULT, -1);
+    }
+    if (id < 0) {
+        if (shape == SHAPE_FILE || shape == SHAPE_LOAD) {
+            lua_pushnil(L);
+            lua_insert(L, -2);
+            return 2; /* nil, err */
+        }
+        return 1;
+    }
+    return yield_wait(L, WAIT_OP, id, shape, -1);
+}
+static int f_sleep(lua_State *L)
+{
+    if (!lua_isyieldable(L)) return ret_i(L, ERR_UNSUPPORTED);
+    int ms = li(L, 1);
+    if (ms < 0 || ms > 3600000) return ret_i(L, ERR_ARG);
+    return yield_wait(L, WAIT_SLEEP, ms, SHAPE_RESULT, -1);
+}
+static int f_wait_event(lua_State *L)
+{
+    if (!lua_isyieldable(L)) return ret_i(L, ERR_UNSUPPORTED);
+    int ev = lua_isnoneornil(L, 1) ? 0 : li(L, 1);
+    if (ev < 0 || ev > 16) return ret_i(L, ERR_ARG);
+    return yield_wait(L, WAIT_EVENT, ev, SHAPE_EVENT, -1);
+}
+static int f_chat_next(lua_State *L)
+{
+    if (!lua_isyieldable(L)) return ret_i(L, ERR_UNSUPPORTED);
+    return yield_wait(L, WAIT_EVENT, EV_CHAT, SHAPE_CHAT, -1);
+}
+static int f_dev_next(lua_State *L)
+{
+    if (!lua_isyieldable(L)) return ret_i(L, ERR_UNSUPPORTED);
+    int idx = lua_isnoneornil(L, 1) ? -1 : li(L, 1);
+    return yield_wait(L, WAIT_EVENT, EV_DEV_DATA, SHAPE_DEV, idx);
+}
+
+static int f_spawn(lua_State *L)
+{
+    luaL_checktype(L, 1, LUA_TFUNCTION);
+    int nargs = lua_gettop(L);
+    lua_State *co = lua_newthread(L);
+    lua_insert(L, 1);          /* co, fn, args... */
+    lua_xmove(L, co, nargs);   /* fn and its args onto the task */
+    int ref = luaL_ref(L, LUA_REGISTRYINDEX);
+    resume_co(co, ref, nargs - 1, L);
+    lua_pushboolean(L, 1);
+    return 1;
 }
 
 /* ---- gadget table helpers ---- */
@@ -1520,8 +1756,8 @@ static int gadget_file_read(const char *name, size_t offset, size_t max, uint8_t
 
 /* ---- the worker: state saves, image loads, gadget file reads, in order ---- */
 typedef struct {
-    int kind; /* 1 state_save, 2 image_load, 3 gadget file_read */
-    op_t *op; /* state_save/file_read: ends with EV_DONE */
+    int kind; /* 1 state_save, 2 image_load, 3 gadget file_read, 4 state_load */
+    op_t *op; /* state_save/file_read/state_load: resumes its waiter */
     uint32_t gen;
     bool gadget;     /* path is a gadget file's name, not a VM path */
     char path[256];
@@ -1633,7 +1869,7 @@ static int op_start(lua_State *L, op_t *op, const char *verb, const char *path,
     }
     if (body && !muse_link_req_send(op->req, body, body_len, true, 5000)) {
         muse_link_req_cancel(op->req);
-        /* The callback still ends the op; its EV_DONE reports the failure. */
+        /* The callback still ends the op; the waiter resumes with it. */
         return ret_i(L, op->id);
     }
     return ret_i(L, op->id);
@@ -1685,8 +1921,7 @@ static unsigned s_chat_ngone;
 static void chat_tell(int what, int value)
 {
     if (!s_running || !s_chat_open) return;
-    int args[3] = {EV_CHAT, what, value};
-    call_lua("on_event", 3, args, HOOK_CALLBACK);
+    dispatch_event(EV_CHAT, what, value);
 }
 
 /* "[<app> on the gadget] ", which chat_send puts in front of an app's
@@ -2446,20 +2681,22 @@ static int f_chat_send(lua_State *L)
 }
 
 /* ---- file_read / state_* / ui_image_load ----
- * file_read(path[, offset]): up to 32 KB, in gadget.last_file with
- * EV_DONE (a Lua adaptation of the WASM buffer). Paths as the WASM
- * engine: relative to the app's folder, "~/" home with files.home, "/"
- * the gadget's own files with files.gadget.
+ * Await-only (f_async_wrap): the raw forms below start an op and answer
+ * its id, and the wrapper yields until handle_op_done resumes the task
+ * with the result. file_read(path[, offset]) reads up to 32 KB and
+ * resumes with the string or nil,err. Paths as the WASM engine:
+ * relative to the app's folder, "~/" home with files.home, "/" the
+ * gadget's own files with files.gadget.
  *
- * state_save(name, string) / state_load(name) -> string|nil keep the
- * Lua signatures the examples use, on the VM in the gadget's folder
- * (devices/<gadget>/state/<app>/<name>), as the WASM engine. A save is
- * cached at once (a load in the same run sees it), queued to the worker
- * in order and ends with EV_DONE; saves made in on_stop are flushed for
- * up to 2 s before the app's memory goes. A load that isn't cached
- * waits for the VM, up to 5 s, so on_start can use the value at once;
- * offline it answers ERR_OFFLINE at once. The files saved or loaded in
- * a run count against 64 KB in all, as the WASM state_bytes. */
+ * state_save(name, string) / state_load(name) keep small files on the
+ * VM in the gadget's folder (devices/<gadget>/state/<app>/<name>), as
+ * the WASM engine. A save is cached at once (a load in the same run
+ * sees it) and queued to the worker in order; saves made in on_stop
+ * are flushed for up to 2 s before the app's memory goes. A load that
+ * isn't cached goes through the worker too, so the app task never
+ * waits on the VM; offline it answers ERR_OFFLINE at once. The files
+ * saved or loaded in a run count against 64 KB in all, as the WASM
+ * state_bytes. */
 static int f_file_read(lua_State *L)
 {
     const char *path = luaL_checkstring(L, 1);
@@ -2634,6 +2871,10 @@ static int f_state_save(lua_State *L)
     return ret_i(L, op->id);
 }
 
+static int state_load_finish(op_t *op);
+/* state_load's raw form: the cached string or an ERR_ at once, else an
+ * op id whose completion resumes the task (handle_op_done).
+ * f_async_wrap is the only caller. */
 static int f_state_load(lua_State *L)
 {
     const char *name = luaL_checkstring(L, 1);
@@ -2643,51 +2884,30 @@ static int f_state_load(lua_State *L)
         lua_pushlstring(L, entry->data, entry->len);
         return 1;
     }
-    if (entry) return ret_i(L, ERR_NOT_FOUND); /* known absent this run */
+    if (entry) return ret_i(L, ERR_NOT_FOUND);
     if (!muse_link_req_ready()) return ret_i(L, ERR_OFFLINE);
     char path[256];
     if (!state_path(name, path, sizeof path)) return ret_i(L, ERR_ARG);
-    char *url = raw_url(path);
-    if (!url) return ret_i(L, ERR_NO_MEMORY);
-    /* One byte more than the cap tells a state file too large. The wait
-     * is the Lua signature's price: examples load in on_start and use
-     * the value at once. */
-    uint8_t *data = NULL;
-    size_t len = 0;
-    bool cut = false;
-    char range[48];
-    snprintf(range, sizeof range, "bytes=0-%d", STATE_MAX);
-    int status = vm_request("GET", url, NULL, NULL, range, NULL, 0, STATE_MAX + 1, 5000,
-                            &data, &len, &cut);
-    heap_caps_free(url);
-    if (status == 416) status = 404; /* at or past the end: no file (or an empty one) */
-    if (status < 200 || status >= 300) {
-        heap_caps_free(data);
-        if (status == 404) {
-            state_entry_t *e = state_entry(name, true);
-            if (e) e->present = false;
-        }
-        return ret_i(L, vm_error(status));
+    op_t *op = op_begin(5);
+    job_t *job = heap_caps_calloc(1, sizeof *job, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!op || !job) {
+        heap_caps_free(job);
+        op_release(op);
+        return ret_i(L, op ? ERR_NO_MEMORY : ERR_LIMIT);
     }
-    if (cut || len > STATE_MAX || state_total_except(name) + len > STATE_MAX) {
-        heap_caps_free(data);
-        return ret_i(L, ERR_TOO_LARGE);
-    }
-    entry = state_entry(name, true);
-    if (!entry) {
-        heap_caps_free(data);
+    snprintf(op->tag, sizeof op->tag, "%s", name);
+    job->kind = 4;
+    job->op = op;
+    job->gen = s_app_gen;
+    snprintf(job->path, sizeof job->path, "%s", path);
+    if (!worker_post(job)) {
+        heap_caps_free(job);
+        op_release(op);
         return ret_i(L, ERR_LIMIT);
     }
-    entry->data = (char *)data;
-    entry->len = len;
-    entry->present = true;
-    if (!entry->data) {
-        entry->data = psram_strdup("");
-        if (!entry->data) return ret_i(L, ERR_NO_MEMORY);
-    }
-    lua_pushlstring(L, entry->data, entry->len);
-    return 1;
+    return ret_i(L, op->id);
 }
+
 
 /* ---- ui_image_load / ui_image_set: PNG and JPEG, decoded once ----
  * Behind CONFIG_MUSE_LUA_APPS_IMAGE (off by default; the bindings then
@@ -2981,8 +3201,30 @@ static void worker_run(job_t *job)
         if (!enqueue(&m)) op_release(job->op);
         return;
     }
+    if (job->kind == 4) { /* state_load: one ranged GET, whole */
+        char *url = raw_url(job->path);
+        if (!url) {
+            job->op->status = 0;
+        } else {
+            uint8_t *data = NULL;
+            size_t len = 0;
+            bool cut = false;
+            char range[48];
+            snprintf(range, sizeof range, "bytes=0-%d", STATE_MAX);
+            job->op->status = vm_request("GET", url, NULL, NULL, range, NULL, 0,
+                                         STATE_MAX + 1, 5000, &data, &len, &cut);
+            heap_caps_free(url);
+            job->op->data = data;
+            job->op->len = len;
+            job->op->cap = len + 1;
+            job->op->cut = cut;
+        }
+        msg_t m = {.kind = MSG_OP_DONE, .op = job->op};
+        if (!enqueue(&m)) op_release(job->op);
+        return;
+    }
     /* image_load: fetch (VM in Range pieces, or the gadget's flash), decode,
-     * then the app task shows it and tells EV_UI UI_LOADED/UI_LOAD_FAILED. */
+     * then the app task shows it and resumes the waiting task. */
     uint8_t *file = NULL;
     size_t len = 0;
     int result = ERR_FAILED;
@@ -3226,6 +3468,9 @@ static void register_gadget(lua_State *L)
         {"chat_latest", f_chat_latest}, {"chat_info", f_chat_info},
         {"chat_text", f_chat_text}, {"chat_send", f_chat_send},
         {"file_read", f_file_read}, {"state_save", f_state_save}, {"state_load", f_state_load},
+        {"spawn", f_spawn},
+        {"sleep", f_sleep}, {"wait_event", f_wait_event},
+        {"chat_next", f_chat_next}, {"dev_next", f_dev_next},
         {"dev_count", f_dev_count}, {"dev_name", f_dev_name}, {"dev_find", f_dev_find},
         {"dev_describe", f_dev_describe}, {"dev_read", f_dev_read}, {"dev_open", f_dev_open},
         {"dev_close", f_dev_close}, {"dev_call", f_dev_call},
@@ -3242,357 +3487,375 @@ static void register_gadget(lua_State *L)
     };
     lua_newtable(L);
     luaL_setfuncs(L, fns, 0);
-    set_const(L, "UI_ROOT", 1);
-    set_const(L, "SIZE_CONTENT", 0x2FFFFFFF);
-    set_const(L, "RADIUS_CIRCLE", 0x7FFF);
-    set_const(L, "OPA_TRANSP", 0);
-    set_const(L, "OPA_COVER", 255);
-    set_const(L, "EV_UI", 1);
-    set_const(L, "EV_BUTTON", 2);
-    set_const(L, "EV_KNOB", 3);
-    set_const(L, "EV_TOUCH_DOWN", 4);
-    set_const(L, "EV_TOUCH_MOVE", 5);
-    set_const(L, "EV_TOUCH_UP", 6);
-    set_const(L, "EV_GESTURE", 7);
-    set_const(L, "EV_TIMER", 8);
-    set_const(L, "EV_DONE", 9);
-    set_const(L, "EV_CHAT", 10);
-    set_const(L, "EV_MUSE", 11);
-    set_const(L, "EV_DEV_DATA", 12);
-    set_const(L, "EV_DEV_EVENT", 13);
-    set_const(L, "EV_SCREEN", 14);
-    set_const(L, "EV_CONNECTION", 15);
-    set_const(L, "EV_SOUND", 16);
-    set_const(L, "ERR_ARG", -1);
-    set_const(L, "ERR_HANDLE", -2);
-    set_const(L, "ERR_NO_MEMORY", -3);
-    set_const(L, "ERR_LIMIT", -4);
-    set_const(L, "ERR_BUSY", -5);
-    set_const(L, "ERR_OFFLINE", -6);
-    set_const(L, "ERR_DENIED", -7);
-    set_const(L, "ERR_UNSUPPORTED", -8);
-    set_const(L, "ERR_TOO_LARGE", -9);
-    set_const(L, "ERR_NOT_FOUND", -10);
-    set_const(L, "ERR_TIMEOUT", -11);
-    set_const(L, "ERR_FAILED", -12);
-    set_const(L, "INFO_API_VERSION", 1);
-    set_const(L, "INFO_SCREEN_WIDTH", 2);
-    set_const(L, "INFO_SCREEN_HEIGHT", 3);
-    set_const(L, "INFO_ROUND", 4);
-    set_const(L, "INFO_SAFE_INSET", 5);
-    set_const(L, "INFO_TOUCH", 6);
-    set_const(L, "INFO_BUTTONS", 7);
-    set_const(L, "INFO_KNOB", 8);
-    set_const(L, "INFO_MEM_BUDGET", 10);
-    set_const(L, "INFO_MEM_USED", 11);
-    set_const(L, "INFO_CONNECTED", 12);
-    set_const(L, "STOP_USER", 1);
-    set_const(L, "STOP_REPLACED", 2);
-    set_const(L, "STOP_CALL", 3);
-    set_const(L, "STOP_VIDEO", 4);
-    set_const(L, "STOP_EXIT", 5);
-    set_const(L, "STOP_UPDATE", 6);
-    set_const(L, "BUTTON_PRIMARY", 1);
-    set_const(L, "BUTTON_SECONDARY", 2);
-    set_const(L, "BUTTON_UP", 3);
-    set_const(L, "BUTTON_DOWN", 4);
-    set_const(L, "BUTTON_LEFT", 5);
-    set_const(L, "BUTTON_RIGHT", 6);
-    set_const(L, "BUTTON_ENTER", 7);
-    set_const(L, "BUTTON_BACK", 8);
-    set_const(L, "BTN_DOWN", 1);
-    set_const(L, "BTN_UP", 2);
-    set_const(L, "BTN_LONG", 3);
-    set_const(L, "GESTURE_LEFT", 1);
-    set_const(L, "GESTURE_RIGHT", 2);
-    set_const(L, "GESTURE_UP", 3);
-    set_const(L, "GESTURE_DOWN", 4);
-    set_const(L, "MUSE_IDLE", 0);
-    set_const(L, "MUSE_LISTENING", 1);
-    set_const(L, "MUSE_THINKING", 2);
-    set_const(L, "MUSE_SPEAKING", 3);
-    set_const(L, "MUSE_ERROR", 4);
-    set_const(L, "CHAT_MESSAGE", 1);
-    set_const(L, "CHAT_TEXT", 2);
-    set_const(L, "CHAT_DONE", 3);
-    set_const(L, "CHAT_BUSY", 4);
-    set_const(L, "CHAT_CONNECTED", 5);
-    set_const(L, "CHAT_INFO_ROLE", 1);
-    set_const(L, "CHAT_INFO_LENGTH", 2);
-    set_const(L, "CHAT_INFO_DONE", 3);
-    set_const(L, "CHAT_INFO_TRUNCATED", 4);
-    set_const(L, "ROLE_USER", 1);
-    set_const(L, "ROLE_MUSE", 2);
-    set_const(L, "ROLE_APP", 3);
-    set_const(L, "PART_MAIN", 0);
-    set_const(L, "PART_SCROLLBAR", 256);
-    set_const(L, "PART_INDICATOR", 512);
-    set_const(L, "PART_KNOB", 768);
-    set_const(L, "PART_SELECTED", 1024);
-    set_const(L, "PART_ITEMS", 1280);
-    set_const(L, "PART_CURSOR", 1536);
-    set_const(L, "STATE_DEFAULT", 0);
-    set_const(L, "STATE_CHECKED", 1);
-    set_const(L, "STATE_FOCUSED", 2);
-    set_const(L, "STATE_PRESSED", 4);
-    set_const(L, "STATE_DISABLED", 8);
-    set_const(L, "STATE_EDITED", 16);
-    set_const(L, "ALIGN_DEFAULT", 0);
-    set_const(L, "ALIGN_TOP_LEFT", 1);
-    set_const(L, "ALIGN_TOP_MID", 2);
-    set_const(L, "ALIGN_TOP_RIGHT", 3);
-    set_const(L, "ALIGN_BOTTOM_LEFT", 4);
-    set_const(L, "ALIGN_BOTTOM_MID", 5);
-    set_const(L, "ALIGN_BOTTOM_RIGHT", 6);
-    set_const(L, "ALIGN_LEFT_MID", 7);
-    set_const(L, "ALIGN_RIGHT_MID", 8);
-    set_const(L, "ALIGN_CENTER", 9);
-    set_const(L, "ALIGN_OUT_TOP_LEFT", 10);
-    set_const(L, "ALIGN_OUT_TOP_MID", 11);
-    set_const(L, "ALIGN_OUT_TOP_RIGHT", 12);
-    set_const(L, "ALIGN_OUT_BOTTOM_LEFT", 13);
-    set_const(L, "ALIGN_OUT_BOTTOM_MID", 14);
-    set_const(L, "ALIGN_OUT_BOTTOM_RIGHT", 15);
-    set_const(L, "ALIGN_OUT_LEFT_TOP", 16);
-    set_const(L, "ALIGN_OUT_LEFT_MID", 17);
-    set_const(L, "ALIGN_OUT_LEFT_BOTTOM", 18);
-    set_const(L, "ALIGN_OUT_RIGHT_TOP", 19);
-    set_const(L, "ALIGN_OUT_RIGHT_MID", 20);
-    set_const(L, "ALIGN_OUT_RIGHT_BOTTOM", 21);
-    set_const(L, "TEXT_ALIGN_AUTO", 0);
-    set_const(L, "TEXT_ALIGN_LEFT", 1);
-    set_const(L, "TEXT_ALIGN_CENTER", 2);
-    set_const(L, "TEXT_ALIGN_RIGHT", 3);
-    set_const(L, "FONT_DEFAULT", 0);
-    set_const(L, "FONT_14", 1);
-    set_const(L, "FONT_16", 2);
-    set_const(L, "FONT_20", 3);
-    set_const(L, "FONT_28", 4);
-    set_const(L, "FONT_48", 5);
-    set_const(L, "LAYOUT_NONE", 0);
-    set_const(L, "LAYOUT_FLEX", 1);
-    set_const(L, "LAYOUT_GRID", 2);
-    set_const(L, "FLEX_ROW", 0);
-    set_const(L, "FLEX_COLUMN", 1);
-    set_const(L, "FLEX_ROW_WRAP", 2);
-    set_const(L, "FLEX_COLUMN_WRAP", 3);
-    set_const(L, "FLEX_ROW_REVERSE", 4);
-    set_const(L, "FLEX_COLUMN_REVERSE", 5);
-    set_const(L, "PLACE_START", 0);
-    set_const(L, "PLACE_END", 1);
-    set_const(L, "PLACE_CENTER", 2);
-    set_const(L, "PLACE_SPACE_EVENLY", 3);
-    set_const(L, "PLACE_SPACE_AROUND", 4);
-    set_const(L, "PLACE_SPACE_BETWEEN", 5);
-    set_const(L, "DIR_NONE", 0);
-    set_const(L, "DIR_LEFT", 1);
-    set_const(L, "DIR_RIGHT", 2);
-    set_const(L, "DIR_TOP", 4);
-    set_const(L, "DIR_BOTTOM", 8);
-    set_const(L, "DIR_HOR", 3);
-    set_const(L, "DIR_VER", 12);
-    set_const(L, "DIR_ALL", 15);
-    set_const(L, "LONG_WRAP", 0);
-    set_const(L, "LONG_DOTS", 1);
-    set_const(L, "LONG_SCROLL", 2);
-    set_const(L, "LONG_SCROLL_CIRCULAR", 3);
-    set_const(L, "LONG_CLIP", 4);
-    set_const(L, "GRAD_NONE", 0);
-    set_const(L, "GRAD_VER", 1);
-    set_const(L, "GRAD_HOR", 2);
-    set_const(L, "BORDER_NONE", 0);
-    set_const(L, "BORDER_BOTTOM", 1);
-    set_const(L, "BORDER_TOP", 2);
-    set_const(L, "BORDER_LEFT", 4);
-    set_const(L, "BORDER_RIGHT", 8);
-    set_const(L, "BORDER_FULL", 15);
-    set_const(L, "ARC_NORMAL", 0);
-    set_const(L, "ARC_SYMMETRICAL", 1);
-    set_const(L, "ARC_REVERSE", 2);
-    set_const(L, "BAR_NORMAL", 0);
-    set_const(L, "BAR_SYMMETRICAL", 1);
-    set_const(L, "BAR_RANGE", 2);
-    set_const(L, "ORIENT_AUTO", 0);
-    set_const(L, "ORIENT_HORIZONTAL", 1);
-    set_const(L, "ORIENT_VERTICAL", 2);
-    set_const(L, "CHART_NONE", 0);
-    set_const(L, "CHART_LINE", 1);
-    set_const(L, "CHART_BAR", 2);
-    set_const(L, "EASE_LINEAR", 0);
-    set_const(L, "EASE_IN", 1);
-    set_const(L, "EASE_OUT", 2);
-    set_const(L, "EASE_IN_OUT", 3);
-    set_const(L, "EASE_OVERSHOOT", 4);
-    set_const(L, "EASE_BOUNCE", 5);
-    set_const(L, "EASE_STEP", 6);
-    set_const(L, "ANIM_REPEAT", 256);
-    set_const(L, "ANIM_REVERSE", 512);
-    set_const(L, "W_OBJ", 1);
-    set_const(L, "W_LABEL", 2);
-    set_const(L, "W_BUTTON", 3);
-    set_const(L, "W_IMAGE", 4);
-    set_const(L, "W_LINE", 5);
-    set_const(L, "W_ARC", 6);
-    set_const(L, "W_BAR", 7);
-    set_const(L, "W_SLIDER", 8);
-    set_const(L, "W_SWITCH", 9);
-    set_const(L, "W_CHECKBOX", 10);
-    set_const(L, "W_ROLLER", 11);
-    set_const(L, "W_DROPDOWN", 12);
-    set_const(L, "W_TEXTAREA", 13);
-    set_const(L, "W_KEYBOARD", 14);
-    set_const(L, "W_SCALE", 15);
-    set_const(L, "W_SPINNER", 16);
-    set_const(L, "W_CHART", 17);
-    set_const(L, "W_TABLE", 18);
-    set_const(L, "W_CANVAS", 19);
-    set_const(L, "P_X", 1);
-    set_const(L, "P_Y", 2);
-    set_const(L, "P_WIDTH", 3);
-    set_const(L, "P_HEIGHT", 4);
-    set_const(L, "P_MIN_WIDTH", 5);
-    set_const(L, "P_MAX_WIDTH", 6);
-    set_const(L, "P_MIN_HEIGHT", 7);
-    set_const(L, "P_MAX_HEIGHT", 8);
-    set_const(L, "P_ALIGN", 9);
-    set_const(L, "P_HIDDEN", 10);
-    set_const(L, "P_CLICKABLE", 11);
-    set_const(L, "P_SCROLLABLE", 12);
-    set_const(L, "P_CHECKABLE", 13);
-    set_const(L, "P_EVENT_BUBBLE", 14);
-    set_const(L, "P_FLOATING", 15);
-    set_const(L, "P_CHECKED", 16);
-    set_const(L, "P_DISABLED", 17);
-    set_const(L, "P_SCROLL_DIR", 18);
-    set_const(L, "P_SCROLLBAR_MODE", 19);
-    set_const(L, "P_SCROLL_SNAP_X", 20);
-    set_const(L, "P_SCROLL_SNAP_Y", 21);
-    set_const(L, "P_SCROLL_X", 22);
-    set_const(L, "P_SCROLL_Y", 23);
-    set_const(L, "P_INDEX", 24);
-    set_const(L, "P_CHILD_COUNT", 25);
-    set_const(L, "P_LAYOUT", 26);
-    set_const(L, "P_FLEX_FLOW", 27);
-    set_const(L, "P_FLEX_MAIN_PLACE", 28);
-    set_const(L, "P_FLEX_CROSS_PLACE", 29);
-    set_const(L, "P_FLEX_TRACK_PLACE", 30);
-    set_const(L, "P_FLEX_GROW", 31);
-    set_const(L, "P_BG_COLOR", 100);
-    set_const(L, "P_BG_OPA", 101);
-    set_const(L, "P_BG_GRAD_COLOR", 102);
-    set_const(L, "P_BG_GRAD_DIR", 103);
-    set_const(L, "P_BORDER_COLOR", 104);
-    set_const(L, "P_BORDER_WIDTH", 105);
-    set_const(L, "P_BORDER_OPA", 106);
-    set_const(L, "P_BORDER_SIDE", 107);
-    set_const(L, "P_OUTLINE_COLOR", 108);
-    set_const(L, "P_OUTLINE_WIDTH", 109);
-    set_const(L, "P_OUTLINE_PAD", 110);
-    set_const(L, "P_SHADOW_COLOR", 111);
-    set_const(L, "P_SHADOW_WIDTH", 112);
-    set_const(L, "P_SHADOW_OPA", 113);
-    set_const(L, "P_SHADOW_OFFSET_X", 114);
-    set_const(L, "P_SHADOW_OFFSET_Y", 115);
-    set_const(L, "P_SHADOW_SPREAD", 116);
-    set_const(L, "P_RADIUS", 117);
-    set_const(L, "P_PAD_ALL", 118);
-    set_const(L, "P_PAD_LEFT", 119);
-    set_const(L, "P_PAD_RIGHT", 120);
-    set_const(L, "P_PAD_TOP", 121);
-    set_const(L, "P_PAD_BOTTOM", 122);
-    set_const(L, "P_PAD_ROW", 123);
-    set_const(L, "P_PAD_COLUMN", 124);
-    set_const(L, "P_TEXT_COLOR", 125);
-    set_const(L, "P_TEXT_OPA", 126);
-    set_const(L, "P_TEXT_FONT", 127);
-    set_const(L, "P_TEXT_ALIGN", 128);
-    set_const(L, "P_TEXT_LETTER_SPACE", 129);
-    set_const(L, "P_TEXT_LINE_SPACE", 130);
-    set_const(L, "P_TEXT_DECOR", 131);
-    set_const(L, "P_LINE_COLOR", 132);
-    set_const(L, "P_LINE_WIDTH", 133);
-    set_const(L, "P_LINE_OPA", 134);
-    set_const(L, "P_LINE_ROUNDED", 135);
-    set_const(L, "P_LINE_DASH_WIDTH", 136);
-    set_const(L, "P_LINE_DASH_GAP", 137);
-    set_const(L, "P_ARC_COLOR", 138);
-    set_const(L, "P_ARC_WIDTH", 139);
-    set_const(L, "P_ARC_OPA", 140);
-    set_const(L, "P_ARC_ROUNDED", 141);
-    set_const(L, "P_IMAGE_OPA", 142);
-    set_const(L, "P_IMAGE_RECOLOR", 143);
-    set_const(L, "P_IMAGE_RECOLOR_OPA", 144);
-    set_const(L, "P_OPA", 145);
-    set_const(L, "P_TRANSFORM_ROTATION", 146);
-    set_const(L, "P_TRANSFORM_SCALE", 147);
-    set_const(L, "P_TRANSFORM_PIVOT_X", 148);
-    set_const(L, "P_TRANSFORM_PIVOT_Y", 149);
-    set_const(L, "P_TRANSLATE_X", 150);
-    set_const(L, "P_TRANSLATE_Y", 151);
-    set_const(L, "P_LENGTH", 152);
-    set_const(L, "P_CLIP_CORNER", 153);
-    set_const(L, "P_ANIM_DURATION", 154);
-    set_const(L, "P_TEXT", 200);
-    set_const(L, "P_LONG_MODE", 201);
-    set_const(L, "P_VALUE", 202);
-    set_const(L, "P_MIN_VALUE", 203);
-    set_const(L, "P_MAX_VALUE", 204);
-    set_const(L, "P_START_VALUE", 205);
-    set_const(L, "P_BAR_MODE", 206);
-    set_const(L, "P_ORIENTATION", 207);
-    set_const(L, "P_ARC_MODE", 208);
-    set_const(L, "P_START_ANGLE", 209);
-    set_const(L, "P_END_ANGLE", 210);
-    set_const(L, "P_BG_START_ANGLE", 211);
-    set_const(L, "P_BG_END_ANGLE", 212);
-    set_const(L, "P_ROTATION", 213);
-    set_const(L, "P_OPTIONS", 214);
-    set_const(L, "P_SELECTED", 215);
-    set_const(L, "P_VISIBLE_ROWS", 216);
-    set_const(L, "P_INFINITE", 217);
-    set_const(L, "P_LIST_DIR", 218);
-    set_const(L, "P_PLACEHOLDER", 219);
-    set_const(L, "P_ONE_LINE", 220);
-    set_const(L, "P_PASSWORD", 221);
-    set_const(L, "P_MAX_LENGTH", 222);
-    set_const(L, "P_ACCEPTED_CHARS", 223);
-    set_const(L, "P_CURSOR_POS", 224);
-    set_const(L, "P_TEXTAREA", 225);
-    set_const(L, "P_KEYBOARD_MODE", 226);
-    set_const(L, "P_SCALE_MODE", 227);
-    set_const(L, "P_TOTAL_TICKS", 228);
-    set_const(L, "P_MAJOR_TICK_EVERY", 229);
-    set_const(L, "P_LABEL_SHOW", 230);
-    set_const(L, "P_ANGLE_RANGE", 231);
-    set_const(L, "P_SPIN_TIME", 232);
-    set_const(L, "P_ARC_SWEEP", 233);
-    set_const(L, "P_CHART_TYPE", 234);
-    set_const(L, "P_POINT_COUNT", 235);
-    set_const(L, "P_UPDATE_MODE", 236);
-    set_const(L, "P_HOR_DIV_LINES", 237);
-    set_const(L, "P_VER_DIV_LINES", 238);
-    set_const(L, "P_ROW_COUNT", 239);
-    set_const(L, "P_COLUMN_COUNT", 240);
-    set_const(L, "P_IMAGE_SCALE", 241);
-    set_const(L, "P_OFFSET_X", 242);
-    set_const(L, "P_OFFSET_Y", 243);
-    set_const(L, "P_INNER_ALIGN", 244);
-    set_const(L, "P_Y_INVERT", 245);
-    set_const(L, "UI_CLICKED", 1);
-    set_const(L, "UI_PRESSED", 2);
-    set_const(L, "UI_RELEASED", 4);
-    set_const(L, "UI_LONG_PRESSED", 8);
-    set_const(L, "UI_VALUE_CHANGED", 16);
-    set_const(L, "UI_FOCUSED", 32);
-    set_const(L, "UI_DEFOCUSED", 64);
-    set_const(L, "IMAGE_CENTER", 0);
-    set_const(L, "IMAGE_TOP_LEFT", 1);
-    set_const(L, "IMAGE_STRETCH", 2);
-    set_const(L, "IMAGE_TILE", 3);
-    set_const(L, "IMAGE_CONTAIN", 4);
-    set_const(L, "IMAGE_COVER", 5);
-    set_const(L, "UI_LOADED", 2048);
-    set_const(L, "UI_LOAD_FAILED", 4096);
+    /* The API constants as a table: 351 set_const calls cost more
+     * flash than the table, and the 2.16's OTA slot is the budget. */
+    static const struct { const char *name; int value; } consts[] = {
+        {"UI_ROOT", 1},
+        {"SIZE_CONTENT", 0x2FFFFFFF},
+        {"RADIUS_CIRCLE", 0x7FFF},
+        {"OPA_TRANSP", 0},
+        {"OPA_COVER", 255},
+        {"EV_UI", 1},
+        {"EV_BUTTON", 2},
+        {"EV_KNOB", 3},
+        {"EV_TOUCH_DOWN", 4},
+        {"EV_TOUCH_MOVE", 5},
+        {"EV_TOUCH_UP", 6},
+        {"EV_GESTURE", 7},
+        {"EV_TIMER", 8},
+        {"EV_CHAT", 10},
+        {"EV_MUSE", 11},
+        {"EV_DEV_DATA", 12},
+        {"EV_DEV_EVENT", 13},
+        {"EV_SCREEN", 14},
+        {"EV_CONNECTION", 15},
+        {"EV_SOUND", 16},
+        {"ERR_ARG", -1},
+        {"ERR_HANDLE", -2},
+        {"ERR_NO_MEMORY", -3},
+        {"ERR_LIMIT", -4},
+        {"ERR_BUSY", -5},
+        {"ERR_OFFLINE", -6},
+        {"ERR_DENIED", -7},
+        {"ERR_UNSUPPORTED", -8},
+        {"ERR_TOO_LARGE", -9},
+        {"ERR_NOT_FOUND", -10},
+        {"ERR_TIMEOUT", -11},
+        {"ERR_FAILED", -12},
+        {"INFO_API_VERSION", 1},
+        {"INFO_SCREEN_WIDTH", 2},
+        {"INFO_SCREEN_HEIGHT", 3},
+        {"INFO_ROUND", 4},
+        {"INFO_SAFE_INSET", 5},
+        {"INFO_TOUCH", 6},
+        {"INFO_BUTTONS", 7},
+        {"INFO_KNOB", 8},
+        {"INFO_MEM_BUDGET", 10},
+        {"INFO_MEM_USED", 11},
+        {"INFO_CONNECTED", 12},
+        {"STOP_USER", 1},
+        {"STOP_REPLACED", 2},
+        {"STOP_CALL", 3},
+        {"STOP_VIDEO", 4},
+        {"STOP_EXIT", 5},
+        {"STOP_UPDATE", 6},
+        {"BUTTON_PRIMARY", 1},
+        {"BUTTON_SECONDARY", 2},
+        {"BUTTON_UP", 3},
+        {"BUTTON_DOWN", 4},
+        {"BUTTON_LEFT", 5},
+        {"BUTTON_RIGHT", 6},
+        {"BUTTON_ENTER", 7},
+        {"BUTTON_BACK", 8},
+        {"BTN_DOWN", 1},
+        {"BTN_UP", 2},
+        {"BTN_LONG", 3},
+        {"GESTURE_LEFT", 1},
+        {"GESTURE_RIGHT", 2},
+        {"GESTURE_UP", 3},
+        {"GESTURE_DOWN", 4},
+        {"MUSE_IDLE", 0},
+        {"MUSE_LISTENING", 1},
+        {"MUSE_THINKING", 2},
+        {"MUSE_SPEAKING", 3},
+        {"MUSE_ERROR", 4},
+        {"CHAT_MESSAGE", 1},
+        {"CHAT_TEXT", 2},
+        {"CHAT_DONE", 3},
+        {"CHAT_BUSY", 4},
+        {"CHAT_CONNECTED", 5},
+        {"CHAT_INFO_ROLE", 1},
+        {"CHAT_INFO_LENGTH", 2},
+        {"CHAT_INFO_DONE", 3},
+        {"CHAT_INFO_TRUNCATED", 4},
+        {"ROLE_USER", 1},
+        {"ROLE_MUSE", 2},
+        {"ROLE_APP", 3},
+        {"PART_MAIN", 0},
+        {"PART_SCROLLBAR", 256},
+        {"PART_INDICATOR", 512},
+        {"PART_KNOB", 768},
+        {"PART_SELECTED", 1024},
+        {"PART_ITEMS", 1280},
+        {"PART_CURSOR", 1536},
+        {"STATE_DEFAULT", 0},
+        {"STATE_CHECKED", 1},
+        {"STATE_FOCUSED", 2},
+        {"STATE_PRESSED", 4},
+        {"STATE_DISABLED", 8},
+        {"STATE_EDITED", 16},
+        {"ALIGN_DEFAULT", 0},
+        {"ALIGN_TOP_LEFT", 1},
+        {"ALIGN_TOP_MID", 2},
+        {"ALIGN_TOP_RIGHT", 3},
+        {"ALIGN_BOTTOM_LEFT", 4},
+        {"ALIGN_BOTTOM_MID", 5},
+        {"ALIGN_BOTTOM_RIGHT", 6},
+        {"ALIGN_LEFT_MID", 7},
+        {"ALIGN_RIGHT_MID", 8},
+        {"ALIGN_CENTER", 9},
+        {"ALIGN_OUT_TOP_LEFT", 10},
+        {"ALIGN_OUT_TOP_MID", 11},
+        {"ALIGN_OUT_TOP_RIGHT", 12},
+        {"ALIGN_OUT_BOTTOM_LEFT", 13},
+        {"ALIGN_OUT_BOTTOM_MID", 14},
+        {"ALIGN_OUT_BOTTOM_RIGHT", 15},
+        {"ALIGN_OUT_LEFT_TOP", 16},
+        {"ALIGN_OUT_LEFT_MID", 17},
+        {"ALIGN_OUT_LEFT_BOTTOM", 18},
+        {"ALIGN_OUT_RIGHT_TOP", 19},
+        {"ALIGN_OUT_RIGHT_MID", 20},
+        {"ALIGN_OUT_RIGHT_BOTTOM", 21},
+        {"TEXT_ALIGN_AUTO", 0},
+        {"TEXT_ALIGN_LEFT", 1},
+        {"TEXT_ALIGN_CENTER", 2},
+        {"TEXT_ALIGN_RIGHT", 3},
+        {"FONT_DEFAULT", 0},
+        {"FONT_14", 1},
+        {"FONT_16", 2},
+        {"FONT_20", 3},
+        {"FONT_28", 4},
+        {"FONT_48", 5},
+        {"LAYOUT_NONE", 0},
+        {"LAYOUT_FLEX", 1},
+        {"LAYOUT_GRID", 2},
+        {"FLEX_ROW", 0},
+        {"FLEX_COLUMN", 1},
+        {"FLEX_ROW_WRAP", 2},
+        {"FLEX_COLUMN_WRAP", 3},
+        {"FLEX_ROW_REVERSE", 4},
+        {"FLEX_COLUMN_REVERSE", 5},
+        {"PLACE_START", 0},
+        {"PLACE_END", 1},
+        {"PLACE_CENTER", 2},
+        {"PLACE_SPACE_EVENLY", 3},
+        {"PLACE_SPACE_AROUND", 4},
+        {"PLACE_SPACE_BETWEEN", 5},
+        {"DIR_NONE", 0},
+        {"DIR_LEFT", 1},
+        {"DIR_RIGHT", 2},
+        {"DIR_TOP", 4},
+        {"DIR_BOTTOM", 8},
+        {"DIR_HOR", 3},
+        {"DIR_VER", 12},
+        {"DIR_ALL", 15},
+        {"LONG_WRAP", 0},
+        {"LONG_DOTS", 1},
+        {"LONG_SCROLL", 2},
+        {"LONG_SCROLL_CIRCULAR", 3},
+        {"LONG_CLIP", 4},
+        {"GRAD_NONE", 0},
+        {"GRAD_VER", 1},
+        {"GRAD_HOR", 2},
+        {"BORDER_NONE", 0},
+        {"BORDER_BOTTOM", 1},
+        {"BORDER_TOP", 2},
+        {"BORDER_LEFT", 4},
+        {"BORDER_RIGHT", 8},
+        {"BORDER_FULL", 15},
+        {"ARC_NORMAL", 0},
+        {"ARC_SYMMETRICAL", 1},
+        {"ARC_REVERSE", 2},
+        {"BAR_NORMAL", 0},
+        {"BAR_SYMMETRICAL", 1},
+        {"BAR_RANGE", 2},
+        {"ORIENT_AUTO", 0},
+        {"ORIENT_HORIZONTAL", 1},
+        {"ORIENT_VERTICAL", 2},
+        {"CHART_NONE", 0},
+        {"CHART_LINE", 1},
+        {"CHART_BAR", 2},
+        {"EASE_LINEAR", 0},
+        {"EASE_IN", 1},
+        {"EASE_OUT", 2},
+        {"EASE_IN_OUT", 3},
+        {"EASE_OVERSHOOT", 4},
+        {"EASE_BOUNCE", 5},
+        {"EASE_STEP", 6},
+        {"ANIM_REPEAT", 256},
+        {"ANIM_REVERSE", 512},
+        {"W_OBJ", 1},
+        {"W_LABEL", 2},
+        {"W_BUTTON", 3},
+        {"W_IMAGE", 4},
+        {"W_LINE", 5},
+        {"W_ARC", 6},
+        {"W_BAR", 7},
+        {"W_SLIDER", 8},
+        {"W_SWITCH", 9},
+        {"W_CHECKBOX", 10},
+        {"W_ROLLER", 11},
+        {"W_DROPDOWN", 12},
+        {"W_TEXTAREA", 13},
+        {"W_KEYBOARD", 14},
+        {"W_SCALE", 15},
+        {"W_SPINNER", 16},
+        {"W_CHART", 17},
+        {"W_TABLE", 18},
+        {"W_CANVAS", 19},
+        {"P_X", 1},
+        {"P_Y", 2},
+        {"P_WIDTH", 3},
+        {"P_HEIGHT", 4},
+        {"P_MIN_WIDTH", 5},
+        {"P_MAX_WIDTH", 6},
+        {"P_MIN_HEIGHT", 7},
+        {"P_MAX_HEIGHT", 8},
+        {"P_ALIGN", 9},
+        {"P_HIDDEN", 10},
+        {"P_CLICKABLE", 11},
+        {"P_SCROLLABLE", 12},
+        {"P_CHECKABLE", 13},
+        {"P_EVENT_BUBBLE", 14},
+        {"P_FLOATING", 15},
+        {"P_CHECKED", 16},
+        {"P_DISABLED", 17},
+        {"P_SCROLL_DIR", 18},
+        {"P_SCROLLBAR_MODE", 19},
+        {"P_SCROLL_SNAP_X", 20},
+        {"P_SCROLL_SNAP_Y", 21},
+        {"P_SCROLL_X", 22},
+        {"P_SCROLL_Y", 23},
+        {"P_INDEX", 24},
+        {"P_CHILD_COUNT", 25},
+        {"P_LAYOUT", 26},
+        {"P_FLEX_FLOW", 27},
+        {"P_FLEX_MAIN_PLACE", 28},
+        {"P_FLEX_CROSS_PLACE", 29},
+        {"P_FLEX_TRACK_PLACE", 30},
+        {"P_FLEX_GROW", 31},
+        {"P_BG_COLOR", 100},
+        {"P_BG_OPA", 101},
+        {"P_BG_GRAD_COLOR", 102},
+        {"P_BG_GRAD_DIR", 103},
+        {"P_BORDER_COLOR", 104},
+        {"P_BORDER_WIDTH", 105},
+        {"P_BORDER_OPA", 106},
+        {"P_BORDER_SIDE", 107},
+        {"P_OUTLINE_COLOR", 108},
+        {"P_OUTLINE_WIDTH", 109},
+        {"P_OUTLINE_PAD", 110},
+        {"P_SHADOW_COLOR", 111},
+        {"P_SHADOW_WIDTH", 112},
+        {"P_SHADOW_OPA", 113},
+        {"P_SHADOW_OFFSET_X", 114},
+        {"P_SHADOW_OFFSET_Y", 115},
+        {"P_SHADOW_SPREAD", 116},
+        {"P_RADIUS", 117},
+        {"P_PAD_ALL", 118},
+        {"P_PAD_LEFT", 119},
+        {"P_PAD_RIGHT", 120},
+        {"P_PAD_TOP", 121},
+        {"P_PAD_BOTTOM", 122},
+        {"P_PAD_ROW", 123},
+        {"P_PAD_COLUMN", 124},
+        {"P_TEXT_COLOR", 125},
+        {"P_TEXT_OPA", 126},
+        {"P_TEXT_FONT", 127},
+        {"P_TEXT_ALIGN", 128},
+        {"P_TEXT_LETTER_SPACE", 129},
+        {"P_TEXT_LINE_SPACE", 130},
+        {"P_TEXT_DECOR", 131},
+        {"P_LINE_COLOR", 132},
+        {"P_LINE_WIDTH", 133},
+        {"P_LINE_OPA", 134},
+        {"P_LINE_ROUNDED", 135},
+        {"P_LINE_DASH_WIDTH", 136},
+        {"P_LINE_DASH_GAP", 137},
+        {"P_ARC_COLOR", 138},
+        {"P_ARC_WIDTH", 139},
+        {"P_ARC_OPA", 140},
+        {"P_ARC_ROUNDED", 141},
+        {"P_IMAGE_OPA", 142},
+        {"P_IMAGE_RECOLOR", 143},
+        {"P_IMAGE_RECOLOR_OPA", 144},
+        {"P_OPA", 145},
+        {"P_TRANSFORM_ROTATION", 146},
+        {"P_TRANSFORM_SCALE", 147},
+        {"P_TRANSFORM_PIVOT_X", 148},
+        {"P_TRANSFORM_PIVOT_Y", 149},
+        {"P_TRANSLATE_X", 150},
+        {"P_TRANSLATE_Y", 151},
+        {"P_LENGTH", 152},
+        {"P_CLIP_CORNER", 153},
+        {"P_ANIM_DURATION", 154},
+        {"P_TEXT", 200},
+        {"P_LONG_MODE", 201},
+        {"P_VALUE", 202},
+        {"P_MIN_VALUE", 203},
+        {"P_MAX_VALUE", 204},
+        {"P_START_VALUE", 205},
+        {"P_BAR_MODE", 206},
+        {"P_ORIENTATION", 207},
+        {"P_ARC_MODE", 208},
+        {"P_START_ANGLE", 209},
+        {"P_END_ANGLE", 210},
+        {"P_BG_START_ANGLE", 211},
+        {"P_BG_END_ANGLE", 212},
+        {"P_ROTATION", 213},
+        {"P_OPTIONS", 214},
+        {"P_SELECTED", 215},
+        {"P_VISIBLE_ROWS", 216},
+        {"P_INFINITE", 217},
+        {"P_LIST_DIR", 218},
+        {"P_PLACEHOLDER", 219},
+        {"P_ONE_LINE", 220},
+        {"P_PASSWORD", 221},
+        {"P_MAX_LENGTH", 222},
+        {"P_ACCEPTED_CHARS", 223},
+        {"P_CURSOR_POS", 224},
+        {"P_TEXTAREA", 225},
+        {"P_KEYBOARD_MODE", 226},
+        {"P_SCALE_MODE", 227},
+        {"P_TOTAL_TICKS", 228},
+        {"P_MAJOR_TICK_EVERY", 229},
+        {"P_LABEL_SHOW", 230},
+        {"P_ANGLE_RANGE", 231},
+        {"P_SPIN_TIME", 232},
+        {"P_ARC_SWEEP", 233},
+        {"P_CHART_TYPE", 234},
+        {"P_POINT_COUNT", 235},
+        {"P_UPDATE_MODE", 236},
+        {"P_HOR_DIV_LINES", 237},
+        {"P_VER_DIV_LINES", 238},
+        {"P_ROW_COUNT", 239},
+        {"P_COLUMN_COUNT", 240},
+        {"P_IMAGE_SCALE", 241},
+        {"P_OFFSET_X", 242},
+        {"P_OFFSET_Y", 243},
+        {"P_INNER_ALIGN", 244},
+        {"P_Y_INVERT", 245},
+        {"UI_CLICKED", 1},
+        {"UI_PRESSED", 2},
+        {"UI_RELEASED", 4},
+        {"UI_LONG_PRESSED", 8},
+        {"UI_VALUE_CHANGED", 16},
+        {"UI_FOCUSED", 32},
+        {"UI_DEFOCUSED", 64},
+        {"IMAGE_CENTER", 0},
+        {"IMAGE_TOP_LEFT", 1},
+        {"IMAGE_STRETCH", 2},
+        {"IMAGE_TILE", 3},
+        {"IMAGE_CONTAIN", 4},
+        {"IMAGE_COVER", 5},
+    };
+    for (size_t i = 0; i < sizeof consts / sizeof consts[0]; i++)
+        set_const(L, consts[i].name, consts[i].value);
+    /* Wrap the async bindings in their await face (f_async_wrap). */
+    static const struct { const char *name; int shape, mode; } wraps[] = {
+        {"chat_send", SHAPE_RESULT, 0},
+        {"file_read", SHAPE_FILE, 0},
+        {"state_save", SHAPE_RESULT, 0},
+        {"state_load", SHAPE_LOAD, 2},
+        {"ui_image_load", SHAPE_RESULT, 1},
+    };
+    for (size_t i = 0; i < sizeof wraps / sizeof wraps[0]; i++) {
+        lua_getfield(L, -1, wraps[i].name);
+        lua_pushinteger(L, wraps[i].shape);
+        lua_pushinteger(L, wraps[i].mode);
+        lua_pushcclosure(L, f_async_wrap, 3);
+        lua_setfield(L, -2, wraps[i].name);
+    }
     lua_setglobal(L, "gadget");
 }
 
@@ -3674,9 +3937,13 @@ static void stop_app(int reason)
     for (int i = 0; i < MAX_TIMERS; i++) s_timers[i].used = false;
     for (int i = 0; i < MAX_OPS; i++) {
         /* Heap ops: their callbacks still end them and free them; the
-         * generation check keeps their EV_DONE from the next app. */
+         * generation check keeps their result from the next app. */
         if (s_ops[i] && s_ops[i]->req > 0) muse_link_req_cancel(s_ops[i]->req);
         s_ops[i] = NULL;
+    }
+    for (int i = 0; i < MAX_WAITERS; i++) {
+        if (s_waiters[i].used) luaL_unref(s_L, LUA_REGISTRYINDEX, s_waiters[i].ref);
+        s_waiters[i].used = false;
     }
     state_cache_clear();
     for (int i = 0; i < 32; i++) { heap_caps_free(s_styles[i]); s_styles[i] = NULL; }
@@ -3742,30 +4009,71 @@ static bool start_app(char *script, const char *name, unsigned perms, bool from_
     return true;
 }
 
+/* A state_load's landing: cache it, and answer 0 or the ERR_ the task
+ * resumes with. op->data stays for the resume's string; op_release
+ * frees it. */
+static int state_load_finish(op_t *op)
+{
+    int status = op->status == 416 ? 404 : op->status;
+    if (status < 200 || status >= 300) {
+        if (status == 404) {
+            state_entry_t *e = state_entry(op->tag, true);
+            if (e) e->present = false;
+        }
+        return vm_error(status);
+    }
+    if (op->cut || op->len > STATE_MAX || state_total_except(op->tag) + op->len > STATE_MAX)
+        return ERR_TOO_LARGE;
+    state_entry_t *entry = state_entry(op->tag, true);
+    if (!entry) return ERR_LIMIT;
+    char *copy = psram_alloc(op->len + 1);
+    if (!copy) return ERR_NO_MEMORY;
+    memcpy(copy, op->data ? op->data : (const uint8_t *)"", op->len);
+    copy[op->len] = ' ';
+    heap_caps_free(entry->data);
+    entry->data = copy;
+    entry->len = op->len;
+    entry->present = true;
+    return 0;
+}
+
 static void handle_op_done(op_t *op)
 {
     if (!s_running || op->gen != s_app_gen) {
         op_release(op);
         return;
     }
-    if (op->kind == 3) { /* chat history: internal, no EV_DONE */
+    if (op->kind == 3) { /* chat history: internal, no waiter */
         if (op->status >= 200 && op->status < 300) chat_apply_history(op);
         op_release(op);
         return;
     }
     int result = op->status >= 200 && op->status < 300 ? 0 : vm_error(op->status);
     if (op->kind == 2 && op->status == 416) result = 0; /* at or past the end */
-    if (op->kind == 2 && s_L) {
-        /* file_read data rides EV_DONE's handler via gadget.last_file. */
-        lua_getglobal(s_L, "gadget");
-        if (!result) lua_pushlstring(s_L, op->data ? (const char *)op->data : "", op->len);
-        else lua_pushnil(s_L);
-        lua_setfield(s_L, -2, "last_file");
-        lua_pop(s_L, 1);
+    if (op->kind == 5) result = state_load_finish(op);
+    waiter_t w;
+    if (waiter_take(WAIT_OP, op->id, &w)) {
+        /* Awaiting task: resume it with the result. */
+        int n;
+        if (w.shape == SHAPE_FILE || w.shape == SHAPE_LOAD) {
+            if (!result) {
+                lua_pushlstring(w.co, op->data ? (const char *)op->data : "", op->len);
+                n = 1;
+            } else {
+                lua_pushnil(w.co);
+                lua_pushinteger(w.co, result);
+                n = 2;
+            }
+        } else {
+            lua_pushinteger(w.co, result);
+            n = 1;
+        }
+        op_release(op);
+        resume_co(w.co, w.ref, n, NULL);
+        return;
     }
-    int args[3] = {EV_DONE, op->id, result};
+    /* No waiter (a coroutine the app resumed itself): drop the result. */
     op_release(op);
-    call_lua("on_event", 3, args, HOOK_CALLBACK);
 }
 
 static void app_task(void *arg)
@@ -3784,6 +4092,11 @@ static void app_task(void *arg)
                 int64_t d = (s_timers[i].deadline_us - now) / 1000;
                 if (d < wait_ms) wait_ms = d < 0 ? 0 : (int)d;
             }
+            for (int i = 0; i < MAX_WAITERS; i++) {
+                if (!s_waiters[i].used || s_waiters[i].kind != WAIT_SLEEP) continue;
+                int64_t d = (s_waiters[i].deadline_us - now) / 1000;
+                if (d < wait_ms) wait_ms = d < 0 ? 0 : (int)d;
+            }
         }
         msg_t m;
         if (xQueueReceive(s_queue, &m, pdMS_TO_TICKS(wait_ms)) == pdTRUE) {
@@ -3797,18 +4110,13 @@ static void app_task(void *arg)
             case MSG_STOP: stop_app(m.a ? m.a : STOP_USER); break;
             case MSG_EXIT: stop_app(m.a); break;
             case MSG_INPUT:
-                if (s_running) {
-                    int args[3] = {m.a, m.b, m.c};
-                    call_lua("on_event", 3, args, HOOK_CALLBACK);
-                }
+                if (s_running) dispatch_event(m.a, m.b, m.c);
                 break;
             case MSG_UI:
                 if (s_running) {
                     object_t *rec = obj_at(m.a);
-                    if (rec && (rec->ui_events == 0 || (rec->ui_events & (unsigned)m.b))) {
-                        int args[3] = {EV_UI, m.a, m.b};
-                        call_lua("on_event", 3, args, HOOK_CALLBACK);
-                    }
+                    if (rec && (rec->ui_events == 0 || (rec->ui_events & (unsigned)m.b)))
+                        dispatch_event(EV_UI, m.a, m.b);
                 }
                 break;
             case MSG_OP_DONE:
@@ -3841,10 +4149,11 @@ static void app_task(void *arg)
                     result = ERR_HANDLE;
                 }
                 heap_caps_free(img);
-                if (rec) {
-                    /* Sent without ui_on, as the WASM engine's. */
-                    int args[3] = {EV_UI, m.a, result ? 4096 : 2048};
-                    call_lua("on_event", 3, args, HOOK_CALLBACK);
+                waiter_t w;
+                if (s_running && (uint32_t)m.c == s_app_gen &&
+                    waiter_take(WAIT_IMAGE, m.a, &w)) {
+                    lua_pushinteger(w.co, result);
+                    resume_co(w.co, w.ref, 1, NULL);
                 }
                 break;
             }
@@ -3858,21 +4167,14 @@ static void app_task(void *arg)
                     }
                     lua_setfield(s_L, -2, "last_dev");
                     lua_pop(s_L, 1);
-                    int args[3] = {EV_DEV_DATA, m.a, m.n_values};
-                    call_lua("on_event", 3, args, HOOK_CALLBACK);
+                    dispatch_event(EV_DEV_DATA, m.a, m.n_values);
                 }
                 break;
             case MSG_DEV_EVENT:
-                if (s_running) {
-                    int args[3] = {EV_DEV_EVENT, m.a, m.b};
-                    call_lua("on_event", 3, args, HOOK_CALLBACK);
-                }
+                if (s_running) dispatch_event(EV_DEV_EVENT, m.a, m.b);
                 break;
             case MSG_SOUND:
-                if (s_running) {
-                    int args[3] = {EV_SOUND, m.a, m.b};
-                    call_lua("on_event", 3, args, HOOK_CALLBACK);
-                }
+                if (s_running) dispatch_event(EV_SOUND, m.a, m.b);
                 break;
             }
         }
@@ -3886,13 +4188,28 @@ static void app_task(void *arg)
                 int id = s_timers[i].id;
                 if (s_timers[i].period_ms) s_timers[i].deadline_us = now + (int64_t)s_timers[i].period_ms * 1000;
                 else s_timers[i].used = false;
-                int args[3] = {EV_TIMER, id, 0};
-                call_lua("on_event", 3, args, HOOK_CALLBACK);
+                dispatch_event(EV_TIMER, id, 0);
                 if (!s_running) break;
             }
             if (s_running && s_fps > 0 && now >= s_next_frame_us) {
                 s_next_frame_us = now + 1000000 / s_fps;
                 call_lua("on_frame", 0, NULL, HOOK_CALLBACK);
+            }
+            while (s_running) { /* due sleepers, one resume at a time */
+                waiter_t w;
+                bool found = false;
+                now = esp_timer_get_time();
+                for (int i = 0; i < MAX_WAITERS; i++) {
+                    if (s_waiters[i].used && s_waiters[i].kind == WAIT_SLEEP &&
+                        now >= s_waiters[i].deadline_us) {
+                        w = s_waiters[i];
+                        s_waiters[i].used = false;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) break;
+                resume_co(w.co, w.ref, 0, NULL);
             }
             if (s_running && s_exit_requested) stop_app(s_exit_reason);
         }

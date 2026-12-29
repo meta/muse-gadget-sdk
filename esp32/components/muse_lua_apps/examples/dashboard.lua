@@ -51,8 +51,17 @@ function on_start()
   show_battery()
   g.sys_timer(1, 30000, 1)
   g.chat_open()
-  local saved = g.state_load("presses")
-  if type(saved) == "string" then presses = tonumber(saved) or 0 end
+  -- A task waiting on the chat stream; on_event keeps the rest.
+  g.spawn(function()
+    while true do
+      g.chat_next()
+      show_reply()
+    end
+  end)
+  g.spawn(function()
+    local saved = g.state_load("presses")
+    if type(saved) == "string" then presses = tonumber(saved) or presses end
+  end)
 end
 function on_event(ev, a, b)
   if ev == g.EV_TIMER then
@@ -61,12 +70,14 @@ function on_event(ev, a, b)
     local r = g.last_dev
     local m = math.abs(r[1] or 0) + math.abs(r[2] or 0) + math.abs(r[3] or 0)
     g.ui_chart_push(chart, series, math.floor(m * 1000))
-  elseif ev == g.EV_CHAT then
-    show_reply()
   elseif ev == g.EV_UI and a == ask_btn then
     presses = presses + 1
-    g.state_save("presses", tostring(presses))
-    g.chat_send("Hi from the dashboard")
+    local n = presses
+    -- Sequential awaits: the save lands before the send goes out.
+    g.spawn(function()
+      g.state_save("presses", tostring(n))
+      g.chat_send("Hi from the dashboard")
+    end)
   end
 end
 function on_stop()

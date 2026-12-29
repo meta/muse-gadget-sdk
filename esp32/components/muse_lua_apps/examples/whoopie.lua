@@ -38,13 +38,17 @@ function on_start()
   g.ui_set(caption, g.P_TEXT_FONT, g.FONT_14); g.ui_set(caption, g.P_TEXT_COLOR, 0x8E8CA8)
   g.ui_set_text(caption, g.P_TEXT, "tap it")
   g.ui_align(caption, g.ALIGN_CENTER, 0, s // 3)
-  g.file_read("pfft.raw", 0) -- relative to the app folder, as WASM file_read
+  -- file_read is await-only: a task waits for the string (or nil,err).
+  g.spawn(function()
+    local data = g.file_read("pfft.raw", 0) -- relative to the app folder
+    if data then
+      pcm = data
+      g.ui_set_text(caption, g.P_TEXT, "tap it")
+    end
+  end)
 end
 function on_event(ev, a, b)
-  if ev == g.EV_DONE and g.last_file then
-    pcm = g.last_file
-    g.ui_set_text(caption, g.P_TEXT, "tap it")
-  elseif ev == g.EV_TOUCH_DOWN or (ev == g.EV_BUTTON and b == g.BTN_DOWN) then
+  if ev == g.EV_TOUCH_DOWN or (ev == g.EV_BUTTON and b == g.BTN_DOWN) then
     local s = g.sys_info(g.INFO_SCREEN_WIDTH)
     g.ui_animate(body, g.P_WIDTH, s * 54 // 100, 180, g.EASE_OUT)
     g.ui_animate(body, g.P_HEIGHT, s * 19 // 100, 180, g.EASE_OUT)

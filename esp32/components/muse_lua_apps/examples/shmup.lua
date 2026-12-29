@@ -77,7 +77,8 @@ local function hurt()
     alive = false
     if score > best then
       best = score
-      g.state_save("shmup_best", tostring(score))
+      local v = best
+      g.spawn(function() g.state_save("shmup_best", tostring(v)) end)
     end
     g.sys_log("shmup: game over score=" .. score)
   end
@@ -332,7 +333,9 @@ function on_start()
   g.sys_frame_rate(20)
   dev = g.dev_find("orientation")
   if dev >= 0 then g.dev_open(dev, 20) end
-  best = tonumber(g.state_load("shmup_best") or "") or 0
+  g.spawn(function()
+    best = tonumber(g.state_load("shmup_best") or "") or best
+  end)
   reset()
   g.sys_log("shmup: started imu=" .. dev)
 end

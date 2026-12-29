@@ -6,8 +6,15 @@ local g = gadget
 local img, label
 local function load()
   g.ui_set_text(label, g.P_TEXT, "loading...")
-  local rc = g.ui_image_load(img, "/photos/cat.jpg")
-  if rc < 0 then g.ui_set_text(label, g.P_TEXT, "load refused: " .. rc) end
+  -- ui_image_load in a task resumes when the picture is on screen.
+  g.spawn(function()
+    local rc = g.ui_image_load(img, "/photos/cat.jpg")
+    if rc == 0 then
+      g.ui_set_text(label, g.P_TEXT, "tap to reload")
+    else
+      g.ui_set_text(label, g.P_TEXT, "no /photos/cat.jpg on the gadget")
+    end
+  end)
 end
 function on_start()
   local inset = g.sys_info(g.INFO_SAFE_INSET)
@@ -25,11 +32,5 @@ function on_start()
   load()
 end
 function on_event(ev, a, b)
-  if ev == g.EV_UI and a == img and b == g.UI_LOADED then
-    g.ui_set_text(label, g.P_TEXT, "tap to reload")
-  elseif ev == g.EV_UI and a == img and b == g.UI_LOAD_FAILED then
-    g.ui_set_text(label, g.P_TEXT, "no /photos/cat.jpg on the gadget")
-  elseif ev == g.EV_UI and a == img and b == g.UI_CLICKED then
-    load()
-  end
+  if ev == g.EV_UI and a == img and b == g.UI_CLICKED then load() end
 end
