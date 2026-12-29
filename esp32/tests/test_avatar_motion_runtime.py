@@ -513,7 +513,7 @@ def stage_motion(stage):
 
 class AvatarMotionRuntime(unittest.TestCase):
     def test_worker_transitions_and_frame_pacing(self):
-        self.run_worker(False, range(22))
+        self.run_worker(None, range(22))
 
     def test_s3_18_resume_with_limited_internal_ram(self):
         self.run_worker("18", [22])
