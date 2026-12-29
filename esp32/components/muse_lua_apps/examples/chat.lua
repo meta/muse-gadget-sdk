@@ -1,7 +1,7 @@
 -- gadget: name=chat permissions=chat.read,chat.send
 -- Latest reply big on screen; tap to send a hello; talk key records for Muse.
 local g = gadget
-local reply_label, mode_label, send_btn
+local reply_label, mode_label, send_btn, close_btn
 local function show_reply()
   local id = g.chat_latest(0)
   if id >= 0 and g.chat_info(id, g.CHAT_INFO_ROLE) == g.ROLE_MUSE then
@@ -26,6 +26,13 @@ function on_start()
   g.ui_set_text(send_btn, g.P_TEXT, "Say hi")
   g.ui_align(send_btn, g.ALIGN_BOTTOM_MID, 0, -inset - 12)
   g.ui_on(send_btn, g.UI_CLICKED)
+  -- talk_key(1) gives the talk key back to recording, so the long-press
+  -- exit hold no longer closes the app: it needs an on-screen Close.
+  close_btn = g.ui_create(g.W_BUTTON, g.UI_ROOT)
+  g.ui_set(close_btn, g.P_WIDTH, 104); g.ui_set(close_btn, g.P_HEIGHT, 48)
+  g.ui_set_text(close_btn, g.P_TEXT, "Close")
+  g.ui_align(close_btn, g.ALIGN_TOP_RIGHT, -inset - 8, inset + 8)
+  g.ui_on(close_btn, g.UI_CLICKED)
   g.muse_talk_key(1)
   g.chat_open()
   g.sys_timer(1, 1000, 1)
@@ -38,8 +45,10 @@ function on_event(ev, a, b)
     g.ui_set_text(mode_label, g.P_TEXT, modes[g.muse_mode()] or "?")
     local cap = g.muse_caption()
     if type(cap) == "string" and cap ~= "" then g.ui_set_text(reply_label, g.P_TEXT, cap) end
+  elseif ev == g.EV_UI and a == close_btn then
+    g.sys_exit()
   elseif ev == g.EV_UI and a == send_btn then
     g.chat_send("Hi from the chat app")
   end
 end
-function on_stop() g.chat_close() end
+function on_stop() g.muse_talk_key(0); g.chat_close() end

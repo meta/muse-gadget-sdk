@@ -41,6 +41,7 @@ function on_start()
   g.ui_align(state_label, g.ALIGN_CENTER, 0, 18)
   for i = 1, 3 do
     lap_labels[i] = g.ui_create(g.W_LABEL, g.UI_ROOT)
+    g.ui_set_text(lap_labels[i], g.P_TEXT, "")
     g.ui_set(lap_labels[i], g.P_TEXT_FONT, g.FONT_14)
     g.ui_set(lap_labels[i], g.P_TEXT_COLOR, 0x8E8CA8)
     g.ui_align(lap_labels[i], g.ALIGN_CENTER, 0, 44 + i * 20)
