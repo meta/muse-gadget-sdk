@@ -19,9 +19,21 @@ endif()
 idf_component_register(
     SRCS ${srcs}
     INCLUDE_DIRS "include" "lua"
-    PRIV_REQUIRES muse capabilities_registry esp_timer esp_hw_support nvs_flash
+    PRIV_REQUIRES muse capabilities_registry esp_timer esp_hw_support
 )
 if(CONFIG_MUSE_LUA_APPS)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE LUA_USE_C89)
     target_compile_options(${COMPONENT_LIB} PRIVATE -Wno-error -Os)
+endif()
+
+if(CONFIG_MUSE_LUA_APPS AND CONFIG_LV_USE_LODEPNG)
+    # The PNG decoder at -Os, as this component builds: ui_image_load
+    # decodes once per picture, and the 2.16's OTA slot is the budget
+    # that made Lua worth having beside the WebAssembly engine.
+    idf_component_get_property(lvgl_lib lvgl__lvgl COMPONENT_LIB)
+    idf_component_get_property(lvgl_dir lvgl__lvgl COMPONENT_DIR)
+    set_source_files_properties(
+        "${lvgl_dir}/src/libs/lodepng/lodepng.c"
+        "${lvgl_dir}/src/image/lv_lodepng.c"
+        TARGET_DIRECTORY ${lvgl_lib} PROPERTIES COMPILE_OPTIONS "-Os")
 endif()

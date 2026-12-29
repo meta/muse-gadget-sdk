@@ -4,7 +4,7 @@ local g = gadget
 local reply_label, mode_label, send_btn, close_btn
 local function show_reply()
   local id = g.chat_latest(0)
-  if id >= 0 and g.chat_info(id, g.CHAT_INFO_ROLE) == g.ROLE_MUSE then
+  if id > 0 and g.chat_info(id, g.CHAT_INFO_ROLE) == g.ROLE_MUSE then
     g.ui_set_text(reply_label, g.P_TEXT, g.chat_text(id))
   end
 end

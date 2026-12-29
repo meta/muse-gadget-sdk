@@ -1,11 +1,12 @@
 /* Lua apps: a Lua 5.4 runtime mirroring the WebAssembly apps API 1.5 groups
  * (components/muse_apps/sdk/api) as a `gadget` Lua table, on the shared app
- * view. See include/muse_lua_apps.h and README.md for the contract and the
- * deliberate differences (state in NVS, chat history snapshot, no launcher).
+ * view. See include/muse_lua_apps.h and README.md for the contract.
  *
  * One app task owns the Lua state and every LVGL object the app makes;
  * input, command, request and device callbacks only enqueue. The allocator
- * is capped PSRAM; each callback runs under an instruction hook.
+ * is capped PSRAM; each callback runs under an instruction hook. A worker
+ * task does the blocking VM work (state saves, image fetch and decode);
+ * chat_open's subscription frames are queued to the app task as lines.
  */
 #include <ctype.h>
 #include <math.h>
@@ -15,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -44,7 +46,15 @@
 #include "muse_state.h"
 #include "muse_ui.h"
 #include "muse_voice.h"
-#include "nvs.h"
+#include "esp_mac.h"
+#if CONFIG_MUSE_LUA_APPS_IMAGE
+#if CONFIG_ESP_ROM_HAS_JPEG_DECODE
+#include "rom/tjpgd.h"   /* the ROM's TJpgDec, as image_fetch.c uses */
+#endif
+#if LV_USE_LODEPNG
+#include "src/libs/lodepng/lodepng.h"
+#endif
+#endif
 
 static const char *TAG = "lua_apps";
 
@@ -71,6 +81,13 @@ enum { STOP_USER = 1, STOP_REPLACED = 2, STOP_CALL = 3, STOP_VIDEO = 4, STOP_EXI
 #define HOOK_START 4000000
 #define HOOK_CALLBACK 1000000
 
+/* A decoded PNG/JPEG: RGB565, or RGB565A8 with transparency, after this
+ * header in one PSRAM block (as muse_apps_ui.c's image_t). */
+typedef struct {
+    lv_image_dsc_t dsc;
+    uint32_t pixels;
+} lua_image_t;
+
 typedef struct {
     lv_obj_t *obj;
     int type;
@@ -78,6 +95,8 @@ typedef struct {
     uint8_t *canvas_back;  /* back: cv_* draw target when double-buffered */
     int canvas_w, canvas_h, canvas_stride, canvas_opa;
     unsigned ui_events;
+    uint32_t gen;          /* moves at each create in this slot */
+    lua_image_t *image;    /* ui_image_load/set's decoded picture, or NULL */
 } object_t;
 
 typedef struct {
@@ -90,31 +109,40 @@ typedef struct {
 typedef struct {
     bool used;
     int id;
-    int kind; /* 1 chat_send, 2 file_read, 3 chat_history */
+    int kind; /* 1 chat_send, 2 file_read, 3 chat_history, 4 state_save */
     int64_t req;
     uint8_t *data;
     size_t len, cap;
     int status;
+    uint32_t gen; /* the app run that started it; a later run ignores it */
 } op_t;
 
 typedef struct {
-    int role; /* 1 user, 2 muse, 3 app */
-    char *text;
+    int id;          /* the app's message id, from 1, never reused in a run */
+    char key[72];    /* the VM's message_id, normalised, or "" */
+    int role;        /* 1 user, 2 muse, 3 app */
+    bool done, cut;  /* cut: text hit the 4 KB cap */
+    bool persisted, withdrawn, told_text;
+    bool history;    /* from GET /chat/history, not the subscription */
+    uint32_t conn;   /* the subscription it arrived on */
+    char *text;      /* cleaned for the screen, PSRAM */
 } chat_msg_t;
 
 typedef enum {
     MSG_RUN, MSG_STOP, MSG_INPUT, MSG_UI, MSG_OP_DONE, MSG_DEV_DATA,
-    MSG_DEV_EVENT, MSG_SOUND, MSG_EXIT,
+    MSG_DEV_EVENT, MSG_SOUND, MSG_EXIT, MSG_CHAT_LINE, MSG_CHAT_CONN,
+    MSG_IMAGE,
 } msg_kind_t;
 
 typedef struct {
     msg_kind_t kind;
-    int a, b, c;
+    int a, b, c, d;
     char *script;   /* MSG_RUN: owned */
     char name[48];  /* MSG_RUN */
-    unsigned perms; /* MSG_RUN: 1 chat.read, 2 chat.send */
+    unsigned perms; /* MSG_RUN: 1 chat.read, 2 chat.send, 4 files.home, 8 files.gadget */
     bool from_launcher; /* MSG_RUN: ending goes back to the launcher */
     op_t *op;       /* MSG_OP_DONE */
+    void *ptr;      /* MSG_CHAT_LINE: owned line; MSG_IMAGE: lua_image_t or NULL */
     float values[CAPABILITY_FIELDS]; /* MSG_DEV_DATA */
     int n_values;
 } msg_t;
@@ -132,11 +160,15 @@ static int s_fps;
 static int64_t s_next_frame_us;
 static object_t s_objects[MAX_OBJECTS];
 static lua_timer_t s_timers[MAX_TIMERS];
-static op_t s_ops[MAX_OPS];
+static op_t *s_ops[MAX_OPS];
 static int s_next_op = 1;
-static chat_msg_t s_chat[MAX_CHAT];
+static chat_msg_t s_chat[MAX_CHAT]; /* oldest first */
 static int s_chat_count;
 static bool s_chat_open;
+static int s_chat_next_id = 1;
+static int s_chat_busy = -1; /* -1 unknown, else CHAT_BUSY's value */
+static uint32_t s_app_gen;   /* moves at each start and stop */
+static uint32_t s_image_pixels; /* decoded images shown, against the screen's count */
 static size_t s_mem_used, s_mem_peak;
 static char s_last_exit[96];
 static char s_log_tail[512];
@@ -437,7 +469,9 @@ static int f_ui_create(lua_State *L)
     }
     if (!o) { muse_app_view_unlock(); return ret_i(L, ERR_NO_MEMORY); }
     object_t *rec = &s_objects[slot];
+    uint32_t gen = rec->gen + 1;
     memset(rec, 0, sizeof *rec);
+    rec->gen = gen;
     rec->obj = o;
     rec->type = type;
     rec->canvas_opa = 255;
@@ -450,7 +484,13 @@ static void free_object_rec(object_t *o)
 {
     heap_caps_free(o->canvas_buf);
     heap_caps_free(o->canvas_back);
+    if (o->image) {
+        s_image_pixels -= o->image->pixels < s_image_pixels ? o->image->pixels : s_image_pixels;
+        heap_caps_free(o->image);
+    }
+    uint32_t gen = o->gen;
     memset(o, 0, sizeof *o);
+    o->gen = gen;
 }
 
 static int f_ui_delete(lua_State *L)
@@ -565,6 +605,20 @@ static int f_ui_set(lua_State *L)
     case 234: if (rec && rec->type == 17) lv_chart_set_type(o, (lv_chart_type_t)v); break;
     case 235: if (rec && rec->type == 17) lv_chart_set_point_count(o, (uint32_t)v); break;
     case 236: if (rec && rec->type == 17) lv_chart_set_update_mode(o, (lv_chart_update_mode_t)v); break;
+    case 241: /* P_IMAGE_SCALE: percent */
+        if (rec && rec->type == 4) lv_image_set_scale(o, (uint32_t)(v * 256 / 100 > 0 ? v * 256 / 100 : 1));
+        else rc = ERR_UNSUPPORTED;
+        break;
+    case 242: if (rec && rec->type == 4) lv_image_set_offset_x(o, v); else rc = ERR_UNSUPPORTED; break;
+    case 243: if (rec && rec->type == 4) lv_image_set_offset_y(o, v); else rc = ERR_UNSUPPORTED; break;
+    case 244: { /* P_INNER_ALIGN: IMAGE_* indexes, as the API maps them */
+        static const uint8_t aligns[] = {LV_IMAGE_ALIGN_CENTER, LV_IMAGE_ALIGN_TOP_LEFT,
+                                         LV_IMAGE_ALIGN_STRETCH, LV_IMAGE_ALIGN_TILE,
+                                         LV_IMAGE_ALIGN_CONTAIN, LV_IMAGE_ALIGN_COVER};
+        if (rec && rec->type == 4 && v >= 0 && v < 6) lv_image_set_inner_align(o, (lv_image_align_t)aligns[v]);
+        else rc = ERR_UNSUPPORTED;
+        break;
+    }
     default: rc = ERR_UNSUPPORTED; break;
     }
     muse_app_view_unlock();
@@ -1143,7 +1197,381 @@ static int f_cv_present(lua_State *L)
     return ret_i(L, 0);
 }
 
+/* ---- VM requests, paths and the worker task ----
+ * The routes and bounds are the WebAssembly engine's (muse_apps_vm.c,
+ * muse_apps_files.c, muse_apps_chat.c): the same headers, the same
+ * /fs/raw/ reads, the same POST /fs/upload state write, the same
+ * devices/<gadget>/state/<app>/ folder, so a Lua app and a WASM app of one
+ * name share state. Blocking work runs on one worker task, in order, so
+ * the app uses at most two of the session's requests at once beside its
+ * chat subscription and any chat_send/file_read ops. */
+
+#define VM_BODY_PIECE 4032 /* of a body: with its framing, under the smallest session's message (4 KB, BLE) */
+#define STATE_MAX (64 * 1024)
+#define STATE_NAMES 32
+#define STATE_NAME_MAX 32
+#define IMAGE_FILE_MAX (512 * 1024)
+#define IMAGE_LOADS_MAX 4
+
+/* x-request-id and x-app-id, then Accept, Content-Type and Range as asked:
+ * name, value pairs ending with NULL, as muse_link_req_open() takes them. */
+typedef struct {
+    char id[40];
+    const char *list[11];
+} vm_headers_t;
+static const char *const *vm_headers(vm_headers_t *h, const char *accept, const char *content_type,
+                                     const char *range)
+{
+    snprintf(h->id, sizeof h->id, "muse-app-%08lx%08lx", (unsigned long)esp_random(),
+             (unsigned long)esp_random());
+    int n = 0;
+    h->list[n++] = "x-request-id";
+    h->list[n++] = h->id;
+    h->list[n++] = "x-app-id";
+    h->list[n++] = "hatch-web"; /* the identity Muse's own chat requests carry */
+    if (accept) { h->list[n++] = "Accept"; h->list[n++] = accept; }
+    if (content_type) { h->list[n++] = "Content-Type"; h->list[n++] = content_type; }
+    if (range) { h->list[n++] = "Range"; h->list[n++] = range; }
+    h->list[n] = NULL;
+    return h->list;
+}
+
+/* A non-2xx status as the ERR_ an operation ends with (muse_apps_vm_error). */
+static int vm_error(int status)
+{
+    switch (status) {
+    case 0:
+    case -1: return ERR_OFFLINE;
+    case MUSE_LINK_REQ_TOO_LARGE:
+    case 413: return ERR_TOO_LARGE;
+    case -3:
+    case 408:
+    case 504: return ERR_TIMEOUT;
+    case 401:
+    case 403: return ERR_DENIED;
+    case 404:
+    case 410: return ERR_NOT_FOUND;
+    default: return ERR_FAILED;
+    }
+}
+
+/* One request waited for. The reply's body (2xx only) gathers in PSRAM up
+ * to max bytes, cut set past that. Returns the HTTP status, 0 if it
+ * couldn't be sent, -1 if the session ended first, -3 on timeout. */
+typedef struct {
+    SemaphoreHandle_t done, lock;
+    int status;
+    uint8_t *data;
+    size_t len, cap, max;
+    bool cut, finished, abandoned;
+} vm_sync_t;
+
+static void vm_sync_cb(void *ctx, int status, const uint8_t *data, size_t len, bool end)
+{
+    vm_sync_t *v = ctx;
+    xSemaphoreTake(v->lock, portMAX_DELAY);
+    if (status > 0) v->status = status;
+    if (data && len && v->status >= 200 && v->status < 300) {
+        size_t room = v->len < v->max ? v->max - v->len : 0;
+        if (len > room) v->cut = true;
+        size_t take = len < room ? len : room;
+        if (take && v->len + take + 1 > v->cap) {
+            size_t cap = (v->len + take + 1) * 2;
+            uint8_t *p = heap_caps_realloc(v->data, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (p) { v->data = p; v->cap = cap; }
+        }
+        if (take && v->data && v->len + take + 1 <= v->cap) {
+            memcpy(v->data + v->len, data, take);
+            v->len += take;
+            v->data[v->len] = '\0';
+        } else if (take) {
+            v->cut = true;
+        }
+    }
+    bool last = end || status < 0;
+    if (last) v->finished = true;
+    bool abandoned = last && v->abandoned;
+    xSemaphoreGive(v->lock);
+    if (!last) return;
+    if (abandoned) { /* the waiter timed out and cancelled: free it here */
+        heap_caps_free(v->data);
+        vSemaphoreDelete(v->done);
+        vSemaphoreDelete(v->lock);
+        heap_caps_free(v);
+    } else {
+        xSemaphoreGive(v->done);
+    }
+}
+
+static int vm_request(const char *verb, const char *path, const char *accept, const char *content_type,
+                      const char *range, const void *body, size_t body_len, size_t max_reply,
+                      int timeout_ms, uint8_t **out, size_t *out_len, bool *cut)
+{
+    if (out) { *out = NULL; *out_len = 0; }
+    if (cut) *cut = false;
+    if (!muse_link_req_ready()) return 0;
+    vm_sync_t *v = heap_caps_calloc(1, sizeof *v, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!v) return -1;
+    v->done = xSemaphoreCreateBinary();
+    v->lock = xSemaphoreCreateMutex();
+    v->max = max_reply;
+    if (!v->done || !v->lock) {
+        if (v->done) vSemaphoreDelete(v->done);
+        if (v->lock) vSemaphoreDelete(v->lock);
+        heap_caps_free(v);
+        return -1;
+    }
+    vm_headers_t h;
+    int64_t id = muse_link_req_open(verb, path, vm_headers(&h, accept, content_type, range),
+                                    body == NULL, vm_sync_cb, v);
+    bool sent = id != 0;
+    for (size_t at = 0; sent && body && at < body_len;) {
+        size_t piece = body_len - at < VM_BODY_PIECE ? body_len - at : VM_BODY_PIECE;
+        bool last = at + piece == body_len;
+        sent = muse_link_req_send(id, (const uint8_t *)body + at, piece, last, 5000);
+        at += piece;
+    }
+    if (sent && body && body_len == 0)
+        sent = muse_link_req_send(id, "", 0, true, 5000);
+    if (!sent) {
+        xSemaphoreTake(v->lock, portMAX_DELAY);
+        bool finished = v->finished;
+        if (!finished) v->abandoned = true;
+        xSemaphoreGive(v->lock);
+        if (id) muse_link_req_cancel(id);
+        if (finished) xSemaphoreTake(v->done, portMAX_DELAY);
+        else return 0; /* vm_sync_cb frees v when the request ends */
+    } else if (xSemaphoreTake(v->done, pdMS_TO_TICKS(timeout_ms)) != pdTRUE) {
+        xSemaphoreTake(v->lock, portMAX_DELAY);
+        bool finished = v->finished;
+        if (!finished) v->abandoned = true;
+        xSemaphoreGive(v->lock);
+        muse_link_req_cancel(id);
+        if (!finished) return -3; /* vm_sync_cb frees v */
+        xSemaphoreTake(v->done, portMAX_DELAY);
+    }
+    int status = v->status;
+    if (out && status >= 200 && status < 300) {
+        *out = v->data;
+        *out_len = v->len;
+        v->data = NULL;
+    }
+    if (cut) *cut = v->cut;
+    heap_caps_free(v->data);
+    vSemaphoreDelete(v->done);
+    vSemaphoreDelete(v->lock);
+    heap_caps_free(v);
+    return status;
+}
+
+/* The app's name made safe for a path (a manifest name may hold anything). */
+static void app_path_name(char *out, size_t cap)
+{
+    size_t k = 0;
+    for (const char *p = s_name; *p && k + 1 < cap; p++) {
+        char c = *p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '-' || c == '_' || c == '.';
+        out[k++] = ok ? c : '_';
+    }
+    out[k] = '\0';
+    if (!k || !strcmp(out, ".") || !strcmp(out, "..")) snprintf(out, cap, "lua");
+}
+
+/* <gadget's folder>, as muse_apps_device_dir(): workspace/gadgets/devices/
+ * <BLE name>-<last three Wi-Fi MAC octets>. */
+static const char *device_dir(void)
+{
+    static char dir[80];
+    if (!dir[0]) {
+        uint8_t mac[6] = {0};
+        esp_read_mac(mac, ESP_MAC_WIFI_STA);
+        snprintf(dir, sizeof dir, "workspace/gadgets/devices/%s%s-%02X%02X%02X",
+                 CONFIG_HOMEHUB_BLE_NAME_PREFIX, CONFIG_HOMEHUB_BLE_NAME_SUFFIX, mac[3], mac[4], mac[5]);
+    }
+    return dir;
+}
+
+static bool path_segments_ok(const char *path)
+{
+    if (!path || !*path || strlen(path) >= 192) return false;
+    for (const char *p = path; *p; p++) {
+        if (p[0] == '.' && p[1] == '.' && (p == path || p[-1] == '/') && (p[2] == '/' || p[2] == '\0'))
+            return false;
+    }
+    return true;
+}
+
+/* A VM path for file_read/ui_image_load: relative to the app's folder
+ * (workspace/gadgets/apps/<name>/), or from "~/" in the home folder with
+ * files.home. A path from "/" is the gadget's own file, not this. */
+static int resolve_vm_path(const char *path, char *out, size_t cap)
+{
+    if (!path_segments_ok(path) || path[0] == '/') return ERR_ARG;
+    if (path[0] == '~' && path[1] == '/') {
+        if (!(s_perms & 4)) return ERR_DENIED;
+        if (!path_segments_ok(path + 2)) return ERR_ARG;
+        int n = snprintf(out, cap, "%s", path + 2);
+        return n > 0 && (size_t)n < cap ? 0 : ERR_ARG;
+    }
+    char app[48];
+    app_path_name(app, sizeof app);
+    int n = snprintf(out, cap, "workspace/gadgets/apps/%s/%s", app, path);
+    return n > 0 && (size_t)n < cap ? 0 : ERR_ARG;
+}
+
+/* The gadget's own files' names (muse_apps_flash_name_ok): folders and a
+ * file of A-Z, a-z, 0-9, '.', '-' and '_', no hidden or .part names. */
+static bool flash_name_ok(const char *name)
+{
+    if (!name || !*name || strlen(name) >= 96) return false;
+    size_t seg = 0;
+    int folders = 0;
+    for (const char *p = name;; p++) {
+        char c = *p;
+        if (c == '/' || c == '\0') {
+            if (seg == 0 || seg > 63) return false;
+            if (c == '\0') break;
+            if (++folders > 8) return false;
+            seg = 0;
+            continue;
+        }
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                  c == '-' || c == '_' || c == '.';
+        if (!ok || (seg == 0 && c == '.')) return false;
+        seg++;
+    }
+    size_t n = strlen(name);
+    return !(n >= 5 && !strcmp(name + n - 5, ".part"));
+}
+
+/* A path from "/": the gadget's own file's name, with files.gadget. */
+static int resolve_gadget_path(const char *path, char *out, size_t cap)
+{
+    if (!path || path[0] != '/' || !flash_name_ok(path + 1) || strlen(path + 1) >= cap)
+        return ERR_ARG;
+    if (!(s_perms & 8)) return ERR_DENIED;
+    snprintf(out, cap, "%s", path + 1);
+    return 0;
+}
+
+/* "/fs/raw/" and a home-relative path, percent-encoded but for its slashes:
+ * PSRAM, or NULL. */
+static char *raw_url(const char *path)
+{
+    while (*path == '/') path++;
+    size_t prefix = strlen("/fs/raw/");
+    char *out = psram_alloc(prefix + strlen(path) * 3 + 1);
+    if (!out) return NULL;
+    memcpy(out, "/fs/raw/", prefix);
+    char *p = out + prefix;
+    for (const unsigned char *c = (const unsigned char *)path; *c; c++) {
+        if (isalnum(*c) || strchr("-._~/", *c)) {
+            *p++ = (char)*c;
+        } else {
+            *p++ = '%';
+            *p++ = "0123456789ABCDEF"[*c >> 4];
+            *p++ = "0123456789ABCDEF"[*c & 15];
+        }
+    }
+    *p = '\0';
+    return out;
+}
+
+/* The gadget's own files partition, mounted read-only in effect (nothing
+ * here writes it): the avatar or the WASM store may have mounted it first. */
+static bool s_files_mounted;
+static bool mount_files(void)
+{
+    if (s_files_mounted) return true;
+    const esp_vfs_littlefs_conf_t conf = {
+        .base_path = "/files", .partition_label = "files", .format_if_mount_failed = false};
+    esp_err_t err = esp_vfs_littlefs_register(&conf);
+    s_files_mounted = err == ESP_OK || err == ESP_ERR_INVALID_STATE;
+    return s_files_mounted;
+}
+
+/* Reads a gadget file (offset, at most max bytes) into PSRAM. 0, or an ERR_. */
+static int gadget_file_read(const char *name, size_t offset, size_t max, uint8_t **out, size_t *out_len)
+{
+    *out = NULL;
+    *out_len = 0;
+    if (!mount_files()) return ERR_NOT_FOUND;
+    char path[128];
+    snprintf(path, sizeof path, "/files/%s", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return ERR_NOT_FOUND;
+    if (offset && fseek(f, (long)offset, SEEK_SET) != 0) {
+        fclose(f);
+        return ERR_NOT_FOUND;
+    }
+    uint8_t *buf = psram_alloc(max + 1);
+    if (!buf) {
+        fclose(f);
+        return ERR_NO_MEMORY;
+    }
+    size_t n = fread(buf, 1, max, f);
+    fclose(f);
+    buf[n] = '\0';
+    *out = buf;
+    *out_len = n;
+    return 0;
+}
+
+/* ---- the worker: state saves, image loads, gadget file reads, in order ---- */
+typedef struct {
+    int kind; /* 1 state_save, 2 image_load, 3 gadget file_read */
+    op_t *op; /* state_save/file_read: ends with EV_DONE */
+    uint32_t gen;
+    bool gadget;     /* path is a gadget file's name, not a VM path */
+    char path[256];
+    int handle;      /* image_load: the image object */
+    uint32_t max_pixels;
+    size_t offset, want; /* file_read */
+    uint8_t *body;       /* state_save: the multipart body, owned */
+    size_t body_len;
+    char content_type[64];
+} job_t;
+
+static QueueHandle_t s_worker_q;
+static volatile int s_saves_pending;
+static volatile int s_image_loads;
+
+static void op_release(op_t *op);
+static void worker_run(job_t *job);
+static void worker_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        job_t *job = NULL;
+        if (xQueueReceive(s_worker_q, &job, portMAX_DELAY) == pdTRUE && job) {
+            worker_run(job);
+            heap_caps_free(job->body);
+            heap_caps_free(job);
+        }
+    }
+}
+static bool worker_post(job_t *job)
+{
+    if (!s_worker_q) {
+        s_worker_q = xQueueCreateWithCaps(16, sizeof(job_t *), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_worker_q) return false;
+        if (xTaskCreateWithCaps(worker_task, "lua_worker", 16384, NULL, 4, NULL,
+                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS)
+            return false;
+    }
+    return xQueueSend(s_worker_q, &job, 0) == pdTRUE;
+}
+
 /* ---- async VM requests (chat_send, file_read, chat history) ---- */
+static void op_release(op_t *op)
+{
+    if (!op) return;
+    for (int i = 0; i < MAX_OPS; i++)
+        if (s_ops[i] == op) s_ops[i] = NULL;
+    heap_caps_free(op->data);
+    heap_caps_free(op);
+}
 static void op_req_cb(void *ctx, int status, const uint8_t *data, size_t len, bool end)
 {
     op_t *op = ctx;
@@ -1160,43 +1588,53 @@ static void op_req_cb(void *ctx, int status, const uint8_t *data, size_t len, bo
             op->data[op->len] = '\0';
         }
     }
-    if (end) {
+    if (end || status < 0) {
         msg_t m = {.kind = MSG_OP_DONE, .op = op};
-        if (!enqueue(&m)) {
-            heap_caps_free(op->data);
-            memset(op, 0, sizeof *op);
-        }
+        if (!enqueue(&m)) op_release(op);
     }
 }
 static op_t *op_begin(int kind)
 {
     for (int i = 0; i < MAX_OPS; i++) {
-        if (!s_ops[i].used) {
-            memset(&s_ops[i], 0, sizeof s_ops[i]);
-            s_ops[i].used = true;
-            s_ops[i].id = s_next_op++;
-            s_ops[i].kind = kind;
-            return &s_ops[i];
+        if (!s_ops[i]) {
+            op_t *op = heap_caps_calloc(1, sizeof *op, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!op) return NULL;
+            op->used = true;
+            op->id = s_next_op++;
+            op->kind = kind;
+            op->req = -1;
+            op->gen = s_app_gen;
+            s_ops[i] = op;
+            return op;
         }
     }
     return NULL;
 }
+/* headers: name, value pairs ending with NULL, or NULL. The gadget's own
+ * headers (x-request-id, x-app-id) go in front, as the WASM engine sends. */
 static int op_start(lua_State *L, op_t *op, const char *verb, const char *path,
                     const char *const *headers, const char *body, size_t body_len)
 {
     if (!muse_link_req_ready()) {
-        memset(op, 0, sizeof *op);
+        op_release(op);
         return ret_i(L, ERR_OFFLINE);
     }
-    op->req = muse_link_req_open(verb, path, headers, body == NULL, op_req_cb, op);
-    if (op->req < 0) {
-        memset(op, 0, sizeof *op);
+    vm_headers_t h;
+    const char *const *own = vm_headers(&h, NULL, NULL, NULL);
+    const char *list[16];
+    int n = 0;
+    for (int i = 0; own[i] && n < 14; i++) list[n++] = own[i];
+    for (int i = 0; headers && headers[i] && n < 14; i++) list[n++] = headers[i];
+    list[n] = NULL;
+    op->req = muse_link_req_open(verb, path, list, body == NULL, op_req_cb, op);
+    if (op->req == 0) {
+        op_release(op);
         return ret_i(L, ERR_OFFLINE);
     }
     if (body && !muse_link_req_send(op->req, body, body_len, true, 5000)) {
         muse_link_req_cancel(op->req);
-        memset(op, 0, sizeof *op);
-        return ret_i(L, ERR_FAILED);
+        /* The callback still ends the op; its EV_DONE reports the failure. */
+        return ret_i(L, op->id);
     }
     return ret_i(L, op->id);
 }
@@ -1214,126 +1652,1405 @@ static void json_escape(char *out, size_t cap, const char *in)
     out[o] = '\0';
 }
 
-/* ---- chat_* ---- */
+/* ---- chat_*: a live subscription, as the WASM engine's chat_open ----
+ * POST /chat/subscribe (NDJSON) plus GET /chat/history?limit=1 after each
+ * (re)connect; the last 8 messages are kept and changes arrive as EV_CHAT
+ * (CHAT_MESSAGE/TEXT/DONE/BUSY/CONNECTED). It reconnects by itself with
+ * backoff. Subscription frames land on the session task: they are split
+ * into lines there and queued to the app task, which parses each line
+ * with cJSON and owns the store. (The WASM engine parses streaming, so a
+ * line of any size passes; here a line over 256 KB is skipped whole --
+ * the subscription's opening approvals.snapshot is tens of KB.) */
+#define CHAT_TEXT_MAX 4096
+#define CHAT_LINE_MAX (256 * 1024)
+
+static struct {
+    SemaphoreHandle_t lock;
+    int64_t req;
+    uint32_t gen; /* the subscription's: frames of another are dropped */
+    int status;
+    char *line;
+    size_t len, cap;
+    bool skip; /* inside a line over CHAT_LINE_MAX */
+    int64_t up_us;
+} s_sub;
+static bool s_chat_connected;
+static int64_t s_chat_retry_us;
+static int s_chat_backoff_ms = 1000;
+static uint32_t s_chat_conn;
+static uint64_t s_seq, s_seq_user, s_seq_reply;
+static char s_chat_gone[2][72];
+static unsigned s_chat_ngone;
+
+static void chat_tell(int what, int value)
+{
+    if (!s_running || !s_chat_open) return;
+    int args[3] = {EV_CHAT, what, value};
+    call_lua("on_event", 3, args, HOOK_CALLBACK);
+}
+
+/* "[<app> on the gadget] ", which chat_send puts in front of an app's
+ * messages: its length, or 0. */
+static size_t chat_app_prefix(const char *s, size_t n)
+{
+    static const char tail[] = " on the gadget]";
+    const size_t k = sizeof(tail) - 1;
+    if (!n || s[0] != '[') return 0;
+    for (size_t i = 2; i + k <= n && i < 96 && s[i - 1] != '\n'; i++) {
+        if (!memcmp(s + i, tail, k)) {
+            size_t end = i + k;
+            return end == n ? end : s[end] == ' ' ? end + 1 : 0;
+        }
+    }
+    return 0;
+}
+static bool chat_visible(const char *s, size_t n)
+{
+    for (size_t i = 0; i < n;) {
+        size_t end = i;
+        while (end < n && s[end] != '\n') end++;
+        if (end - i < 6 || memcmp(s + i, "[file:", 6)) {
+            for (size_t k = i; k < end; k++)
+                if (s[k] != ' ' && s[k] != '\r') return true;
+        }
+        i = end + 1;
+    }
+    return false;
+}
+static size_t clean_inline(const char *s, size_t n, char *out)
+{
+    size_t o = 0, skip_from = (size_t)-1, skip_to = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (i == skip_from) {
+            i = skip_to;
+            skip_from = (size_t)-1;
+            continue;
+        }
+        char c = s[i];
+        if ((c == '*' || c == '~') && i + 1 < n && s[i + 1] == c) { i++; continue; }
+        if (c == '`') continue;
+        if (skip_from == (size_t)-1 && (c == '[' || (c == '!' && i + 1 < n && s[i + 1] == '['))) {
+            size_t open = c == '!' ? i + 1 : i, close = open + 1;
+            while (close < n && s[close] != ']' && s[close] != '[') close++;
+            if (close + 1 < n && s[close] == ']' && s[close + 1] == '(') {
+                size_t paren = close + 2;
+                while (paren < n && s[paren] != ')' && s[paren] != ' ') paren++;
+                if (paren < n && s[paren] == ')') {
+                    skip_from = close;
+                    skip_to = paren;
+                    i = open;
+                    continue;
+                }
+            }
+        }
+        out[o++] = c;
+    }
+    return o;
+}
+/* What the gadget shows: no attachment lines, code fences, headings' #,
+ * quotes' > or inline markers; bullets as "- "; at most one blank line.
+ * Never longer than the text: out has room for n + 1. */
+static size_t chat_clean(const char *in, size_t n, char *out)
+{
+    size_t o = 0;
+    for (size_t i = 0; i < n;) {
+        size_t end = i;
+        while (end < n && in[end] != '\n') end++;
+        bool nl = end < n;
+        size_t a = i;
+        while (a < end && in[a] == ' ') a++;
+        bool attachment = end - i >= 6 && !memcmp(in + i, "[file:", 6);
+        bool fence = end - a >= 3 && !memcmp(in + a, "```", 3);
+        if (!attachment && !fence) {
+            memcpy(out + o, in + i, a - i);
+            o += a - i;
+            size_t h = a;
+            while (h < end && h - a < 6 && in[h] == '#') h++;
+            if (h > a && h < end && in[h] == ' ') {
+                a = h + 1;
+            } else if (end - a >= 2 && in[a] == '>' && in[a + 1] == ' ') {
+                a += 2;
+            } else if (end - a >= 2 && (in[a] == '*' || in[a] == '+') && in[a + 1] == ' ') {
+                out[o++] = '-';
+                out[o++] = ' ';
+                a += 2;
+            }
+            o += clean_inline(in + a, end - a, out + o);
+            if (nl) out[o++] = '\n';
+        }
+        i = end + (nl ? 1 : 0);
+    }
+    size_t w = 0;
+    for (size_t r = 0; r < o; r++) {
+        char c = out[r];
+        if (c == '\r') continue;
+        if (c == '\n' && (w == 0 || (w >= 2 && out[w - 1] == '\n' && out[w - 2] == '\n'))) continue;
+        out[w++] = c;
+    }
+    while (w && (out[w - 1] == '\n' || out[w - 1] == ' ')) w--;
+    out[w] = '\0';
+    return w;
+}
+static size_t utf8_whole(const char *s, size_t n)
+{
+    if (!n) return 0;
+    size_t start = n - 1;
+    while (start > 0 && n - start < 4 && ((unsigned char)s[start] & 0xC0) == 0x80) start--;
+    unsigned char lead = (unsigned char)s[start];
+    size_t need = lead < 0xC0 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+    return n - start < need ? start : n;
+}
+
+/* One subscription line or history entry, as far as the app cares. */
+typedef struct {
+    const char *event, *type, *role, *id, *activity, *status;
+    double seq;
+    int ready; /* display_text_ready: -1 when absent */
+    const char *text;
+    size_t text_len;
+    int text_rank; /* 0 none, 1 text, 2 content, 3 display_text/transcript */
+    char *owned;   /* a transcript assembled here, or NULL */
+} chat_row_t;
+
+static const char *json_str(cJSON *o, const char *key)
+{
+    cJSON *v = o ? cJSON_GetObjectItem(o, key) : NULL;
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+/* A final's transcript text: its string, or its own row's non-commentary
+ * text blocks, a line each. PSRAM, or NULL when it says nothing. */
+static char *transcript_text(cJSON *payload, const char *id)
+{
+    cJSON *tr = payload ? cJSON_GetObjectItem(payload, "transcript") : NULL;
+    if (cJSON_IsString(tr)) return psram_strdup(tr->valuestring);
+    cJSON *msgs = cJSON_IsObject(tr) ? cJSON_GetObjectItem(tr, "messages") : NULL;
+    if (!cJSON_IsArray(msgs)) return NULL;
+    char own[72];
+    const char *raw = id ? id : "";
+    if (!strncmp(raw, "assistant-msg-", 14)) raw += 14;
+    snprintf(own, sizeof own, "%s", raw);
+    cJSON *row;
+    cJSON_ArrayForEach(row, msgs) {
+        const char *role = json_str(row, "role");
+        const char *rid = json_str(row, "id");
+        if (!role || strcmp(role, "assistant") || !rid) continue;
+        if (!strncmp(rid, "assistant-msg-", 14)) rid += 14;
+        if (own[0] && strcmp(rid, own)) continue;
+        cJSON *content = cJSON_GetObjectItem(row, "content");
+        if (!cJSON_IsArray(content)) return NULL;
+        size_t cap = 1024, len = 0;
+        char *out = psram_alloc(cap);
+        if (!out) return NULL;
+        out[0] = '\0';
+        cJSON *blk;
+        cJSON_ArrayForEach(blk, content) {
+            const char *type = json_str(blk, "type");
+            const char *to = json_str(blk, "recipient");
+            const char *text = json_str(blk, "text");
+            if (!type || strcmp(type, "text") || !text) continue;
+            if (to && !strcasecmp(to, "commentary")) continue;
+            size_t n = strlen(text);
+            if (len + n + 2 > cap) {
+                while (len + n + 2 > cap) cap *= 2;
+                char *p = heap_caps_realloc(out, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (!p) { heap_caps_free(out); return NULL; }
+                out = p;
+            }
+            if (len) out[len++] = '\n';
+            memcpy(out + len, text, n + 1);
+            len += n;
+        }
+        return out;
+    }
+    return NULL;
+}
+static void chat_row_fill(chat_row_t *r, cJSON *rec, bool history)
+{
+    memset(r, 0, sizeof *r);
+    r->ready = -1;
+    cJSON *payload = history ? rec : cJSON_GetObjectItem(rec, "payload");
+    if (!cJSON_IsObject(payload)) payload = rec;
+    r->event = json_str(rec, "event");
+    if (!r->event) r->event = json_str(rec, "event_name");
+    if (!r->event) r->event = json_str(payload, "event_name");
+    if (!r->event) r->event = "";
+    r->type = json_str(rec, "type");
+    if (!r->type) r->type = "";
+    cJSON *seq = cJSON_GetObjectItem(rec, "seq");
+    r->seq = cJSON_IsNumber(seq) ? seq->valuedouble : 0;
+    r->role = json_str(payload, "role");
+    if (!r->role) r->role = "";
+    r->id = json_str(payload, "message_id");
+    if (!r->id) r->id = json_str(payload, "id");
+    if (!r->id) r->id = "";
+    r->activity = json_str(payload, "activity_code");
+    if (!r->activity) r->activity = "";
+    r->status = json_str(payload, "status");
+    if (!r->status) r->status = "";
+    cJSON *ready = cJSON_GetObjectItem(payload, "display_text_ready");
+    if (cJSON_IsBool(ready)) r->ready = cJSON_IsTrue(ready) ? 1 : 0;
+    const char *display = json_str(payload, "display_text");
+    const char *content = json_str(payload, "content");
+    const char *text = json_str(payload, "text");
+    bool final = !strcmp(r->event, "message.assistant") || !strcmp(r->event, "delta.message_done") ||
+                 (history && !strcmp(r->role, "assistant"));
+    if (display) {
+        r->text = display;
+        r->text_rank = 3;
+    } else if (final && (r->owned = transcript_text(payload, r->id)) != NULL) {
+        r->text = r->owned;
+        r->text_rank = 3;
+    } else if (content) {
+        r->text = content;
+        r->text_rank = 2;
+    } else if (text) {
+        r->text = text;
+        r->text_rank = 1;
+    }
+    r->text_len = r->text ? strlen(r->text) : 0;
+}
+
+/* Events to tell the app after one row is applied (telling runs Lua, which
+ * may read or close the chat, so it never happens mid-apply). */
+typedef struct { int what, value; } tell_t;
+static tell_t s_tells[8];
+static int s_ntells;
+static void tell(int what, int value)
+{
+    if (s_ntells < 8) {
+        s_tells[s_ntells].what = what;
+        s_tells[s_ntells].value = value;
+        s_ntells++;
+    }
+}
+static void tell_flush(void)
+{
+    tell_t tells[8];
+    int n = s_ntells;
+    memcpy(tells, s_tells, sizeof tells);
+    s_ntells = 0;
+    for (int i = 0; i < n; i++) chat_tell(tells[i].what, tells[i].value);
+}
+static void tell_text(chat_msg_t *m)
+{
+    if (!m->told_text) {
+        tell(2, m->id); /* CHAT_TEXT */
+        m->told_text = true;
+    }
+}
+static chat_msg_t *chat_by_key(const char *key)
+{
+    for (int i = 0; i < s_chat_count; i++)
+        if (key[0] && !strcmp(s_chat[i].key, key)) return &s_chat[i];
+    return NULL;
+}
+static chat_msg_t *chat_by_id(int id)
+{
+    for (int i = 0; id > 0 && i < s_chat_count; i++)
+        if (s_chat[i].id == id) return &s_chat[i];
+    return NULL;
+}
+static chat_msg_t *chat_last_open(void)
+{
+    for (int i = s_chat_count - 1; i >= 0; i--)
+        if (s_chat[i].role == 2 && !s_chat[i].done) return &s_chat[i];
+    return NULL;
+}
+/* A message at pos (0 oldest); the oldest goes when all eight are taken. */
+static chat_msg_t *chat_add(int pos, int role, const char *key, bool history)
+{
+    if (s_chat_count == MAX_CHAT) {
+        if (pos == 0) return NULL;
+        heap_caps_free(s_chat[0].text);
+        memmove(s_chat, s_chat + 1, (MAX_CHAT - 1) * sizeof s_chat[0]);
+        s_chat_count--;
+        pos--;
+    }
+    memmove(s_chat + pos + 1, s_chat + pos, (size_t)(s_chat_count - pos) * sizeof s_chat[0]);
+    s_chat_count++;
+    chat_msg_t *m = &s_chat[pos];
+    memset(m, 0, sizeof *m);
+    m->id = s_chat_next_id;
+    s_chat_next_id = s_chat_next_id >= 0x7FFFFFF0 ? 1 : s_chat_next_id + 1;
+    snprintf(m->key, sizeof m->key, "%s", key);
+    m->role = role;
+    m->history = history;
+    m->conn = s_chat_conn;
+    m->text = psram_strdup("");
+    if (!m->text) {
+        memmove(s_chat + pos, s_chat + pos + 1, (size_t)(s_chat_count - pos - 1) * sizeof s_chat[0]);
+        s_chat_count--;
+        return NULL;
+    }
+    return m;
+}
+static bool chat_set_text(chat_msg_t *m, const char *text, size_t n)
+{
+    int role = m->role;
+    if (role != 2) {
+        size_t k = chat_app_prefix(text, n);
+        role = k ? 3 : 1;
+        text += k;
+        n -= k;
+    }
+    bool cut = false;
+    if (n > CHAT_TEXT_MAX) {
+        n = utf8_whole(text, CHAT_TEXT_MAX);
+        cut = true;
+    }
+    if (role == m->role && cut == m->cut && strlen(m->text) == n && !memcmp(m->text, text, n))
+        return false;
+    char *copy = psram_alloc(n + 1);
+    if (!copy) return false;
+    memcpy(copy, text, n);
+    copy[n] = '\0';
+    heap_caps_free(m->text);
+    m->text = copy;
+    m->role = role;
+    m->cut = cut;
+    return true;
+}
+static bool chat_append(chat_msg_t *m, const char *text, size_t n)
+{
+    if (!n || m->cut) return false;
+    size_t have = strlen(m->text);
+    size_t room = CHAT_TEXT_MAX - have;
+    bool cut = false;
+    if (n > room) {
+        n = utf8_whole(text, room);
+        cut = true;
+    }
+    char *copy = psram_alloc(have + n + 1);
+    if (!copy) return false;
+    memcpy(copy, m->text, have);
+    memcpy(copy + have, text, n);
+    copy[have + n] = '\0';
+    heap_caps_free(m->text);
+    m->text = copy;
+    m->cut = cut;
+    return true;
+}
+static bool word_in(const char *w, const char *const *list)
+{
+    for (; *list; list++)
+        if (!strcmp(w, *list)) return true;
+    return false;
+}
+
+/* One subscription line, or one history entry (chat_apply in the WASM
+ * engine, same event meanings). */
+static void chat_apply(const chat_row_t *r, bool history)
+{
+    static const char *const idle[] = {"online", "idle", NULL};
+    static const char *const ended[] = {"completed", "failed", "cancelled", "canceled",
+                                        "idle", "done", "error", NULL};
+    s_ntells = 0;
+    if (!history) {
+        if (strcmp(r->type, "event")) return;
+        uint64_t *last = !strcmp(r->event, "message.user") ? &s_seq_user
+                         : !strcmp(r->event, "message.assistant") ? &s_seq_reply : &s_seq;
+        if (r->seq > 0) {
+            if ((uint64_t)r->seq <= *last) return;
+            *last = (uint64_t)r->seq;
+        }
+    }
+    const char *ev = r->event;
+    if (!strcmp(ev, "agent.status") || !strcmp(ev, "task.status")) {
+        int busy = r->activity[0] ? !word_in(r->activity, idle)
+                   : r->status[0] ? !word_in(r->status, ended) : -1;
+        if (busy >= 0 && busy != s_chat_busy) {
+            s_chat_busy = busy;
+            tell(4, busy); /* CHAT_BUSY */
+        }
+        tell_flush();
+        return;
+    }
+    bool start = !strcmp(ev, "delta.message_start");
+    bool append = !strcmp(ev, "delta.text_append");
+    bool user = !start && !append && (!strcmp(r->role, "user") || !strcmp(ev, "message.user"));
+    bool done_ev = !strcmp(ev, "delta.message_done");
+    bool final = !user && (done_ev || !strcmp(ev, "message.assistant") ||
+                           (history && !strcmp(r->role, "assistant")));
+    if (!user && !start && !append && !final) return;
+    if (history && !user && !final) return;
+    char key[72];
+    const char *raw = r->id;
+    if (!strncmp(raw, "assistant-msg-", 14)) {
+        raw += 14;
+        if (!raw[0]) return;
+    }
+    snprintf(key, sizeof key, "%s", raw);
+    chat_msg_t *m = key[0] ? chat_by_key(key) : user ? NULL : chat_last_open();
+    int pos = s_chat_count;
+    if (history) { /* older than what this subscription brought */
+        pos = 0;
+        while (pos < s_chat_count && !(s_chat[pos].conn == s_chat_conn && !s_chat[pos].history)) pos++;
+    }
+    if (user) {
+        if (!m) {
+            if (!r->text || !chat_visible(r->text, r->text_len)) return;
+            m = chat_add(pos, 1, key, history);
+            if (!m) return;
+            chat_set_text(m, r->text, r->text_len);
+            m->done = true;
+            tell(1, m->id); /* CHAT_MESSAGE */
+            tell(3, m->id); /* CHAT_DONE */
+        } else if (r->text_len && chat_set_text(m, r->text, r->text_len)) {
+            tell(3, m->id);
+        }
+        tell_flush();
+        return;
+    }
+    bool ready = done_ev || r->ready != 0;
+    bool row = final && !done_ev && ready;
+    bool emptied = (row || done_ev) && r->text_rank == 3 && !r->text_len;
+    if (!m && key[0]) {
+        bool gone = !strcmp(key, s_chat_gone[0]) || !strcmp(key, s_chat_gone[1]);
+        if (emptied && !gone) snprintf(s_chat_gone[s_chat_ngone++ % 2], 72, "%s", key);
+        if (emptied || (gone && !row)) return;
+    }
+    if (!m) {
+        if ((final || append) && !r->text_len) return;
+        m = chat_add(pos, 2, key, history);
+        if (!m) return;
+        tell(1, m->id);
+    }
+    if (start) { tell_flush(); return; }
+    if (append) {
+        if (!m->done && r->text && chat_append(m, r->text, r->text_len)) tell_text(m);
+        tell_flush();
+        return;
+    }
+    if (!ready && m->done) { tell_flush(); return; }
+    if (done_ev && m->done && (m->text[0] || m->withdrawn)) { tell_flush(); return; }
+    bool changed = (r->text_len || emptied) && !(done_ev && m->persisted) &&
+                   chat_set_text(m, r->text ? r->text : "", r->text_len);
+    if (row && (r->text_len || emptied)) m->persisted = true;
+    if (emptied && !(done_ev && m->persisted)) m->withdrawn = true;
+    else if (row && r->text_len) m->withdrawn = false;
+    if (ready && (!m->done || changed)) {
+        m->done = true;
+        tell(3, m->id);
+    } else if (!ready && changed && !m->done) {
+        tell_text(m);
+    }
+    tell_flush();
+}
+
+static void chat_apply_line(char *line)
+{
+    cJSON *root = cJSON_Parse(line);
+    if (root) {
+        chat_row_t r;
+        chat_row_fill(&r, root, false);
+        chat_apply(&r, false);
+        heap_caps_free(r.owned);
+        cJSON_Delete(root);
+    }
+    heap_caps_free(line);
+}
+static void chat_apply_history(op_t *op)
+{
+    if (!op->data) return;
+    cJSON *root = cJSON_Parse((const char *)op->data);
+    if (!root) return;
+    cJSON *result = cJSON_GetObjectItem(root, "result");
+    cJSON *msgs = result ? cJSON_GetObjectItem(result, "chat_events") : NULL;
+    if (!cJSON_IsArray(msgs)) msgs = cJSON_GetObjectItem(root, "chat_events");
+    if (!cJSON_IsArray(msgs)) msgs = cJSON_GetObjectItem(root, "messages");
+    if (cJSON_IsArray(msgs)) {
+        cJSON *entry;
+        cJSON_ArrayForEach(entry, msgs) {
+            if (!s_chat_open) break;
+            chat_row_t r;
+            chat_row_fill(&r, entry, true);
+            chat_apply(&r, true);
+            heap_caps_free(r.owned);
+        }
+    }
+    cJSON_Delete(root);
+}
+
+static void chat_sub_cb(void *ctx, int status, const uint8_t *data, size_t len, bool end)
+{
+    uint32_t token = (uint32_t)(uintptr_t)ctx;
+    xSemaphoreTake(s_sub.lock, portMAX_DELAY);
+    if (token != s_sub.gen) {
+        xSemaphoreGive(s_sub.lock);
+        return;
+    }
+    if (status > 0) {
+        bool was = s_sub.status;
+        s_sub.status = status;
+        if (status == 200 && !was) {
+            s_sub.up_us = esp_timer_get_time();
+            msg_t m = {.kind = MSG_CHAT_CONN, .a = 1, .c = (int)token};
+            enqueue(&m);
+        }
+    }
+    if (data && len && s_sub.status == 200) {
+        size_t at = 0;
+        while (at < len) {
+            const uint8_t *nl = memchr(data + at, '\n', len - at);
+            size_t seg = nl ? (size_t)(nl - (data + at)) : len - at;
+            if (!s_sub.skip && seg) {
+                if (s_sub.len + seg > CHAT_LINE_MAX) {
+                    s_sub.skip = true;
+                    s_sub.len = 0;
+                } else {
+                    if (s_sub.len + seg + 1 > s_sub.cap) {
+                        size_t cap = (s_sub.len + seg + 1) * 2;
+                        char *p = heap_caps_realloc(s_sub.line, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                        if (p) { s_sub.line = p; s_sub.cap = cap; }
+                        else s_sub.skip = true;
+                    }
+                    if (!s_sub.skip) {
+                        memcpy(s_sub.line + s_sub.len, data + at, seg);
+                        s_sub.len += seg;
+                    }
+                }
+            }
+            if (!nl) break;
+            if (!s_sub.skip && s_sub.len) {
+                s_sub.line[s_sub.len] = '\0';
+                char *line = psram_strdup(s_sub.line);
+                msg_t m = {.kind = MSG_CHAT_LINE, .c = (int)token, .ptr = line};
+                if (!line || !enqueue(&m)) heap_caps_free(line);
+            }
+            s_sub.len = 0;
+            s_sub.skip = false;
+            at += seg + 1;
+        }
+    }
+    if (end || status < 0) {
+        msg_t m = {.kind = MSG_CHAT_CONN, .a = 0, .b = s_sub.status, .c = (int)token};
+        enqueue(&m);
+    }
+    xSemaphoreGive(s_sub.lock);
+}
+
+static void chat_fetch_history(void)
+{
+    op_t *op = op_begin(3);
+    if (!op) return;
+    /* One message, so the reply fits a frame (as the WASM engine fetches). */
+    if (!muse_link_req_ready()) { op_release(op); return; }
+    vm_headers_t h;
+    const char *const *own = vm_headers(&h, "application/json", NULL, NULL);
+    op->req = muse_link_req_open("GET", "/chat/history?limit=1", own, true, op_req_cb, op);
+    if (op->req == 0) op_release(op);
+}
+static void chat_connect(void)
+{
+    if (!s_chat_open || s_chat_connected || s_sub.req) return;
+    if (!muse_link_req_ready()) {
+        s_chat_retry_us = esp_timer_get_time() + 2000000;
+        return;
+    }
+    xSemaphoreTake(s_sub.lock, portMAX_DELAY);
+    uint32_t token = ++s_sub.gen;
+    s_sub.status = 0;
+    s_sub.len = 0;
+    s_sub.skip = false;
+    xSemaphoreGive(s_sub.lock);
+    s_chat_conn++;
+    s_seq = s_seq_user = s_seq_reply = 0;
+    s_chat_retry_us = 0;
+    vm_headers_t h;
+    int64_t id = muse_link_req_open("POST", "/chat/subscribe",
+                                    vm_headers(&h, "application/x-ndjson", "application/json", NULL),
+                                    false, chat_sub_cb, (void *)(uintptr_t)token);
+    if (id == 0 || !muse_link_req_send(id, "{}", 2, true, 5000)) {
+        if (id) muse_link_req_cancel(id);
+        xSemaphoreTake(s_sub.lock, portMAX_DELAY);
+        if (s_sub.gen == token) s_sub.gen++;
+        xSemaphoreGive(s_sub.lock);
+        s_chat_retry_us = esp_timer_get_time() + (int64_t)s_chat_backoff_ms * 1000;
+        s_chat_backoff_ms = s_chat_backoff_ms * 2 > 30000 ? 30000 : s_chat_backoff_ms * 2;
+        return;
+    }
+    xSemaphoreTake(s_sub.lock, portMAX_DELAY);
+    if (s_sub.gen == token) s_sub.req = id;
+    xSemaphoreGive(s_sub.lock);
+}
+static void chat_conn_event(int connected, int status, uint32_t token)
+{
+    if (!s_chat_open || token != s_sub.gen) return;
+    if (connected) {
+        s_chat_connected = true;
+        app_log("following the chat");
+        chat_tell(5, 1); /* CHAT_CONNECTED */
+        if (s_chat_open) chat_fetch_history();
+        return;
+    }
+    bool was = s_chat_connected;
+    s_chat_connected = false;
+    xSemaphoreTake(s_sub.lock, portMAX_DELAY);
+    int64_t up = s_sub.up_us;
+    s_sub.req = 0;
+    s_sub.status = 0;
+    xSemaphoreGive(s_sub.lock);
+    if (was) {
+        app_log("the chat's subscription ended; reconnecting");
+        if (s_chat_busy == 1) chat_tell(4, 0);
+        s_chat_busy = -1;
+        chat_tell(5, 0);
+    } else if (status) {
+        app_log("POST /chat/subscribe: HTTP %d", status);
+    }
+    if (!s_chat_open) return;
+    if (up && esp_timer_get_time() - up > 30000000) s_chat_backoff_ms = 1000;
+    s_chat_retry_us = esp_timer_get_time() + (int64_t)s_chat_backoff_ms * 1000;
+    s_chat_backoff_ms = s_chat_backoff_ms * 2 > 30000 ? 30000 : s_chat_backoff_ms * 2;
+}
+static void chat_close_internal(void)
+{
+    s_chat_open = false;
+    s_chat_connected = false;
+    s_chat_retry_us = 0;
+    s_chat_busy = -1;
+    int64_t id = 0;
+    if (s_sub.lock) {
+        xSemaphoreTake(s_sub.lock, portMAX_DELAY);
+        s_sub.gen++;
+        id = s_sub.req;
+        s_sub.req = 0;
+        s_sub.status = 0;
+        s_sub.len = 0;
+        xSemaphoreGive(s_sub.lock);
+    }
+    if (id) muse_link_req_cancel(id);
+    for (int i = 0; i < s_chat_count; i++) heap_caps_free(s_chat[i].text);
+    s_chat_count = 0;
+    memset(s_chat, 0, sizeof s_chat);
+}
+
 static int f_chat_open(lua_State *L)
 {
     if (!(s_perms & 1)) return ret_i(L, ERR_DENIED);
+    if (s_chat_open) return ret_i(L, 0);
+    if (!muse_link_req_ready()) return ret_i(L, ERR_OFFLINE);
+    if (!s_sub.lock) {
+        s_sub.lock = xSemaphoreCreateMutex();
+        if (!s_sub.lock) return ret_i(L, ERR_NO_MEMORY);
+    }
     s_chat_open = true;
-    op_t *op = op_begin(3);
-    if (!op) return ret_i(L, ERR_LIMIT);
-    const char *headers[] = {"Accept: application/json", NULL};
-    return op_start(L, op, "GET", "/chat/history?limit=8", headers, NULL, 0);
+    s_chat_backoff_ms = 1000;
+    chat_connect();
+    return ret_i(L, 0);
 }
 static int f_chat_close(lua_State *L)
 {
     (void)L;
-    s_chat_open = false;
+    if (s_perms & 1) chat_close_internal();
     return 0;
 }
 static int f_chat_latest(lua_State *L)
 {
     if (!(s_perms & 1)) return ret_i(L, ERR_DENIED);
     int n = li(L, 1);
-    if (n < 0 || n >= s_chat_count) return ret_i(L, ERR_NOT_FOUND);
-    return ret_i(L, s_chat_count - 1 - n);
+    if (n < 0 || n >= s_chat_count) return ret_i(L, 0);
+    return ret_i(L, s_chat[s_chat_count - 1 - n].id);
+}
+static char *chat_cleaned(chat_msg_t *m, size_t *len)
+{
+    size_t n = strlen(m->text);
+    char *out = psram_alloc(n + 1);
+    if (!out) return NULL;
+    *len = chat_clean(m->text, n, out);
+    return out;
 }
 static int f_chat_info(lua_State *L)
 {
     if (!(s_perms & 1)) return ret_i(L, ERR_DENIED);
     int id = li(L, 1), key = li(L, 2);
-    if (id < 0 || id >= s_chat_count) return ret_i(L, ERR_NOT_FOUND);
+    if (key < 1 || key > 4) return ret_i(L, ERR_ARG);
+    chat_msg_t *m = chat_by_id(id);
+    if (!m) return ret_i(L, ERR_NOT_FOUND);
     switch (key) {
-    case 1: return ret_i(L, s_chat[id].role);
-    case 2: return ret_i(L, (int)strlen(s_chat[id].text));
-    case 3: return ret_i(L, 1);
-    case 4: return ret_i(L, 0);
-    default: return ret_i(L, ERR_ARG);
+    case 1: return ret_i(L, m->role);
+    case 2: {
+        size_t len = 0;
+        char *clean = chat_cleaned(m, &len);
+        heap_caps_free(clean);
+        return ret_i(L, clean ? (int)len : ERR_NO_MEMORY);
+    }
+    case 3: return ret_i(L, m->done ? 1 : 0);
+    default: return ret_i(L, m->cut ? 1 : 0);
     }
 }
 static int f_chat_text(lua_State *L)
 {
     if (!(s_perms & 1)) return ret_i(L, ERR_DENIED);
     int id = li(L, 1);
-    if (id < 0 || id >= s_chat_count) return ret_i(L, ERR_NOT_FOUND);
-    lua_pushstring(L, s_chat[id].text);
+    int offset = lua_isnoneornil(L, 2) ? 0 : li(L, 2);
+    chat_msg_t *m = chat_by_id(id);
+    if (!m) return ret_i(L, ERR_NOT_FOUND);
+    if (offset < 0) return ret_i(L, ERR_ARG);
+    size_t len = 0;
+    char *clean = chat_cleaned(m, &len);
+    if (!clean) return ret_i(L, ERR_NO_MEMORY);
+    if ((size_t)offset > len) {
+        heap_caps_free(clean);
+        return ret_i(L, ERR_ARG);
+    }
+    lua_pushlstring(L, clean + offset, len - (size_t)offset);
+    heap_caps_free(clean);
+    m->told_text = false;
     return 1;
 }
 static int f_chat_send(lua_State *L)
 {
     if (!(s_perms & 2)) return ret_i(L, ERR_DENIED);
-    const char *text = luaL_checkstring(L, 1);
-    if (!text[0] || strlen(text) > 2000) return ret_i(L, ERR_ARG);
-    char message[2200], escaped[6600], body[7200];
-    snprintf(message, sizeof message, "[%s on the gadget] %s", s_name, text);
-    json_escape(escaped, sizeof escaped, message);
+    size_t n = 0;
+    const char *text = luaL_checklstring(L, 1, &n);
+    if (!n || n > 4096) return ret_i(L, ERR_ARG);
+    if (!muse_link_req_ready()) return ret_i(L, ERR_OFFLINE);
+    size_t msg_cap = strlen(s_name) + n + 32;
+    char *message = psram_alloc(msg_cap);
+    char *body = psram_alloc(6 * msg_cap + 512);
+    if (!message || !body) {
+        heap_caps_free(message);
+        heap_caps_free(body);
+        return ret_i(L, ERR_NO_MEMORY);
+    }
+    snprintf(message, msg_cap, "[%s on the gadget] %s", s_name, text);
     char *o = body;
     *o++ = '{';
     size_t node = muse_chat_node_field(o, 512, muse_chat_node_id());
-    if (!node) return ret_i(L, ERR_OFFLINE);
+    if (!node) {
+        heap_caps_free(message);
+        heap_caps_free(body);
+        return ret_i(L, ERR_OFFLINE);
+    }
     o += node;
-    o += snprintf(o, sizeof body - (size_t)(o - body),
-                  "\"message\":\"%s\",\"output_modality\":\"text\"}", escaped);
+    o += snprintf(o, 64, "\"message\":\"");
+    /* json_escape into the room left: 6 bytes a byte at most. */
+    {
+        char *escaped = o;
+        json_escape(escaped, 6 * msg_cap, message);
+        o += strlen(escaped);
+    }
+    o += snprintf(o, 64, "\",\"output_modality\":\"text\"}");
     op_t *op = op_begin(1);
-    if (!op) return ret_i(L, ERR_LIMIT);
-    const char *headers[] = {"Content-Type: application/json", NULL};
-    return op_start(L, op, "POST", "/chat/stream", headers, body, strlen(body));
+    if (!op) {
+        heap_caps_free(message);
+        heap_caps_free(body);
+        return ret_i(L, ERR_LIMIT);
+    }
+    const char *headers[] = {"Content-Type", "application/json", "Accept", "application/json", NULL};
+    int rc = op_start(L, op, "POST", "/chat/stream", headers, body, strlen(body));
+    heap_caps_free(message);
+    heap_caps_free(body);
+    return rc;
 }
 
-/* ---- file_read / state_* ---- */
+/* ---- file_read / state_* / ui_image_load ----
+ * file_read(path[, offset]): up to 32 KB, in gadget.last_file with
+ * EV_DONE (a Lua adaptation of the WASM buffer). Paths as the WASM
+ * engine: relative to the app's folder, "~/" home with files.home, "/"
+ * the gadget's own files with files.gadget.
+ *
+ * state_save(name, string) / state_load(name) -> string|nil keep the
+ * Lua signatures the examples use, on the VM in the gadget's folder
+ * (devices/<gadget>/state/<app>/<name>), as the WASM engine. A save is
+ * cached at once (a load in the same run sees it), queued to the worker
+ * in order and ends with EV_DONE; saves made in on_stop are flushed for
+ * up to 2 s before the app's memory goes. A load that isn't cached
+ * waits for the VM, up to 5 s, so on_start can use the value at once;
+ * offline it answers ERR_OFFLINE at once. The files saved or loaded in
+ * a run count against 64 KB in all, as the WASM state_bytes. */
 static int f_file_read(lua_State *L)
 {
     const char *path = luaL_checkstring(L, 1);
     int offset = lua_isnoneornil(L, 2) ? 0 : li(L, 2);
-    if (strstr(path, "..") || strlen(path) > 200) return ret_i(L, ERR_ARG);
-    char full[260], range[64];
-    snprintf(full, sizeof full, "/fs/raw/%s", path[0] == '/' ? path + 1 : path);
-    snprintf(range, sizeof range, "Range: bytes=%d-%d", offset, offset + 32767);
-    const char *headers[] = {range, NULL};
+    if (offset < 0) return ret_i(L, ERR_ARG);
     op_t *op = op_begin(2);
     if (!op) return ret_i(L, ERR_LIMIT);
-    return op_start(L, op, "GET", full, headers, NULL, 0);
+    if (path[0] == '/') {
+        char name[96];
+        int err = resolve_gadget_path(path, name, sizeof name);
+        if (err) {
+            op_release(op);
+            return ret_i(L, err);
+        }
+        job_t *job = heap_caps_calloc(1, sizeof *job, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!job) {
+            op_release(op);
+            return ret_i(L, ERR_NO_MEMORY);
+        }
+        job->kind = 3;
+        job->op = op;
+        job->gen = s_app_gen;
+        job->gadget = true;
+        snprintf(job->path, sizeof job->path, "%s", name);
+        job->offset = (size_t)offset;
+        job->want = 32768;
+        if (!worker_post(job)) {
+            heap_caps_free(job);
+            op_release(op);
+            return ret_i(L, ERR_LIMIT);
+        }
+        return ret_i(L, op->id);
+    }
+    char vm_path[256];
+    int err = resolve_vm_path(path, vm_path, sizeof vm_path);
+    if (err) {
+        op_release(op);
+        return ret_i(L, err);
+    }
+    char *url = raw_url(vm_path);
+    if (!url) {
+        op_release(op);
+        return ret_i(L, ERR_NO_MEMORY);
+    }
+    char range[64];
+    snprintf(range, sizeof range, "bytes=%d-%d", offset, offset + 32767);
+    const char *headers[] = {"Range", range, NULL};
+    int rc = op_start(L, op, "GET", url, headers, NULL, 0);
+    heap_caps_free(url);
+    return rc;
 }
-static void state_key(char *out, size_t cap, const char *name)
+
+typedef struct {
+    char name[STATE_NAME_MAX + 1];
+    char *data; /* cached bytes, or NULL when known absent */
+    size_t len;
+    bool present;
+    bool known; /* saved or loaded this run */
+} state_entry_t;
+static state_entry_t s_state[STATE_NAMES];
+
+static bool state_name_ok(const char *name)
 {
-    /* NVS keys cap at 15 chars: app initial + name, hashed when long. */
-    unsigned hash = 5381;
-    for (const char *p = s_name; *p; p++) hash = hash * 33 + (unsigned char)*p;
-    for (const char *p = name; *p; p++) hash = hash * 33 + (unsigned char)*p;
-    snprintf(out, cap, "lua%08x", hash);
+    size_t n = name ? strlen(name) : 0;
+    if (!n || n > STATE_NAME_MAX || !strcmp(name, ".") || !strcmp(name, "..")) return false;
+    for (const char *p = name; *p; p++) {
+        bool ok = (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' ||
+                  *p == '.';
+        if (!ok) return false;
+    }
+    return true;
 }
+static state_entry_t *state_entry(const char *name, bool make)
+{
+    state_entry_t *free_one = NULL;
+    for (int i = 0; i < STATE_NAMES; i++) {
+        if (s_state[i].known && !strcmp(s_state[i].name, name)) return &s_state[i];
+        if (!free_one && !s_state[i].known) free_one = &s_state[i];
+    }
+    if (make && free_one) {
+        memset(free_one, 0, sizeof *free_one);
+        snprintf(free_one->name, sizeof free_one->name, "%s", name);
+        free_one->known = true;
+        return free_one;
+    }
+    return NULL;
+}
+static size_t state_total_except(const char *name)
+{
+    size_t total = 0;
+    for (int i = 0; i < STATE_NAMES; i++)
+        if (s_state[i].known && s_state[i].present && strcmp(s_state[i].name, name))
+            total += s_state[i].len;
+    return total;
+}
+static bool state_path(const char *name, char *out, size_t cap)
+{
+    char app[48];
+    app_path_name(app, sizeof app);
+    int n = snprintf(out, cap, "%s/state/%s/%s", device_dir(), app, name);
+    return n > 0 && (size_t)n < cap;
+}
+static void state_cache_clear(void)
+{
+    for (int i = 0; i < STATE_NAMES; i++) heap_caps_free(s_state[i].data);
+    memset(s_state, 0, sizeof s_state);
+}
+
 static int f_state_save(lua_State *L)
 {
     const char *name = luaL_checkstring(L, 1);
     size_t len = 0;
     const char *data = luaL_checklstring(L, 2, &len);
-    if (len > 4096) return ret_i(L, ERR_TOO_LARGE);
-    nvs_handle_t nvs;
-    if (nvs_open("lua_apps", NVS_READWRITE, &nvs) != ESP_OK) return ret_i(L, ERR_FAILED);
-    char key[16];
-    state_key(key, sizeof key, name);
-    esp_err_t err = nvs_set_blob(nvs, key, data, len);
-    if (err == ESP_OK) err = nvs_commit(nvs);
-    nvs_close(nvs);
-    return ret_i(L, err == ESP_OK ? 0 : ERR_FAILED);
+    if (!state_name_ok(name)) return ret_i(L, ERR_ARG);
+    if (len > STATE_MAX || state_total_except(name) + len > STATE_MAX)
+        return ret_i(L, ERR_TOO_LARGE);
+    if (!muse_link_req_ready()) return ret_i(L, ERR_OFFLINE);
+    char path[256];
+    if (!state_path(name, path, sizeof path)) return ret_i(L, ERR_ARG);
+    state_entry_t *entry = state_entry(name, true);
+    if (!entry) return ret_i(L, ERR_LIMIT);
+    /* POST /fs/upload, the gadget's file write: multipart, the path a
+     * field, replaced whole, parent folders made (muse_apps_vm.c). */
+    char boundary[32], content_type[64];
+    snprintf(boundary, sizeof boundary, "muse-app-%08lx%08lx", (unsigned long)esp_random(),
+             (unsigned long)esp_random());
+    snprintf(content_type, sizeof content_type, "multipart/form-data; boundary=%s", boundary);
+    size_t head_cap = strlen(path) + 4 * 32 + 320, tail_cap = 40;
+    uint8_t *body = psram_alloc(head_cap + len + tail_cap);
+    job_t *job = heap_caps_calloc(1, sizeof *job, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    op_t *op = op_begin(4);
+    if (!body || !job || !op) {
+        heap_caps_free(body);
+        heap_caps_free(job);
+        op_release(op);
+        return ret_i(L, op ? ERR_NO_MEMORY : ERR_LIMIT);
+    }
+    int head = snprintf((char *)body, head_cap,
+                        "--%s\r\nContent-Disposition: form-data; name=\"path\"\r\n\r\n%s\r\n"
+                        "--%s\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n"
+                        "--%s\r\nContent-Disposition: form-data; name=\"create_parent\"\r\n\r\ntrue\r\n"
+                        "--%s\r\nContent-Disposition: form-data; name=\"file\"; filename=\"data\"\r\n"
+                        "Content-Type: application/octet-stream\r\n\r\n",
+                        boundary, path, boundary, boundary, boundary);
+    memcpy(body + head, data, len);
+    int tail = snprintf((char *)body + head + len, tail_cap, "\r\n--%s--\r\n", boundary);
+    job->kind = 1;
+    job->op = op;
+    job->gen = s_app_gen;
+    snprintf(job->path, sizeof job->path, "%s", name);
+    job->body = body;
+    job->body_len = (size_t)head + len + (size_t)tail;
+    snprintf(job->content_type, sizeof job->content_type, "%s", content_type);
+    s_saves_pending++;
+    if (!worker_post(job)) {
+        s_saves_pending--;
+        heap_caps_free(body);
+        heap_caps_free(job);
+        op_release(op);
+        return ret_i(L, ERR_LIMIT);
+    }
+    /* Cached at once: a load in this run sees the save before it lands. */
+    char *copy = psram_alloc(len + 1);
+    if (copy) {
+        memcpy(copy, data, len);
+        copy[len] = '\0';
+        heap_caps_free(entry->data);
+        entry->data = copy;
+        entry->len = len;
+        entry->present = true;
+    }
+    return ret_i(L, op->id);
 }
+
 static int f_state_load(lua_State *L)
 {
     const char *name = luaL_checkstring(L, 1);
-    nvs_handle_t nvs;
-    if (nvs_open("lua_apps", NVS_READONLY, &nvs) != ESP_OK) return ret_i(L, ERR_NOT_FOUND);
-    char key[16];
-    state_key(key, sizeof key, name);
+    if (!state_name_ok(name)) return ret_i(L, ERR_ARG);
+    state_entry_t *entry = state_entry(name, false);
+    if (entry && entry->present) {
+        lua_pushlstring(L, entry->data, entry->len);
+        return 1;
+    }
+    if (entry) return ret_i(L, ERR_NOT_FOUND); /* known absent this run */
+    if (!muse_link_req_ready()) return ret_i(L, ERR_OFFLINE);
+    char path[256];
+    if (!state_path(name, path, sizeof path)) return ret_i(L, ERR_ARG);
+    char *url = raw_url(path);
+    if (!url) return ret_i(L, ERR_NO_MEMORY);
+    /* One byte more than the cap tells a state file too large. The wait
+     * is the Lua signature's price: examples load in on_start and use
+     * the value at once. */
+    uint8_t *data = NULL;
     size_t len = 0;
-    esp_err_t err = nvs_get_blob(nvs, key, NULL, &len);
-    if (err != ESP_OK || len > 4096) { nvs_close(nvs); return ret_i(L, ERR_NOT_FOUND); }
-    char *buf = psram_alloc(len + 1);
-    if (!buf) { nvs_close(nvs); return ret_i(L, ERR_NO_MEMORY); }
-    err = nvs_get_blob(nvs, key, buf, &len);
-    nvs_close(nvs);
-    if (err != ESP_OK) { heap_caps_free(buf); return ret_i(L, ERR_FAILED); }
-    lua_pushlstring(L, buf, len);
-    heap_caps_free(buf);
+    bool cut = false;
+    char range[48];
+    snprintf(range, sizeof range, "bytes=0-%d", STATE_MAX);
+    int status = vm_request("GET", url, NULL, NULL, range, NULL, 0, STATE_MAX + 1, 5000,
+                            &data, &len, &cut);
+    heap_caps_free(url);
+    if (status == 416) status = 404; /* at or past the end: no file (or an empty one) */
+    if (status < 200 || status >= 300) {
+        heap_caps_free(data);
+        if (status == 404) {
+            state_entry_t *e = state_entry(name, true);
+            if (e) e->present = false;
+        }
+        return ret_i(L, vm_error(status));
+    }
+    if (cut || len > STATE_MAX || state_total_except(name) + len > STATE_MAX) {
+        heap_caps_free(data);
+        return ret_i(L, ERR_TOO_LARGE);
+    }
+    entry = state_entry(name, true);
+    if (!entry) {
+        heap_caps_free(data);
+        return ret_i(L, ERR_LIMIT);
+    }
+    entry->data = (char *)data;
+    entry->len = len;
+    entry->present = true;
+    if (!entry->data) {
+        entry->data = psram_strdup("");
+        if (!entry->data) return ret_i(L, ERR_NO_MEMORY);
+    }
+    lua_pushlstring(L, entry->data, entry->len);
     return 1;
+}
+
+/* ---- ui_image_load / ui_image_set: PNG and JPEG, decoded once ----
+ * Behind CONFIG_MUSE_LUA_APPS_IMAGE (off by default; the bindings then
+ * return ERR_UNSUPPORTED and no decoder is compiled in). PNG is LVGL's
+ * lodepng (8-bit channels, inflate capped at the scanlines the header
+ * declares, checked against the pixel limit from the header), as in
+ * muse_apps_ui.c. Baseline JPEG is the ROM's TJpgDec (rom/tjpgd.h, the
+ * decoder display.draw_url uses): no JPEG code in the image at all.
+ * Chips without one (the P4) get PNG only. Decoded images together
+ * hold at most the screen's pixel count. The picture is pixels, never
+ * a file for LVGL. */
+#if CONFIG_MUSE_LUA_APPS_IMAGE
+#define IMAGE_HEAD ((sizeof(lua_image_t) + 7) & ~(size_t)7)
+static lua_image_t *image_new(uint32_t w, uint32_t h, bool alpha)
+{
+    size_t data = (size_t)w * h * (alpha ? 3 : 2);
+    lua_image_t *img = heap_caps_aligned_alloc(8, IMAGE_HEAD + data, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!img) return NULL;
+    memset(img, 0, sizeof *img);
+    img->dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+    img->dsc.header.cf = alpha ? LV_COLOR_FORMAT_RGB565A8 : LV_COLOR_FORMAT_RGB565;
+    img->dsc.header.w = w;
+    img->dsc.header.h = h;
+    img->dsc.header.stride = w * 2;
+    img->dsc.data_size = data;
+    img->dsc.data = (const uint8_t *)img + IMAGE_HEAD;
+    img->pixels = w * h;
+    return img;
+}
+static uint16_t rgb565_px(uint8_t r, uint8_t g, uint8_t b)
+{
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+#if LV_USE_LODEPNG
+static uint64_t png_scanlines(unsigned w, unsigned h, unsigned bpp, bool adam7)
+{
+    if (!adam7) return (uint64_t)h * (1 + ((uint64_t)w * bpp + 7) / 8);
+    static const uint8_t IX[7] = {0, 4, 0, 2, 0, 1, 0}, IY[7] = {0, 0, 4, 0, 2, 0, 1};
+    static const uint8_t DX[7] = {8, 8, 4, 4, 2, 2, 1}, DY[7] = {8, 8, 8, 4, 4, 2, 2};
+    uint64_t total = 0;
+    for (int i = 0; i < 7; i++) {
+        uint64_t pw = ((uint64_t)w + DX[i] - IX[i] - 1) / DX[i];
+        uint64_t ph = ((uint64_t)h + DY[i] - IY[i] - 1) / DY[i];
+        if (pw && ph) total += ph * (1 + (pw * bpp + 7) / 8);
+    }
+    return total;
+}
+static int decode_png(const uint8_t *data, size_t len, uint32_t max_pixels, lua_image_t **out)
+{
+    unsigned w = 0, h = 0;
+    LodePNGState st;
+    lodepng_state_init(&st);
+    unsigned err = lodepng_inspect(&w, &h, &st, data, len);
+    unsigned depth = st.info_png.color.bitdepth;
+    unsigned bpp = lodepng_get_bpp(&st.info_png.color);
+    bool adam7 = st.info_png.interlace_method != 0;
+    lodepng_state_cleanup(&st);
+    if (err || !w || !h || w > 0xFFFF || h > 0xFFFF || depth > 8) return ERR_ARG;
+    if ((uint64_t)w * h > max_pixels) return ERR_NO_MEMORY;
+    unsigned hw = w, hh = h;
+    uint64_t rows = png_scanlines(w, h, bpp, adam7);
+    if (!bpp || rows > SIZE_MAX / 2) return ERR_ARG;
+    lodepng_state_init(&st);
+    st.info_raw.colortype = LCT_RGBA;
+    st.info_raw.bitdepth = 8;
+    st.decoder.zlibsettings.max_output_size = (size_t)rows;
+    st.decoder.read_text_chunks = 0;
+    st.decoder.remember_unknown_chunks = 0;
+    st.decoder.max_icc_size = 64 * 1024;
+    lv_draw_buf_t *decoded = NULL;
+    err = lodepng_decode((unsigned char **)&decoded, &w, &h, &st, data, len);
+    lodepng_state_cleanup(&st);
+    if (err || !decoded) {
+        if (decoded) lv_draw_buf_destroy(decoded);
+        return err == 83 ? ERR_NO_MEMORY : ERR_ARG;
+    }
+    uint32_t stride = decoded->header.stride;
+    if (w != hw || h != hh || decoded->header.w != w || decoded->header.h != h ||
+        stride < 4 * w || (uint64_t)stride * h > decoded->data_size) {
+        lv_draw_buf_destroy(decoded);
+        return ERR_ARG;
+    }
+    size_t n = (size_t)w * h;
+    bool alpha = false;
+    for (unsigned y = 0; y < h && !alpha; y++) {
+        const uint8_t *row = decoded->data + (size_t)y * stride;
+        for (unsigned x = 0; x < w && !alpha; x++) alpha = row[x * 4 + 3] != 0xFF;
+    }
+    lua_image_t *img = image_new(w, h, alpha);
+    if (img) {
+        uint16_t *px = (uint16_t *)img->dsc.data;
+        uint8_t *a = (uint8_t *)(px + n);
+        for (unsigned y = 0; y < h; y++) {
+            const uint8_t *row = decoded->data + (size_t)y * stride;
+            for (unsigned x = 0; x < w; x++) {
+                const uint8_t *p = row + x * 4;
+                size_t i = (size_t)y * w + x;
+                px[i] = rgb565_px(p[0], p[1], p[2]);
+                if (alpha) a[i] = p[3];
+            }
+        }
+    }
+    lv_draw_buf_destroy(decoded);
+    *out = img;
+    return img ? 0 : ERR_NO_MEMORY;
+}
+#endif
+typedef struct {
+    const uint8_t *data;
+    size_t len, at;
+    uint16_t *px;
+    uint32_t w, h;
+} jpeg_io_t;
+#if CONFIG_ESP_ROM_HAS_JPEG_DECODE
+static UINT jpeg_in(JDEC *jd, BYTE *buf, UINT n)
+{
+    jpeg_io_t *io = jd->device;
+    size_t left = io->len - io->at;
+    if (n > left) n = (UINT)left;
+    if (buf) memcpy(buf, io->data + io->at, n);
+    io->at += n;
+    return n;
+}
+static UINT jpeg_out(JDEC *jd, void *bitmap, JRECT *r)
+{
+    jpeg_io_t *io = jd->device;
+    const uint8_t *p = bitmap; /* R, G, B: the ROM TJpgDec's JD_FORMAT 0 */
+    if (r->left > r->right || r->top > r->bottom || r->right >= io->w || r->bottom >= io->h)
+        return 0;
+    for (unsigned y = r->top; y <= r->bottom; y++) {
+        uint16_t *row = io->px + (size_t)y * io->w;
+        for (unsigned x = r->left; x <= r->right; x++, p += 3)
+            row[x] = rgb565_px(p[0], p[1], p[2]);
+    }
+    return 1;
+}
+static int decode_jpeg(const uint8_t *data, size_t len, uint32_t max_pixels, lua_image_t **out)
+{
+    void *pool = psram_alloc(4096);
+    if (!pool) return ERR_NO_MEMORY;
+    jpeg_io_t io = {.data = data, .len = len};
+    JDEC jd = {0};
+    int result = ERR_ARG;
+    lua_image_t *img = NULL;
+    if (jd_prepare(&jd, jpeg_in, pool, 4096, &io) == JDR_OK && jd.width && jd.height) {
+        if ((uint64_t)jd.width * jd.height > max_pixels) {
+            result = ERR_NO_MEMORY;
+        } else if (!(img = image_new(jd.width, jd.height, false))) {
+            result = ERR_NO_MEMORY;
+        } else {
+            io.px = (uint16_t *)img->dsc.data;
+            io.w = jd.width;
+            io.h = jd.height;
+            if (jd_decomp(&jd, jpeg_out, 0) == JDR_OK) result = 0;
+            else {
+                heap_caps_free(img);
+                img = NULL;
+            }
+        }
+    }
+    heap_caps_free(pool);
+    *out = img;
+    return result;
+}
+#else
+static int decode_jpeg(const uint8_t *data, size_t len, uint32_t max_pixels, lua_image_t **out)
+{
+    (void)data; (void)len; (void)max_pixels;
+    *out = NULL;
+    return ERR_UNSUPPORTED;   /* no ROM TJpgDec on this chip */
+}
+#endif
+static int image_decode(const uint8_t *data, size_t len, uint32_t max_pixels, lua_image_t **out)
+{
+    *out = NULL;
+#if LV_USE_LODEPNG
+    if (len >= 8 && !memcmp(data, "\x89PNG\r\n\x1a\n", 8))
+        return decode_png(data, len, max_pixels, out);
+#endif
+    if (len >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF)
+        return decode_jpeg(data, len, max_pixels, out);
+    return ERR_ARG;
+}
+#else
+static int image_decode(const uint8_t *data, size_t len, uint32_t max_pixels, lua_image_t **out)
+{
+    (void)data; (void)len; (void)max_pixels;
+    *out = NULL;
+    return ERR_UNSUPPORTED;
+}
+#endif
+/* Pixels an image object could show: the screen's count, less the other
+ * images', plus what its own image holds now. */
+static uint32_t image_room(object_t *rec)
+{
+    int w = 0, h = 0;
+    bool round = false;
+    muse_app_view_size(&w, &h, &round);
+    uint32_t limit = (uint32_t)(w * h);
+    uint32_t used = s_image_pixels - (rec->image ? rec->image->pixels : 0);
+    return limit > used ? limit - used : 0;
+}
+/* Shows img on rec (app task, view lock held); takes img on success. */
+static int image_attach(object_t *rec, lua_image_t *img)
+{
+    if (img->pixels > image_room(rec)) return ERR_NO_MEMORY;
+    lv_image_set_src(rec->obj, &img->dsc);
+    if (rec->image) {
+        s_image_pixels -= rec->image->pixels;
+        heap_caps_free(rec->image);
+    }
+    rec->image = img;
+    s_image_pixels += img->pixels;
+    return 0;
+}
+static int f_ui_image_set(lua_State *L)
+{
+    int handle = li(L, 1);
+    size_t len = 0;
+    const char *data = luaL_checklstring(L, 2, &len);
+    object_t *rec = obj_at(handle);
+    if (!rec || rec->type != 4) return ret_i(L, ERR_HANDLE);
+    lua_image_t *img = NULL;
+    int err = image_decode((const uint8_t *)data, len, image_room(rec), &img);
+    if (!err) {
+        muse_app_view_lock();
+        if (obj_at(handle) == rec) err = image_attach(rec, img);
+        else err = ERR_HANDLE;
+        muse_app_view_unlock();
+        if (err) heap_caps_free(img);
+    }
+    return ret_i(L, err);
+}
+static int f_ui_image_load(lua_State *L)
+{
+    int handle = li(L, 1);
+    const char *path = luaL_checkstring(L, 2);
+    object_t *rec = obj_at(handle);
+    if (!rec || rec->type != 4) return ret_i(L, ERR_HANDLE);
+    job_t *job = heap_caps_calloc(1, sizeof *job, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!job) return ret_i(L, ERR_NO_MEMORY);
+    job->kind = 2;
+    job->gen = s_app_gen;
+    job->handle = handle;
+    job->want = rec->gen; /* the object's generation */
+    job->max_pixels = image_room(rec);
+    int err;
+    if (path[0] == '/') {
+        job->gadget = true;
+        err = resolve_gadget_path(path, job->path, sizeof job->path);
+    } else {
+        err = resolve_vm_path(path, job->path, sizeof job->path);
+        if (!err && !muse_link_req_ready()) err = ERR_OFFLINE;
+    }
+    if (!err && s_image_loads >= IMAGE_LOADS_MAX) err = ERR_LIMIT;
+    if (err) {
+        heap_caps_free(job);
+        return ret_i(L, err);
+    }
+    s_image_loads++;
+    if (!worker_post(job)) {
+        s_image_loads--;
+        heap_caps_free(job);
+        return ret_i(L, ERR_LIMIT);
+    }
+    return ret_i(L, 0);
+}
+
+/* The worker's jobs, in order. */
+static void worker_run(job_t *job)
+{
+    if (job->kind == 1) { /* state_save: one POST /fs/upload, whole */
+        int status = vm_request("POST", "/fs/upload", "application/json", job->content_type, NULL,
+                                job->body, job->body_len, 1024, 30000, NULL, NULL, NULL);
+        app_log("state_save %s: %s %d", job->path, status > 0 ? "HTTP" : "status", status);
+        job->op->status = status;
+        s_saves_pending--;
+        msg_t m = {.kind = MSG_OP_DONE, .op = job->op};
+        if (!enqueue(&m)) op_release(job->op);
+        return;
+    }
+    if (job->kind == 3) { /* gadget file_read */
+        uint8_t *data = NULL;
+        size_t len = 0;
+        int err = gadget_file_read(job->path, job->offset, job->want, &data, &len);
+        job->op->status = err ? (err == ERR_NOT_FOUND ? 404 : 500) : 200;
+        job->op->data = data;
+        job->op->len = len;
+        job->op->cap = len + 1;
+        msg_t m = {.kind = MSG_OP_DONE, .op = job->op};
+        if (!enqueue(&m)) op_release(job->op);
+        return;
+    }
+    /* image_load: fetch (VM in Range pieces, or the gadget's flash), decode,
+     * then the app task shows it and tells EV_UI UI_LOADED/UI_LOAD_FAILED. */
+    uint8_t *file = NULL;
+    size_t len = 0;
+    int result = ERR_FAILED;
+    if (job->gadget) {
+        result = gadget_file_read(job->path, 0, IMAGE_FILE_MAX + 1, &file, &len);
+        if (!result && len > IMAGE_FILE_MAX) result = ERR_TOO_LARGE;
+    } else {
+        char *url = raw_url(job->path);
+        if (!url) {
+            result = ERR_NO_MEMORY;
+        } else {
+            /* Range pieces under a frame, as the WASM reads: a reply frame
+             * too large ends the session. */
+            size_t cap = 0;
+            int status = 0;
+            result = 0;
+            while (len <= IMAGE_FILE_MAX) {
+                char range[48];
+                snprintf(range, sizeof range, "bytes=%u-%u", (unsigned)len, (unsigned)len + 32767);
+                uint8_t *piece = NULL;
+                size_t piece_len = 0;
+                bool cut = false;
+                status = vm_request("GET", url, NULL, NULL, range, NULL, 0, 32768, 15000,
+                                    &piece, &piece_len, &cut);
+                if (status == 416) break;
+                if (status != 200 && status != 206) {
+                    result = vm_error(status);
+                    heap_caps_free(piece);
+                    break;
+                }
+                if (status == 200 && len) { /* Range ignored mid-file */
+                    result = ERR_FAILED;
+                    heap_caps_free(piece);
+                    break;
+                }
+                if (len + piece_len + 1 > cap) {
+                    cap = (len + piece_len + 1) * 2;
+                    uint8_t *p = heap_caps_realloc(file, cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                    if (!p) {
+                        result = ERR_NO_MEMORY;
+                        heap_caps_free(piece);
+                        break;
+                    }
+                    file = p;
+                }
+                memcpy(file + len, piece, piece_len);
+                len += piece_len;
+                heap_caps_free(piece);
+                if (piece_len < 32768) break;
+            }
+            heap_caps_free(url);
+            if (!result && len > IMAGE_FILE_MAX) result = ERR_TOO_LARGE;
+            if (!result && !len) result = ERR_NOT_FOUND;
+        }
+    }
+    lua_image_t *img = NULL;
+    if (!result) {
+        result = image_decode(file, len, job->max_pixels, &img);
+        if (result) app_log("ui_image_load %s: not a PNG or JPEG this gadget can show (%d)",
+                            job->path, result);
+    } else {
+        app_log("ui_image_load %s: %d", job->path, result);
+    }
+    heap_caps_free(file);
+    s_image_loads--;
+    msg_t m = {.kind = MSG_IMAGE, .a = job->handle, .b = result, .c = (int)job->gen,
+               .d = (int)job->want, .ptr = img};
+    if (!enqueue(&m)) heap_caps_free(img);
 }
 
 /* ---- dev_* ---- */
@@ -1495,6 +3212,7 @@ static void register_gadget(lua_State *L)
         {"ui_get_text", f_ui_get_text}, {"ui_on", f_ui_on}, {"ui_align", f_ui_align},
         {"ui_align_to", f_ui_align_to}, {"ui_set_parent", f_ui_set_parent},
         {"ui_text_width", f_ui_text_width}, {"ui_span", f_ui_span},
+        {"ui_image_load", f_ui_image_load}, {"ui_image_set", f_ui_image_set},
         {"cv_fill", f_cv_fill}, {"cv_opa", f_cv_opa}, {"cv_rect", f_cv_rect},
         {"cv_double_buffer", f_cv_double_buffer}, {"cv_present", f_cv_present},
         {"cv_border", f_cv_border}, {"cv_line", f_cv_line}, {"cv_arc", f_cv_arc},
@@ -1867,6 +3585,14 @@ static void register_gadget(lua_State *L)
     set_const(L, "UI_VALUE_CHANGED", 16);
     set_const(L, "UI_FOCUSED", 32);
     set_const(L, "UI_DEFOCUSED", 64);
+    set_const(L, "IMAGE_CENTER", 0);
+    set_const(L, "IMAGE_TOP_LEFT", 1);
+    set_const(L, "IMAGE_STRETCH", 2);
+    set_const(L, "IMAGE_TILE", 3);
+    set_const(L, "IMAGE_CONTAIN", 4);
+    set_const(L, "IMAGE_COVER", 5);
+    set_const(L, "UI_LOADED", 2048);
+    set_const(L, "UI_LOAD_FAILED", 4096);
     lua_setglobal(L, "gadget");
 }
 
@@ -1930,6 +3656,11 @@ static void stop_app(int reason)
     if (!s_running) return;
     int args[1] = {reason};
     call_lua("on_stop", 1, args, HOOK_CALLBACK);
+    /* State saves made in on_stop finish (for up to 2 s) before the app's
+     * memory goes, as the WASM engine's. */
+    for (int i = 0; i < 100 && s_saves_pending > 0; i++) vTaskDelay(pdMS_TO_TICKS(20));
+    chat_close_internal();
+    s_app_gen++;
     if (s_dev_open_idx >= 0) {
         const capability_t *d = capabilities_registry_at(s_dev_open_idx);
         if (d && d->stop) d->stop(d);
@@ -1939,15 +3670,15 @@ static void stop_app(int reason)
     muse_app_view_close_gen(s_view_gen);
     for (int i = 0; i < MAX_OBJECTS; i++) free_object_rec(&s_objects[i]);
     for (int i = 0; i < MAX_SPRITES; i++) sprite_clear(&s_sprites[i]);
+    s_image_pixels = 0;
     for (int i = 0; i < MAX_TIMERS; i++) s_timers[i].used = false;
     for (int i = 0; i < MAX_OPS; i++) {
-        if (s_ops[i].used && s_ops[i].req >= 0) muse_link_req_cancel(s_ops[i].req);
-        heap_caps_free(s_ops[i].data);
-        memset(&s_ops[i], 0, sizeof s_ops[i]);
+        /* Heap ops: their callbacks still end them and free them; the
+         * generation check keeps their EV_DONE from the next app. */
+        if (s_ops[i] && s_ops[i]->req > 0) muse_link_req_cancel(s_ops[i]->req);
+        s_ops[i] = NULL;
     }
-    for (int i = 0; i < s_chat_count; i++) heap_caps_free(s_chat[i].text);
-    s_chat_count = 0;
-    s_chat_open = false;
+    state_cache_clear();
     for (int i = 0; i < 32; i++) { heap_caps_free(s_styles[i]); s_styles[i] = NULL; }
     for (int i = 0; i < 8; i++) s_series[i] = NULL;
     if (s_L) lua_close(s_L);
@@ -1968,6 +3699,8 @@ static bool start_app(char *script, const char *name, unsigned perms, bool from_
 {
     if (s_running) stop_app(STOP_REPLACED);
     if (muse_apps_stop_external) muse_apps_stop_external();
+    s_app_gen++;
+    s_chat_next_id = 1;
     s_from_launcher = from_launcher;
     snprintf(s_name, sizeof s_name, "%s", name[0] ? name : "lua");
     snprintf(s_status_name, sizeof s_status_name, "%s", s_name);
@@ -2009,57 +3742,29 @@ static bool start_app(char *script, const char *name, unsigned perms, bool from_
     return true;
 }
 
-static void parse_chat_history(op_t *op)
-{
-    if (!op->data) return;
-    cJSON *root = cJSON_Parse((const char *)op->data);
-    if (!root) return;
-    cJSON *msgs = cJSON_GetObjectItem(root, "messages");
-    if (!cJSON_IsArray(msgs)) msgs = root;
-    if (!cJSON_IsArray(msgs)) { cJSON_Delete(root); return; }
-    for (int i = 0; i < s_chat_count; i++) heap_caps_free(s_chat[i].text);
-    s_chat_count = 0;
-    int total = cJSON_GetArraySize(msgs);
-    int from = total > MAX_CHAT ? total - MAX_CHAT : 0;
-    for (int i = from; i < total && s_chat_count < MAX_CHAT; i++) {
-        cJSON *m = cJSON_GetArrayItem(msgs, i);
-        cJSON *role = cJSON_GetObjectItem(m, "role");
-        cJSON *text = cJSON_GetObjectItem(m, "text");
-        if (!cJSON_IsString(text)) text = cJSON_GetObjectItem(m, "content");
-        if (!cJSON_IsString(text)) continue;
-        chat_msg_t *dst = &s_chat[s_chat_count];
-        dst->role = cJSON_IsString(role) && !strcmp(role->valuestring, "user") ? 1 : 2;
-        char tmp[4096];
-        snprintf(tmp, sizeof tmp, "%s", text->valuestring);
-        dst->text = psram_strdup(tmp);
-        if (dst->text) s_chat_count++;
-    }
-    cJSON_Delete(root);
-}
-
 static void handle_op_done(op_t *op)
 {
-    int result = op->status >= 200 && op->status < 300 ? 0 : ERR_FAILED;
-    if (op->status == 206) result = 0;
-    if (op->kind == 3 && result == 0) parse_chat_history(op);
-    int args[3] = {EV_DONE, op->id, result};
-    /* file_read data rides EV_DONE's handler via a global the app can read:
-     * gadget.last_file. Simpler than a second callback shape. */
+    if (!s_running || op->gen != s_app_gen) {
+        op_release(op);
+        return;
+    }
+    if (op->kind == 3) { /* chat history: internal, no EV_DONE */
+        if (op->status >= 200 && op->status < 300) chat_apply_history(op);
+        op_release(op);
+        return;
+    }
+    int result = op->status >= 200 && op->status < 300 ? 0 : vm_error(op->status);
+    if (op->kind == 2 && op->status == 416) result = 0; /* at or past the end */
     if (op->kind == 2 && s_L) {
+        /* file_read data rides EV_DONE's handler via gadget.last_file. */
         lua_getglobal(s_L, "gadget");
-        if (op->data) lua_pushlstring(s_L, (const char *)op->data, op->len);
+        if (!result) lua_pushlstring(s_L, op->data ? (const char *)op->data : "", op->len);
         else lua_pushnil(s_L);
         lua_setfield(s_L, -2, "last_file");
         lua_pop(s_L, 1);
     }
-    int id = op->id, kind = op->kind;
-    heap_caps_free(op->data);
-    memset(op, 0, sizeof *op);
-    if (kind == 3) {
-        int chat_args[3] = {EV_CHAT, 5, s_chat_count}; /* CHAT_CONNECTED */
-        call_lua("on_event", 3, chat_args, HOOK_CALLBACK);
-    }
-    (void)id;
+    int args[3] = {EV_DONE, op->id, result};
+    op_release(op);
     call_lua("on_event", 3, args, HOOK_CALLBACK);
 }
 
@@ -2107,12 +3812,42 @@ static void app_task(void *arg)
                 }
                 break;
             case MSG_OP_DONE:
-                if (s_running) handle_op_done(m.op);
-                else {
-                    heap_caps_free(m.op->data);
-                    memset(m.op, 0, sizeof *m.op);
+                handle_op_done(m.op);
+                break;
+            case MSG_CHAT_LINE:
+                if (s_running && s_chat_open && (uint32_t)m.c == s_sub.gen)
+                    chat_apply_line(m.ptr);
+                else
+                    heap_caps_free(m.ptr);
+                break;
+            case MSG_CHAT_CONN:
+                if (s_running) chat_conn_event(m.a, m.b, (uint32_t)m.c);
+                break;
+            case MSG_IMAGE: {
+                lua_image_t *img = m.ptr;
+                int result = m.b;
+                object_t *rec = s_running && (uint32_t)m.c == s_app_gen ? obj_at(m.a) : NULL;
+                if (rec && rec->gen != (uint32_t)m.d) rec = NULL;
+                if (img && rec && rec->type == 4) {
+                    muse_app_view_lock();
+                    if (obj_at(m.a) == rec && image_attach(rec, img) == 0) {
+                        img = NULL;
+                        result = 0;
+                    } else if (!result) {
+                        result = ERR_NO_MEMORY;
+                    }
+                    muse_app_view_unlock();
+                } else if (!result) {
+                    result = ERR_HANDLE;
+                }
+                heap_caps_free(img);
+                if (rec) {
+                    /* Sent without ui_on, as the WASM engine's. */
+                    int args[3] = {EV_UI, m.a, result ? 4096 : 2048};
+                    call_lua("on_event", 3, args, HOOK_CALLBACK);
                 }
                 break;
+            }
             case MSG_DEV_DATA:
                 if (s_running && s_L) {
                     lua_getglobal(s_L, "gadget");
@@ -2143,6 +3878,9 @@ static void app_task(void *arg)
         }
         if (s_running) {
             now = esp_timer_get_time();
+            if (s_chat_open && !s_chat_connected && !s_sub.req && s_chat_retry_us &&
+                now >= s_chat_retry_us)
+                chat_connect();
             for (int i = 0; i < MAX_TIMERS; i++) {
                 if (!s_timers[i].used || now < s_timers[i].deadline_us) continue;
                 int id = s_timers[i].id;
@@ -2186,6 +3924,8 @@ static void parse_manifest(const char *script, char *name, size_t name_cap, unsi
     }
     if (strstr(buf, "chat.read")) *perms |= 1;
     if (strstr(buf, "chat.send")) *perms |= 2;
+    if (strstr(buf, "files.home")) *perms |= 4;
+    if (strstr(buf, "files.gadget")) *perms |= 8;
 }
 
 static bool queue_run_from(const char *script, size_t len, bool from_launcher)
@@ -2244,7 +3984,7 @@ void muse_lua_apps_advertise(cJSON *commands)
                             "Runs a Lua app on the screen, replacing the face. Give `script` "
                             "(Lua source defining on_start/on_event/on_frame/on_stop, using the "
                             "gadget table) or `path` (a .lua file on this VM). First line may "
-                            "declare: -- gadget: name=x permissions=chat.read,chat.send");
+                            "declare: -- gadget: name=x permissions=chat.read,chat.send,files.home,files.gadget");
     cJSON *params = cJSON_CreateObject();
     cJSON *script = cJSON_CreateObject();
     cJSON_AddStringToObject(script, "type", "string");

@@ -1,3 +1,8 @@
 # Lua apps (lua.run), for any board with the full UI and PSRAM:
 #   MUSE_LUA_APPS=1 tools/muse/board.sh build|flash <board>
 CONFIG_MUSE_LUA_APPS=y
+
+# App images (ui_image_load/ui_image_set) are off by default
+# (CONFIG_MUSE_LUA_APPS_IMAGE): PNG would pull in LVGL's lodepng, while
+# JPEG decodes with the ROM's TJpgDec and costs no code. Enable the
+# option in menuconfig for a build whose apps show pictures.

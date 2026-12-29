@@ -6,8 +6,8 @@
  *
  * A script is plain Lua defining on_start() and optionally on_event(type,a,b),
  * on_frame() and on_stop(reason). Its first line may declare
- *   -- gadget: name=snake permissions=chat.read,chat.send
- * Without it the app has no chat permissions.
+ *   -- gadget: name=snake permissions=chat.read,chat.send,files.home,files.gadget
+ * Without it the app has no chat or file permissions.
  *
  * Installed apps (lua.install/list/remove) live in the "apps" LittleFS
  * partition under /apps/lua and show in the shared launcher

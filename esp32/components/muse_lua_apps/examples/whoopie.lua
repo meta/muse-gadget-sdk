@@ -38,7 +38,7 @@ function on_start()
   g.ui_set(caption, g.P_TEXT_FONT, g.FONT_14); g.ui_set(caption, g.P_TEXT_COLOR, 0x8E8CA8)
   g.ui_set_text(caption, g.P_TEXT, "tap it")
   g.ui_align(caption, g.ALIGN_CENTER, 0, s // 3)
-  g.file_read("workspace/gadgets/apps/whoopie/pfft.raw", 0)
+  g.file_read("pfft.raw", 0) -- relative to the app folder, as WASM file_read
 end
 function on_event(ev, a, b)
   if ev == g.EV_DONE and g.last_file then
