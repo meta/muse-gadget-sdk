@@ -378,6 +378,7 @@ if(CONFIG_MUSE_ENABLED)
     endif()
     if(CONFIG_MUSE_APP_VIEW)
         list(APPEND srcs "muse_app_view.c")   # the screen an app draws on (components/muse_apps)
+        list(APPEND srcs "muse_app_launcher.c")   # the shared launcher of installed apps, any engine
     endif()
     # Shared core, independent of board selection. Keep it after the BSP so
     # Watcher's independently retained recovery markers keep their link order.

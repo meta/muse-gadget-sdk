@@ -14,25 +14,31 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/time.h>
+#include <unistd.h>
 #include <time.h>
 
 #include "capabilities_registry.h"
 #include "cJSON.h"
 #include "esp_heap_caps.h"
+#include "esp_littlefs.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lauxlib.h"
 #include "lua.h"
 #include "lualib.h"
+#include "muse_app_launcher.h"
 #include "muse_app_view.h"
 #include "muse_board.h"
 #include "muse_chat_priv.h"
 #include "muse_link.h"
+#include "muse_settings.h"
 #include "muse_lua_apps.h"
 #include "muse_state.h"
 #include "muse_ui.h"
@@ -105,6 +111,7 @@ typedef struct {
     char *script;   /* MSG_RUN: owned */
     char name[48];  /* MSG_RUN */
     unsigned perms; /* MSG_RUN: 1 chat.read, 2 chat.send */
+    bool from_launcher; /* MSG_RUN: ending goes back to the launcher */
     op_t *op;       /* MSG_OP_DONE */
     float values[CAPABILITY_FIELDS]; /* MSG_DEV_DATA */
     int n_values;
@@ -132,6 +139,12 @@ static size_t s_mem_used, s_mem_peak;
 static char s_last_exit[96];
 static char s_log_tail[512];
 static bool s_exit_requested;
+static bool s_from_launcher;
+static uint32_t s_view_gen;
+static void lua_store_start(void);
+/* The WebAssembly engine, when it's built in too: starting a Lua app stops
+ * its app first (one screen). Weak: absent in a Lua-only firmware. */
+__attribute__((weak)) extern void muse_apps_stop_external(void);
 static int s_exit_reason;
 static int s_dev_open_idx = -1;
 static lv_style_t *s_styles[32];
@@ -1628,7 +1641,7 @@ static void stop_app(int reason)
         s_dev_open_idx = -1;
     }
     muse_voice_stop_sound();
-    muse_app_view_close();
+    muse_app_view_close_gen(s_view_gen);
     for (int i = 0; i < MAX_OBJECTS; i++) free_object_rec(&s_objects[i]);
     for (int i = 0; i < MAX_TIMERS; i++) s_timers[i].used = false;
     for (int i = 0; i < MAX_OPS; i++) {
@@ -1647,11 +1660,19 @@ static void stop_app(int reason)
     s_status_running = false;
     s_exit_requested = false;
     app_log("%s stopped reason=%d mem_peak=%u", s_name, reason, (unsigned)s_mem_peak);
+    /* Opened from the launcher and ended by the user (or itself): back to
+     * the launcher. A call, the video view or being replaced: the face. */
+    if (s_from_launcher && (reason == STOP_USER || reason == STOP_EXIT)) {
+        s_from_launcher = false;
+        muse_app_launcher_show();
+    }
 }
 
-static bool start_app(char *script, const char *name, unsigned perms)
+static bool start_app(char *script, const char *name, unsigned perms, bool from_launcher)
 {
     if (s_running) stop_app(STOP_REPLACED);
+    if (muse_apps_stop_external) muse_apps_stop_external();
+    s_from_launcher = from_launcher;
     snprintf(s_name, sizeof s_name, "%s", name[0] ? name : "lua");
     snprintf(s_status_name, sizeof s_status_name, "%s", s_name);
     s_perms = perms;
@@ -1669,6 +1690,7 @@ static bool start_app(char *script, const char *name, unsigned perms)
         s_L = NULL;
         return false;
     }
+    s_view_gen = muse_app_view_generation();
     s_running = true;
     s_status_running = true;
     lua_sethook(s_L, hook_limit, LUA_MASKCOUNT, HOOK_START);
@@ -1766,7 +1788,7 @@ static void app_task(void *arg)
         if (xQueueReceive(s_queue, &m, pdMS_TO_TICKS(wait_ms)) == pdTRUE) {
             switch (m.kind) {
             case MSG_RUN: {
-                bool ok = start_app(m.script, m.name, m.perms);
+                bool ok = start_app(m.script, m.name, m.perms, m.from_launcher);
                 printf("@lua.run %s %s\n", ok ? "ok" : "error", ok ? s_name : s_last_exit);
                 heap_caps_free(m.script);
                 break;
@@ -1870,20 +1892,32 @@ static void parse_manifest(const char *script, char *name, size_t name_cap, unsi
     if (strstr(buf, "chat.send")) *perms |= 2;
 }
 
-static bool queue_run(const char *script, size_t len)
+static bool queue_run_from(const char *script, size_t len, bool from_launcher)
 {
     if (!script || len == 0 || len > SCRIPT_MAX) return false;
     char *copy = psram_alloc(len + 1);
     if (!copy) return false;
     memcpy(copy, script, len);
     copy[len] = '\0';
-    msg_t m = {.kind = MSG_RUN, .script = copy};
+    msg_t m = {.kind = MSG_RUN, .script = copy, .from_launcher = from_launcher};
     parse_manifest(copy, m.name, sizeof m.name, &m.perms);
     if (!enqueue(&m)) {
         heap_caps_free(copy);
         return false;
     }
     return true;
+}
+
+static bool queue_run(const char *script, size_t len)
+{
+    return queue_run_from(script, len, false);
+}
+
+/* The WebAssembly engine starting an app stops this one (see above). */
+void muse_lua_apps_stop_external(void)
+{
+    msg_t m = {.kind = MSG_STOP, .a = STOP_REPLACED};
+    enqueue(&m);
 }
 
 void muse_lua_apps_start(muse_lua_result_fn send_result)
@@ -1894,6 +1928,7 @@ void muse_lua_apps_start(muse_lua_result_fn send_result)
     s_queue = xQueueCreateWithCaps(32, sizeof(msg_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     xTaskCreateWithCaps(app_task, "lua_apps", 16384, NULL, 5, NULL,
                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    lua_store_start();
     ESP_LOGI(TAG, "Lua apps ready");
 }
 
@@ -1905,6 +1940,9 @@ void muse_lua_apps_vm_changed(void)
 
 void muse_lua_apps_advertise(cJSON *commands)
 {
+    if (!muse_settings_apps_on()) {
+        return; /* off in Settings: Muse isn't offered them, as app.* */
+    }
     cJSON *run = cJSON_CreateObject();
     cJSON_AddStringToObject(run, "description",
                             "Runs a Lua app on the screen, replacing the face. Give `script` "
@@ -1928,12 +1966,42 @@ void muse_lua_apps_advertise(cJSON *commands)
     cJSON *status = cJSON_CreateObject();
     cJSON_AddStringToObject(status, "description", "The running Lua app, its memory and log tail.");
     cJSON_AddItemToObject(commands, "lua.status", status);
+
+    cJSON *install = cJSON_CreateObject();
+    cJSON_AddStringToObject(install, "description",
+                            "Installs a Lua app on the gadget (the apps partition), so it shows in "
+                            "Settings > Apps beside any WebAssembly apps and opens from there. Give "
+                            "`script` or `path` (a .lua file on this VM), and optionally `id` "
+                            "(a-z, 0-9, - and _; else the manifest's name) and `name` (the launcher's).");
+    cJSON *iparams = cJSON_CreateObject();
+    const char *inames[] = {"script", "path", "id", "name"};
+    for (int i = 0; i < 4; i++) {
+        cJSON *p = cJSON_CreateObject();
+        cJSON_AddStringToObject(p, "type", "string");
+        cJSON_AddItemToObject(iparams, inames[i], p);
+    }
+    cJSON_AddItemToObject(install, "params", iparams);
+    cJSON_AddItemToObject(commands, "lua.install", install);
+
+    cJSON *list = cJSON_CreateObject();
+    cJSON_AddStringToObject(list, "description", "The Lua apps installed on the gadget.");
+    cJSON_AddItemToObject(commands, "lua.list", list);
+
+    cJSON *remove = cJSON_CreateObject();
+    cJSON_AddStringToObject(remove, "description", "Removes an installed Lua app by `id`.");
+    cJSON *rparams = cJSON_CreateObject();
+    cJSON *rid = cJSON_CreateObject();
+    cJSON_AddStringToObject(rid, "type", "string");
+    cJSON_AddItemToObject(rparams, "id", rid);
+    cJSON_AddItemToObject(remove, "params", rparams);
+    cJSON_AddItemToObject(commands, "lua.remove", remove);
 }
 
 bool muse_lua_apps_handles(const char *command)
 {
     return !strcmp(command, "lua.run") || !strcmp(command, "lua.stop") ||
-           !strcmp(command, "lua.status");
+           !strcmp(command, "lua.status") || !strcmp(command, "lua.install") ||
+           !strcmp(command, "lua.list") || !strcmp(command, "lua.remove");
 }
 
 static cJSON *result_ok(void)
@@ -1950,10 +2018,379 @@ static cJSON *result_err(const char *msg)
     return r;
 }
 
+/* ---- installed Lua apps: the "apps" LittleFS partition, /apps/lua ----
+ *
+ * lua.install stores a script as /apps/lua/<id>.lua with a catalog.json
+ * beside it (the WebAssembly catalog owns /apps itself and skips this
+ * directory); the shared launcher (muse_app_launcher.h) lists them beside
+ * any WebAssembly apps, and only because this engine is built in. All
+ * flash work runs on a store task with an internal stack: a flash write
+ * turns the caches off, and a PSRAM stack can't be reached then. Without
+ * the partition, installs last until restart (scripts kept in PSRAM). */
+
+#define LUA_APPS_MAX 24
+#define LUA_ID_MAX 32
+#define LUA_DIR "/apps/lua"
+
+typedef struct {
+    char id[LUA_ID_MAX];
+    char name[48];
+    uint32_t bytes;
+    char *ram; /* the script, without the partition */
+} lua_entry_t;
+
+typedef enum { ST_INSTALL, ST_REMOVE, ST_LAUNCH } store_kind_t;
+typedef struct {
+    store_kind_t kind;
+    char id[LUA_ID_MAX];
+    char name[48];
+    char *script; /* ST_INSTALL: owned */
+    size_t len;
+    char *request_id; /* answer through s_send_result when set */
+    uint64_t generation;
+    bool console; /* answer with an "@lua" line */
+} store_req_t;
+
+static lua_entry_t s_installed[LUA_APPS_MAX];
+static int s_installed_n;
+static bool s_persistent;
+static SemaphoreHandle_t s_store_lock; /* the list above */
+static QueueHandle_t s_store_q;
+
+static bool valid_lua_id(const char *id)
+{
+    size_t n = strlen(id);
+    if (!n || n >= LUA_ID_MAX) return false;
+    for (const char *c = id; *c; c++) {
+        if (!((*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '-' || *c == '_')) return false;
+    }
+    return true;
+}
+
+static int installed_find(const char *id)
+{
+    for (int i = 0; i < s_installed_n; i++) {
+        if (!strcmp(s_installed[i].id, id)) return i;
+    }
+    return -1;
+}
+
+static void store_path(char *out, size_t cap, const char *id)
+{
+    snprintf(out, cap, LUA_DIR "/%s.lua", id);
+}
+
+static bool write_whole(const char *path, const void *data, size_t len)
+{
+    char tmp[160];
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) return false;
+    bool ok = fwrite(data, 1, len, f) == len && fflush(f) == 0 && fsync(fileno(f)) == 0;
+    ok = fclose(f) == 0 && ok;
+    if (!ok || rename(tmp, path) != 0) {
+        remove(tmp);
+        return false;
+    }
+    return true;
+}
+
+static bool store_save_catalog(void)
+{
+    if (!s_persistent) return true;
+    cJSON *root = cJSON_CreateObject();
+    cJSON *apps = cJSON_AddArrayToObject(root, "apps");
+    xSemaphoreTake(s_store_lock, portMAX_DELAY);
+    for (int i = 0; i < s_installed_n; i++) {
+        cJSON *app = cJSON_CreateObject();
+        cJSON_AddStringToObject(app, "id", s_installed[i].id);
+        cJSON_AddStringToObject(app, "name", s_installed[i].name);
+        cJSON_AddNumberToObject(app, "bytes", s_installed[i].bytes);
+        cJSON_AddItemToArray(apps, app);
+    }
+    xSemaphoreGive(s_store_lock);
+    char *text = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    bool ok = text && write_whole(LUA_DIR "/catalog.json", text, strlen(text));
+    cJSON_free(text);
+    return ok;
+}
+
+static void store_load(void)
+{
+    if (!s_persistent) return;
+    mkdir(LUA_DIR, 0777);
+    FILE *f = fopen(LUA_DIR "/catalog.json", "rb");
+    if (!f) return;
+    char *text = psram_alloc(16 * 1024 + 1);
+    if (!text) {
+        fclose(f);
+        return;
+    }
+    size_t len = fread(text, 1, 16 * 1024, f);
+    text[len] = '\0';
+    fclose(f);
+    cJSON *root = cJSON_Parse(text);
+    heap_caps_free(text);
+    cJSON *apps = root ? cJSON_GetObjectItem(root, "apps") : NULL;
+    if (cJSON_IsArray(apps)) {
+        int total = cJSON_GetArraySize(apps);
+        for (int i = 0; i < total && s_installed_n < LUA_APPS_MAX; i++) {
+            cJSON *app = cJSON_GetArrayItem(apps, i);
+            cJSON *id = cJSON_GetObjectItem(app, "id");
+            cJSON *name = cJSON_GetObjectItem(app, "name");
+            if (!cJSON_IsString(id) || !valid_lua_id(id->valuestring) ||
+                installed_find(id->valuestring) >= 0) {
+                continue;
+            }
+            char path[128];
+            store_path(path, sizeof path, id->valuestring);
+            struct stat st;
+            if (stat(path, &st) != 0 || st.st_size <= 0 || st.st_size > SCRIPT_MAX) continue;
+            lua_entry_t *e = &s_installed[s_installed_n++];
+            memset(e, 0, sizeof *e);
+            snprintf(e->id, sizeof e->id, "%s", id->valuestring);
+            snprintf(e->name, sizeof e->name, "%s",
+                     cJSON_IsString(name) && name->valuestring[0] ? name->valuestring : e->id);
+            e->bytes = (uint32_t)st.st_size;
+        }
+    }
+    cJSON_Delete(root);
+    ESP_LOGI(TAG, "%d installed Lua apps", s_installed_n);
+}
+
+static void store_answer(store_req_t *r, bool ok, const char *what, const char *err)
+{
+    if (r->console) {
+        printf("@lua.%s %s %s%s\n", what, ok ? "ok" : "error", r->id, ok ? "" : err ? err : "");
+        fflush(stdout);
+    }
+    if (s_send_result && r->request_id) {
+        cJSON *res = ok ? result_ok() : result_err(err ? err : "storage failed");
+        if (ok) {
+            cJSON_AddStringToObject(res, "id", r->id);
+            cJSON_AddBoolToObject(res, "kept_after_restart", s_persistent);
+        }
+        s_send_result(r->generation, r->request_id, res);
+    }
+}
+
+static void store_do_install(store_req_t *r)
+{
+    char manifest_name[48];
+    unsigned perms;
+    parse_manifest(r->script, manifest_name, sizeof manifest_name, &perms);
+    if (!r->id[0]) snprintf(r->id, sizeof r->id, "%s", manifest_name);
+    if (!valid_lua_id(r->id)) {
+        store_answer(r, false, "install", "bad_id: give id (a-z, 0-9, - and _) or a manifest name");
+        return;
+    }
+    if (!r->name[0]) snprintf(r->name, sizeof r->name, "%s", r->id);
+    xSemaphoreTake(s_store_lock, portMAX_DELAY);
+    int at = installed_find(r->id);
+    bool full = at < 0 && s_installed_n >= LUA_APPS_MAX;
+    xSemaphoreGive(s_store_lock);
+    if (full) {
+        store_answer(r, false, "install", "too_many_apps");
+        return;
+    }
+    char *ram = NULL;
+    if (s_persistent) {
+        char path[128];
+        store_path(path, sizeof path, r->id);
+        if (!write_whole(path, r->script, r->len)) {
+            store_answer(r, false, "install", "storage_failed");
+            return;
+        }
+    } else {
+        ram = psram_alloc(r->len + 1);
+        if (!ram) {
+            store_answer(r, false, "install", "no memory");
+            return;
+        }
+        memcpy(ram, r->script, r->len + 1);
+    }
+    xSemaphoreTake(s_store_lock, portMAX_DELAY);
+    at = installed_find(r->id);
+    lua_entry_t *e = at >= 0 ? &s_installed[at] : &s_installed[s_installed_n++];
+    heap_caps_free(e->ram);
+    memset(e, 0, sizeof *e);
+    snprintf(e->id, sizeof e->id, "%s", r->id);
+    snprintf(e->name, sizeof e->name, "%s", r->name);
+    e->bytes = (uint32_t)r->len;
+    e->ram = ram;
+    xSemaphoreGive(s_store_lock);
+    if (!store_save_catalog()) {
+        store_answer(r, false, "install", "storage_failed");
+        return;
+    }
+    app_log("installed %s (%u bytes)", r->id, (unsigned)r->len);
+    store_answer(r, true, "install", NULL);
+}
+
+static void store_do_remove(store_req_t *r)
+{
+    xSemaphoreTake(s_store_lock, portMAX_DELAY);
+    int at = installed_find(r->id);
+    char *ram = NULL;
+    if (at >= 0) {
+        ram = s_installed[at].ram;
+        memmove(&s_installed[at], &s_installed[at + 1],
+                sizeof(lua_entry_t) * (s_installed_n - at - 1));
+        s_installed_n--;
+    }
+    xSemaphoreGive(s_store_lock);
+    heap_caps_free(ram);
+    if (s_persistent) {
+        char path[128];
+        store_path(path, sizeof path, r->id);
+        remove(path);
+        store_save_catalog();
+    }
+    if (at >= 0) app_log("removed %s", r->id);
+    store_answer(r, at >= 0, "remove", "not_installed");
+}
+
+static void store_do_launch(store_req_t *r)
+{
+    char *script = NULL;
+    size_t len = 0;
+    xSemaphoreTake(s_store_lock, portMAX_DELAY);
+    int at = installed_find(r->id);
+    if (at >= 0 && s_installed[at].ram) {
+        len = s_installed[at].bytes;
+        script = psram_alloc(len + 1);
+        if (script) memcpy(script, s_installed[at].ram, len + 1);
+    }
+    xSemaphoreGive(s_store_lock);
+    if (!script && s_persistent && at >= 0) {
+        char path[128];
+        store_path(path, sizeof path, r->id);
+        FILE *f = fopen(path, "rb");
+        if (f) {
+            struct stat st;
+            if (fstat(fileno(f), &st) == 0 && st.st_size > 0 && st.st_size <= SCRIPT_MAX) {
+                script = psram_alloc(st.st_size + 1);
+                if (script) {
+                    len = fread(script, 1, st.st_size, f);
+                    script[len] = '\0';
+                }
+            }
+            fclose(f);
+        }
+    }
+    bool ok = script && queue_run_from(script, len, true);
+    heap_caps_free(script);
+    if (!ok) {
+        ESP_LOGW(TAG, "installed Lua app %s wouldn't open", r->id);
+        muse_app_launcher_show();
+    }
+    store_answer(r, ok, "open", "not_installed or unreadable");
+}
+
+static void store_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        store_req_t r;
+        if (xQueueReceive(s_store_q, &r, portMAX_DELAY) != pdTRUE) continue;
+        switch (r.kind) {
+        case ST_INSTALL: store_do_install(&r); break;
+        case ST_REMOVE: store_do_remove(&r); break;
+        case ST_LAUNCH: store_do_launch(&r); break;
+        }
+        heap_caps_free(r.script);
+        heap_caps_free(r.request_id);
+    }
+}
+
+static bool store_post(store_req_t *r)
+{
+    return s_store_q && xQueueSend(s_store_q, r, 0) == pdTRUE;
+}
+
+/* The shared launcher's view of the installed Lua apps. */
+static int lua_launcher_list(muse_app_launcher_entry_t *out, int max)
+{
+    if (!s_store_lock) return 0;
+    xSemaphoreTake(s_store_lock, portMAX_DELAY);
+    int n = s_installed_n < max ? s_installed_n : max;
+    for (int i = 0; i < n; i++) {
+        snprintf(out[i].id, sizeof out[i].id, "%.31s", s_installed[i].id);
+        snprintf(out[i].name, sizeof out[i].name, "%.47s", s_installed[i].name);
+    }
+    xSemaphoreGive(s_store_lock);
+    return n;
+}
+
+static bool lua_launcher_launch(const char *id)
+{
+    store_req_t r = {.kind = ST_LAUNCH};
+    snprintf(r.id, sizeof r.id, "%s", id);
+    return store_post(&r);
+}
+
+static bool lua_launcher_remove(const char *id)
+{
+    store_req_t r = {.kind = ST_REMOVE};
+    snprintf(r.id, sizeof r.id, "%s", id);
+    return store_post(&r);
+}
+
+static const muse_app_launcher_provider_t s_lua_provider = {
+    .kind = "lua",
+    .list = lua_launcher_list,
+    .launch = lua_launcher_launch,
+    .remove = lua_launcher_remove,
+};
+
+static cJSON *lua_list_result(void)
+{
+    cJSON *res = result_ok();
+    cJSON *apps = cJSON_AddArrayToObject(res, "apps");
+    if (s_store_lock) {
+        xSemaphoreTake(s_store_lock, portMAX_DELAY);
+        for (int i = 0; i < s_installed_n; i++) {
+            cJSON *app = cJSON_CreateObject();
+            cJSON_AddStringToObject(app, "id", s_installed[i].id);
+            cJSON_AddStringToObject(app, "name", s_installed[i].name);
+            cJSON_AddStringToObject(app, "kind", "lua");
+            cJSON_AddNumberToObject(app, "bytes", s_installed[i].bytes);
+            cJSON_AddItemToArray(apps, app);
+        }
+        xSemaphoreGive(s_store_lock);
+    }
+    cJSON_AddBoolToObject(res, "kept_after_restart", s_persistent);
+    return res;
+}
+
+static void lua_store_start(void)
+{
+    s_store_lock = xSemaphoreCreateMutex();
+    const esp_vfs_littlefs_conf_t conf = {
+        .base_path = "/apps", .partition_label = "apps", .format_if_mount_failed = true};
+    esp_err_t err = esp_vfs_littlefs_register(&conf);
+    /* Already mounted (the WebAssembly store got there first) is fine. */
+    s_persistent = err == ESP_OK || err == ESP_ERR_INVALID_STATE;
+    if (!s_persistent) {
+        ESP_LOGW(TAG, "can't mount the \"apps\" partition (%s): installed Lua apps last until restart",
+                 esp_err_to_name(err));
+    }
+    store_load();
+    s_store_q = xQueueCreate(8, sizeof(store_req_t));
+    /* Internal stack: flash writes turn the caches off (see above). */
+    xTaskCreate(store_task, "lua_store", 8192, NULL, 2, NULL);
+    muse_app_launcher_register(&s_lua_provider);
+}
+
+
 /* lua.run {path}: fetch the .lua file from the VM, then queue it. Runs on a
  * short-lived task so the command can answer at once with _async. */
 typedef struct {
     char *path;
+    char *id;   /* install: its id and launcher name, or NULL */
+    char *name;
+    bool install;
     char *request_id;
     uint64_t generation;
     uint8_t *data;
@@ -1988,13 +2425,36 @@ static void fetch_task(void *arg)
         for (int i = 0; i < 200 && !f->done; i++) vTaskDelay(pdMS_TO_TICKS(50));
         if (!f->done) muse_link_req_cancel(id);
     }
-    bool ok = f->done && f->status >= 200 && f->status < 300 && f->data &&
-              queue_run((const char *)f->data, f->len);
-    if (s_send_result && f->request_id)
-        s_send_result(f->generation, f->request_id,
-                      ok ? result_ok() : result_err("could not fetch or run the Lua file"));
+    bool fetched = f->done && f->status >= 200 && f->status < 300 && f->data;
+    if (fetched && f->install) {
+        store_req_t r = {.kind = ST_INSTALL, .len = f->len, .generation = f->generation};
+        snprintf(r.id, sizeof r.id, "%s", f->id ? f->id : "");
+        snprintf(r.name, sizeof r.name, "%s", f->name ? f->name : "");
+        r.script = psram_alloc(f->len + 1);
+        if (r.script) {
+            memcpy(r.script, f->data, f->len + 1);
+            r.request_id = f->request_id;
+            f->request_id = NULL;
+            if (!store_post(&r)) {
+                heap_caps_free(r.script);
+                heap_caps_free(r.request_id);
+                fetched = false;
+            }
+        } else {
+            fetched = false;
+        }
+        if (!fetched && s_send_result && f->request_id)
+            s_send_result(f->generation, f->request_id, result_err("could not install the Lua file"));
+    } else {
+        bool ok = fetched && queue_run((const char *)f->data, f->len);
+        if (s_send_result && f->request_id)
+            s_send_result(f->generation, f->request_id,
+                          ok ? result_ok() : result_err("could not fetch or run the Lua file"));
+    }
     heap_caps_free(f->data);
     heap_caps_free(f->path);
+    heap_caps_free(f->id);
+    heap_caps_free(f->name);
     heap_caps_free(f->request_id);
     heap_caps_free(f);
     vTaskDeleteWithCaps(NULL);
@@ -2003,6 +2463,53 @@ static void fetch_task(void *arg)
 cJSON *muse_lua_apps_command(const char *command, cJSON *params, const char *request_id,
                              uint64_t session_generation)
 {
+    if (!muse_settings_apps_on()) {
+        return result_err("apps_off: apps are off on this gadget: the person can turn on Run apps in Settings");
+    }
+    if (!strcmp(command, "lua.list")) {
+        return lua_list_result();
+    }
+    if (!strcmp(command, "lua.remove")) {
+        cJSON *id = params ? cJSON_GetObjectItem(params, "id") : NULL;
+        if (!cJSON_IsString(id)) return result_err("give id");
+        store_req_t r = {.kind = ST_REMOVE, .generation = session_generation};
+        snprintf(r.id, sizeof r.id, "%s", id->valuestring);
+        r.request_id = request_id ? psram_strdup(request_id) : NULL;
+        if (!store_post(&r)) {
+            heap_caps_free(r.request_id);
+            return result_err("busy");
+        }
+        cJSON *res = cJSON_CreateObject();
+        cJSON_AddBoolToObject(res, "_async", true);
+        return res;
+    }
+    if (!strcmp(command, "lua.install")) {
+        cJSON *script = params ? cJSON_GetObjectItem(params, "script") : NULL;
+        cJSON *path = params ? cJSON_GetObjectItem(params, "path") : NULL;
+        cJSON *id = params ? cJSON_GetObjectItem(params, "id") : NULL;
+        cJSON *name = params ? cJSON_GetObjectItem(params, "name") : NULL;
+        if (cJSON_IsString(script)) {
+            size_t len = strlen(script->valuestring);
+            if (!len || len > SCRIPT_MAX) return result_err("script empty or too large");
+            store_req_t r = {.kind = ST_INSTALL, .len = len, .generation = session_generation};
+            snprintf(r.id, sizeof r.id, "%s", cJSON_IsString(id) ? id->valuestring : "");
+            snprintf(r.name, sizeof r.name, "%s", cJSON_IsString(name) ? name->valuestring : "");
+            r.script = psram_alloc(len + 1);
+            if (!r.script) return result_err("no memory");
+            memcpy(r.script, script->valuestring, len + 1);
+            r.request_id = request_id ? psram_strdup(request_id) : NULL;
+            if (!store_post(&r)) {
+                heap_caps_free(r.script);
+                heap_caps_free(r.request_id);
+                return result_err("busy");
+            }
+            cJSON *res = cJSON_CreateObject();
+            cJSON_AddBoolToObject(res, "_async", true);
+            return res;
+        }
+        if (!cJSON_IsString(path)) return result_err("give script or path");
+        /* fall through to the fetch below, installing what it gets */
+    }
     if (!strcmp(command, "lua.stop")) {
         msg_t m = {.kind = MSG_STOP, .a = STOP_USER};
         enqueue(&m);
@@ -2017,10 +2524,11 @@ cJSON *muse_lua_apps_command(const char *command, cJSON *params, const char *req
         cJSON_AddStringToObject(r, "log", s_log_tail);
         return r;
     }
-    /* lua.run */
+    /* lua.run, and lua.install {path} */
+    bool install = !strcmp(command, "lua.install");
     cJSON *script = params ? cJSON_GetObjectItem(params, "script") : NULL;
     cJSON *path = params ? cJSON_GetObjectItem(params, "path") : NULL;
-    if (cJSON_IsString(script)) {
+    if (!install && cJSON_IsString(script)) {
         return queue_run(script->valuestring, strlen(script->valuestring))
                    ? result_ok()
                    : result_err("script empty or too large");
@@ -2029,12 +2537,21 @@ cJSON *muse_lua_apps_command(const char *command, cJSON *params, const char *req
         fetch_t *f = psram_alloc(sizeof *f);
         if (!f) return result_err("no memory");
         memset(f, 0, sizeof *f);
+        f->install = install;
+        if (install) {
+            cJSON *id = cJSON_GetObjectItem(params, "id");
+            cJSON *name = cJSON_GetObjectItem(params, "name");
+            f->id = cJSON_IsString(id) ? psram_strdup(id->valuestring) : NULL;
+            f->name = cJSON_IsString(name) ? psram_strdup(name->valuestring) : NULL;
+        }
         f->path = psram_strdup(path->valuestring);
         f->request_id = request_id ? psram_strdup(request_id) : NULL;
         f->generation = session_generation;
         if (!f->path || xTaskCreateWithCaps(fetch_task, "lua_fetch", 8192, f, 5, NULL,
                                             MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
             heap_caps_free(f->path);
+            heap_caps_free(f->id);
+            heap_caps_free(f->name);
             heap_caps_free(f->request_id);
             heap_caps_free(f);
             return result_err("no memory");
@@ -2099,6 +2616,43 @@ bool muse_lua_apps_console(const char *line)
         msg_t m = {.kind = MSG_STOP, .a = STOP_USER};
         enqueue(&m);
         printf("@lua.stop ok\n");
+        return true;
+    }
+    if (!strcmp(line, "lua.install")) {
+        /* The staged script (lua.begin / lua+= pieces) installs instead of running. */
+        store_req_t r = {.kind = ST_INSTALL, .len = s_console_len, .console = true};
+        r.script = psram_alloc(s_console_len + 1);
+        bool ok = r.script && s_console_len > 0;
+        if (ok) {
+            memcpy(r.script, s_console_buf, s_console_len + 1);
+            ok = store_post(&r);
+            if (!ok) heap_caps_free(r.script);
+        } else {
+            heap_caps_free(r.script);
+        }
+        printf("@lua.install %s %u\n", ok ? "queued" : "error", (unsigned)s_console_len);
+        s_console_len = 0;
+        return true;
+    }
+    if (!strcmp(line, "lua.list")) {
+        cJSON *res = lua_list_result();
+        char *text = cJSON_PrintUnformatted(res);
+        printf("@lua.list %s\n", text ? text : "{}");
+        cJSON_free(text);
+        cJSON_Delete(res);
+        return true;
+    }
+    if (!strncmp(line, "lua.remove=", 11) || !strncmp(line, "lua.open=", 9)) {
+        bool open = line[4] == 'o';
+        store_req_t r = {.kind = open ? ST_LAUNCH : ST_REMOVE, .console = true};
+        snprintf(r.id, sizeof r.id, "%s", line + (open ? 9 : 11));
+        printf("@lua.%s %s %s\n", open ? "open" : "remove",
+               store_post(&r) ? "queued" : "error", r.id);
+        return true;
+    }
+    if (!strcmp(line, "lua.launcher")) {
+        muse_app_launcher_show();
+        printf("@lua.launcher ok\n");
         return true;
     }
     if (!strcmp(line, "lua.status")) {

@@ -9,9 +9,18 @@
  *   -- gadget: name=snake permissions=chat.read,chat.send
  * Without it the app has no chat permissions.
  *
+ * Installed apps (lua.install/list/remove) live in the "apps" LittleFS
+ * partition under /apps/lua and show in the shared launcher
+ * (muse_app_launcher.h) beside any WebAssembly apps; only this engine's
+ * apps show, because only it registers a provider. Opening one there and
+ * ending it returns to the launcher. Like app.*, the commands are offered
+ * only while Run apps is on in Settings.
+ *
  * Console bench lines: "lua.begin", then "lua+=B64" pieces and "lua=B64"
- * (last piece, then run), "lua.stop", "lua.status",
- * "lua.event=TYPE,A,B" (inject an input event). Answered with "@lua" lines.
+ * (last piece, then run) or "lua.install" (install the staged script),
+ * "lua.list", "lua.remove=ID", "lua.open=ID", "lua.launcher", "lua.stop",
+ * "lua.status", "lua.event=TYPE,A,B" (inject an input event). Answered
+ * with "@lua" lines.
  */
 #pragma once
 

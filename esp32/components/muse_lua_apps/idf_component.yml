@@ -5,3 +5,6 @@ dependencies:
   espressif/cjson:
     version: "~1.7"
     public: true
+  # Installed apps in the "apps" LittleFS partition, as muse_apps.
+  joltwallet/littlefs:
+    version: "^1.23"
