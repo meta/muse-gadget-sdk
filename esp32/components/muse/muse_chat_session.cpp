@@ -5510,7 +5510,17 @@ static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, i
     int16_t *pcm = (int16_t *)psram_alloc(MINIMP3_MAX_SAMPLES_PER_FRAME * sizeof(int16_t));
     /* One frame resampled: never more than a stereo frame's count, and resample()'s 2. */
     int16_t *frame = (int16_t *)psram_alloc((MINIMP3_MAX_SAMPLES_PER_FRAME + 2) * sizeof(int16_t));
-    int16_t *out = (int16_t *)psram_alloc((cap ? cap : 1) * sizeof(int16_t));
+    /* Grown as samples land, never cap up front: cap is the longest sound allowed (60 s of PCM is 1.92 MB
+     * of contiguous PSRAM), which a busy board cannot promise for a 3 s clip. Start near a 64 kb/s file's
+     * frame count; lower bitrates grow. */
+    /* len*2 samples assumed 64 kb/s: a 140 kb/s file asked for ~2.2x its PCM
+     * up front (238 KB -> 955 KB contiguous) and OOMed though its PCM is
+     * 435 KB. Start modest (<=128 KB) and grow 1.5x; exact-size retry below. */
+    size_t out_cap = cap ? (len > 65536 ? 65536 : (len > 16000 ? len : 16000)) : 1;
+    if (out_cap > cap && cap) {
+        out_cap = cap;
+    }
+    int16_t *out = (int16_t *)psram_alloc(out_cap * sizeof(int16_t));
     if (!dec || !pcm || !frame || !out) {
         free(dec);
         free(pcm);
@@ -5606,6 +5616,35 @@ static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, i
             got = cap - n;
             *truncated = true;
         }
+        if (n + got > out_cap) {
+            size_t grown = out_cap + out_cap / 2;
+            if (grown < n + got) {
+                grown = n + got;
+            }
+            if (grown > cap) {
+                grown = cap;
+            }
+            int16_t *fit = (int16_t *)heap_caps_realloc(out, grown * sizeof(int16_t),
+                                                        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            if (!fit && grown > n + got) {
+                grown = n + got;   /* fragmented PSRAM: exact fit may still land */
+                fit = (int16_t *)heap_caps_realloc(out, grown * sizeof(int16_t),
+                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+            }
+            if (!fit) {
+                ESP_LOGW(TAG, "mp3 decode: no %u B PSRAM block (free %u, largest %u)",
+                         (unsigned)(grown * sizeof(int16_t)),
+                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+                free(dec);
+                free(pcm);
+                free(frame);
+                free(out);
+                return 0;
+            }
+            out = fit;
+            out_cap = grown;
+        }
         memcpy(out + n, frame, got * sizeof(int16_t));
         n += got;
     }
@@ -5615,7 +5654,7 @@ static size_t mp3_decode_buf(const uint8_t *mp3_start, size_t len, size_t cap, i
     free(dec);
     free(pcm);
     free(frame);
-    if (n && n < cap) {
+    if (n && n < out_cap) {
         int16_t *fit = (int16_t *)heap_caps_realloc(out, n * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         if (fit) {
             out = fit;

@@ -1182,7 +1182,7 @@ call's `POST /voice/realtime` and `POST /voice/end-call`:
   default, on in the BLE gadget overlays; it only reads its own face.jpg,
   and while there's none, the Muse's own avatar from `/api/gadget/identity`
   on the Gadget API) and `main/sound_play.c` (`sound.play`,
-  `CONFIG_MUSE_SOUND_PLAY`: an MP3 of up to 512 KB, each range bound to the
+  `CONFIG_MUSE_SOUND_PLAY`: an MP3 of up to 16 MB streamed a segment at a time, each range bound to the
   session that asked) read VM files this way.
 - `POST /fs/upload`: writes a file, as a `multipart/form-data` body with the
   text fields `path` (required), `overwrite` (`true` or `1` replaces an

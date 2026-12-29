@@ -49,12 +49,12 @@
 #include "vm_file_path.h"
 
 #define TAG "link.sound"
-#define SOUND_MAX_BYTES (512 * 1024)        /* the MP3: about 30 s at 128 kb/s */
+#define SOUND_MAX_BYTES (16 * 1024 * 1024)  /* guard only: streamed, peak does not grow with the file */
 #define SOUND_RATE 16000                    /* the decoder's output, mono */
-#define SOUND_MAX_S 30                      /* decoded: 960 KB of PSRAM at most */
+#define SOUND_MAX_S 600                     /* decoded cap; streamed, never resident */
 #define SOUND_PATH_MAX 255
-#define SOUND_TIMEOUT_US (45 * 1000000LL)   /* the whole download */
-#define SOUND_ANSWER_US (55 * 1000000LL)    /* queued by then, or not at all: inside timeout_ms (60 s) */
+#define SOUND_TIMEOUT_US (90 * 1000000LL)   /* the first segment fetch */
+#define SOUND_ANSWER_US (110 * 1000000LL)   /* queued by then, or not at all: inside timeout_ms (120 s) */
 #define SOUND_POLL_MS 20
 #define SOUND_TASK_STACK 6144
 #define SOUND_DECODE_WORKSPACE (64 * 1024)   /* its task, decoder and frame buffers */
@@ -98,7 +98,7 @@ static job_t *volatile s_job;
 #define MSG_MUTED "the gadget's speaker is off, at volume 0 or quiet face down: ask the user to turn it up"
 #define MSG_UNSUPPORTED "this gadget's speaker isn't available"
 #define MSG_STALE "the gadget's connection changed: nothing was played"
-#define MSG_TOO_LARGE "the MP3 is over 512 KB: make it shorter or lower its bitrate"
+#define MSG_TOO_LARGE "the MP3 is over 16 MB: make it shorter or lower its bitrate"
 #define MSG_BUSY "another sound is playing or waiting to play: try again when it ends"
 #define MSG_CHANGED "the file changed during the download: try again"
 #define MSG_OTHER_PART "the VM sent another part of the file than was asked for"
@@ -277,26 +277,56 @@ static void get_range(const job_t *job, const char *url, size_t off, uint8_t *bu
     if (id && !out->complete) noise_ctrl_req_cancel(id);
 }
 
-/* Reads the file into mp3 (SOUND_MAX_BYTES) range by range, each on the session that asked. The first range's
- * Content-Range gives the file's size, which every later range must name, and its ETag, when it had one, which every
- * later reply must name too; without Content-Range, a full buffer reads one byte past it. */
-static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *len_out, outcome_t *o)
+/* True streaming: the file is fetched segment by segment (Range requests no
+ * larger than a reply frame), each segment decoded and queued while the
+ * previous plays, so neither the whole MP3 nor whole PCM (600 s of it) is ever resident. Peak is one segment of MP3 (<=192 KB) plus two
+ * segment PCMs (~128 KB each) plus the decoder workspace. Byte-slice
+ * boundaries cost at most one MP3 frame (~26 ms) each: the decoder resyncs
+ * to the next frame header.
+ *
+ * The first range's Content-Range gives the file's size, which every later
+ * range must name, and its ETag, when it had one, which every later reply
+ * must name too: a file replaced mid-stream is never spliced. Without
+ * Content-Range the end is found by a short/empty reply or a 416, and the
+ * 16 MB cap by a one-byte probe past it. Errors before the first segment
+ * queues answer as failures with nothing played; after it, the answer is
+ * already sent and the stream just stops early. */
+typedef struct {
+    const job_t *job;
+    const char *url;
+    size_t off;          /* bytes fetched so far */
+    bool sized;
+    uint32_t total;
+    char etag[FACE_ETAG_MAX];
+    bool eof;
+} stream_t;
+
+/* Fetches up to want bytes at the stream's offset into buf, range by range.
+ * *got is the segment's length (short only at EOF). */
+static bool fetch_segment(stream_t *s, uint8_t *buf, size_t want, bool first, size_t *got, outcome_t *o)
 {
-    int64_t deadline = job->asked_us + SOUND_TIMEOUT_US;
-    size_t chunk = noise_ctrl_req_max_body(), len = 0;
-    bool sized = false;
-    uint32_t total = 0;
-    char etag[FACE_ETAG_MAX] = "";
-    uint8_t probe;
-    for (;;) {
-        if (!session_current(job)) {
+    size_t chunk = noise_ctrl_req_max_body();
+    *got = 0;
+    while (*got < want && !s->eof) {
+        if (!session_current(s->job)) {
             return fail(o, "session_changed", MSG_STALE);
         }
-        size_t room = SOUND_MAX_BYTES - len;
-        size_t want = !room ? 1 : chunk < room ? chunk : room;
+        size_t room = SOUND_MAX_BYTES - s->off;
+        uint8_t probe;
+        size_t sub = want - *got;
+        if (sub > chunk) {
+            sub = chunk;
+        }
+        if (!room) {
+            sub = 1;   /* one byte past the cap: there is none, or it's too large */
+        } else if (sub > room) {
+            sub = room;
+        }
+        int64_t deadline = first ? s->job->asked_us + SOUND_TIMEOUT_US
+                                 : esp_timer_get_time() + 45 * 1000000LL;
         reply_t r;
-        get_range(job, url, len, room ? mp3 + len : &probe, want, deadline, &r);
-        if (!session_current(job)) {
+        get_range(s->job, s->url, s->off, room ? buf + *got : &probe, sub, deadline, &r);
+        if (!session_current(s->job)) {
             return fail(o, "session_changed", MSG_STALE);
         }
         if (r.not_sent) {
@@ -305,7 +335,7 @@ static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *le
         if (r.timed_out) {
             return fail(o, "download_failed", "the download timed out");
         }
-        if (len && etag[0] && r.etag[0] && strcmp(r.etag, etag)) {
+        if (s->off && s->etag[0] && r.etag[0] && strcmp(r.etag, s->etag)) {
             return fail(o, "download_failed", MSG_CHANGED);   /* another file's answer, whatever its status */
         }
         if (!room && (r.too_large || (r.complete && r.len))) {
@@ -320,35 +350,37 @@ static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *le
                                                   : "the connection to the VM dropped");
         }
         if (r.status == 416) {
-            if (sized || (r.sized && r.total != len)) {
+            if ((s->sized && s->total != s->off) || (r.sized && r.total != s->off)) {
                 return fail(o, "download_failed", MSG_CHANGED);
             }
-            break;   /* starts at the end: an empty file, or the last range was full */
+            s->eof = true;   /* starts at the end: an empty file, or the last range was full */
+            break;
         }
         if (r.status == 404) {
             return fail(o, "not_found", "no such file on this VM: check the path");
         }
-        if (r.status != 206 && !(r.status == 200 && len == 0)) {
+        if (r.status != 206 && !(r.status == 200 && s->off == 0)) {
             return fail(o, "download_failed", "the VM answered HTTP %d", r.status);
         }
-        if (!etag[0]) {
-            snprintf(etag, sizeof(etag), "%s", r.etag);
-        } else if (strcmp(r.etag, etag)) {
+        if (!s->etag[0]) {
+            snprintf(s->etag, sizeof(s->etag), "%s", r.etag);
+        } else if (strcmp(r.etag, s->etag)) {
             return fail(o, "download_failed", MSG_CHANGED);
         }
-        if (r.status == 206 && (sized || r.sized)) {
-            if (sized && r.sized && r.total != total) {
+        if (r.status == 206 && (s->sized || r.sized)) {
+            if (s->sized && r.sized && r.total != s->total) {
                 return fail(o, "download_failed", MSG_CHANGED);
             }
-            if (!r.sized || !r.start_ok || r.start != len || r.total < len) {
+            if (!r.sized || !r.start_ok || r.start != s->off || r.total < s->off) {
                 return fail(o, "download_failed", MSG_OTHER_PART);
             }
-            sized = true;
-            total = r.total;
-            if (total > SOUND_MAX_BYTES) {
+            s->sized = true;
+            s->total = r.total;
+            if (s->total > SOUND_MAX_BYTES) {
                 return fail(o, "too_large", MSG_TOO_LARGE);
             }
-            if (r.len != (total - len < want ? total - len : want) || !r.len || r.end != len + r.len - 1) {
+            if (r.len != (s->total - s->off < sub ? s->total - s->off : sub) || !r.len ||
+                r.end != s->off + r.len - 1) {
                 return fail(o, "download_failed", MSG_OTHER_PART);
             }
         }
@@ -356,23 +388,21 @@ static bool download(const job_t *job, const char *url, uint8_t *mp3, size_t *le
             return fail(o, "download_failed", MSG_OTHER_PART);
         }
         if (!room) {
-            break;   /* the byte past the cap: none */
-        }
-        len += r.len;
-        if (r.status == 200 || !r.len || (sized && len == total)) {
+            s->eof = true;   /* the byte past the cap: none */
             break;
         }
+        s->off += r.len;
+        *got += r.len;
+        if (r.status == 200 || !r.len || (s->sized && s->off == s->total)) {
+            s->eof = true;
+        }
     }
-    if (sized && len != total) {
-        return fail(o, "download_failed", MSG_OTHER_PART);
-    }
-    *len_out = len;
     return true;
 }
 
-static bool queue_clip(const job_t *job, int16_t **pcm, size_t frames, outcome_t *o)
+static bool queue_clip(const job_t *job, int16_t **pcm, size_t frames, outcome_t *o, bool first)
 {
-    if (esp_timer_get_time() - job->asked_us > SOUND_ANSWER_US) {
+    if (first && esp_timer_get_time() - job->asked_us > SOUND_ANSWER_US) {
         return fail(o, "timed_out", "the sound took too long to get ready: nothing was played");
     }
     switch (muse_voice_request_clip(*pcm, frames, job->owner, job->drops, session_is, job->session)) {
@@ -438,66 +468,150 @@ static void avatar_back(bool aside)
 #endif
 }
 
+#define SOUND_SEG_FRAMES (SOUND_RATE * 4)
+#define SOUND_SEG_CAP (SOUND_RATE * 6)
+#define SOUND_SEG_BYTES_FIRST (16 * 1024)
+#define SOUND_SEG_BYTES_MAX (192 * 1024)   /* ~4 s even at 320 kb/s, with headroom */
+
 static void run(job_t *job)
 {
     int64_t t0 = esp_timer_get_time();
     outcome_t o = { 0 };
-    size_t len = 0, frames = 0;
-    bool truncated = false;
-    int16_t *pcm = NULL;
     bool aside = false;
-    avatar_aside(&aside, SOUND_MAX_BYTES);
-    uint8_t *mp3 = heap_caps_malloc(SOUND_MAX_BYTES, MALLOC_CAP_SPIRAM);
     char *url = vm_file_request_path(job->path);
-    bool ok = mp3 && url ? download(job, url, mp3, &len, &o)
-                         : fail(&o, "out_of_memory", "the gadget couldn't allocate the download");
-    free(url);
-    int download_ms = (int)((esp_timer_get_time() - t0) / 1000);
-    if (ok && !len) {
-        ok = fail(&o, "empty", "the file is empty");
+    bool ok = url != NULL;
+    if (!ok) {
+        fail(&o, "out_of_memory", "the gadget couldn't allocate the download");
     }
-    if (ok && len < SOUND_MAX_BYTES) {
-        uint8_t *fit = heap_caps_realloc(mp3, len, MALLOC_CAP_SPIRAM);   /* its PSRAM back while it decodes */
-        if (fit) {
-            mp3 = fit;
+    stream_t s = { .job = job, .url = url };
+    size_t total_frames = 0, seg_bytes = SOUND_SEG_BYTES_FIRST, seg_cap = 0;
+    uint8_t *seg = NULL;
+    bool answered = false, truncated = false;
+    int first_fetch_ms = 0;
+    while (ok && !s.eof && total_frames < (size_t)SOUND_RATE * SOUND_MAX_S) {
+        if (seg_bytes > seg_cap) {
+            avatar_aside(&aside, seg_bytes + SOUND_SEG_CAP * sizeof(int16_t) + SOUND_DECODE_WORKSPACE);
+            uint8_t *fit = heap_caps_realloc(seg, seg_bytes, MALLOC_CAP_SPIRAM);
+            if (!fit) {
+                ESP_LOGW(TAG, "segment buffer: no %u B PSRAM block (free %u, largest %u)", (unsigned)seg_bytes,
+                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+                ok = fail(&o, "out_of_memory", "the gadget couldn't allocate the download");
+                break;
+            }
+            seg = fit;
+            seg_cap = seg_bytes;
         }
-    }
-    if (ok) {
-        avatar_aside(&aside, (size_t)SOUND_RATE * SOUND_MAX_S * sizeof(int16_t) + SOUND_DECODE_WORKSPACE);
-        frames = muse_chat_mp3_decode(mp3, len, (size_t)SOUND_RATE * SOUND_MAX_S, &pcm, &truncated,
-                                      job->asked_us + SOUND_ANSWER_US);
-        if (pcm && truncated && esp_timer_get_time() >= job->asked_us + SOUND_ANSWER_US) {
-            ok = fail(&o, "timed_out", "the sound took too long to get ready: nothing was played");
-        } else if (!pcm) {
+        size_t got = 0;
+        ok = fetch_segment(&s, seg, seg_bytes, !answered && !total_frames, &got, &o);
+        if (!ok || !got) {
+            break;
+        }
+        if (!answered && !total_frames) {
+            first_fetch_ms = (int)((esp_timer_get_time() - t0) / 1000);
+        }
+        bool seg_trunc = false;
+        int16_t *pcm = NULL;
+        avatar_aside(&aside, SOUND_SEG_CAP * sizeof(int16_t) + SOUND_DECODE_WORKSPACE);
+        size_t frames = muse_chat_mp3_decode(seg, got, SOUND_SEG_CAP, &pcm, &seg_trunc,
+                                             esp_timer_get_time() + 30 * 1000000LL);
+        if (!pcm) {
             ok = fail(&o, "out_of_memory", "the gadget couldn't allocate the sound");
-        } else if (!frames) {
+            break;
+        }
+        if (!frames && !total_frames && s.eof) {
+            free(pcm);
             ok = fail(&o, "not_mp3", "it couldn't be decoded as MP3: save an MP3 file at 11 kHz or more");
+            break;
+        }
+        /* Size the next segment for ~4 s at this file's measured rate. */
+        if (frames) {
+            size_t want = got * SOUND_SEG_FRAMES / frames;
+            seg_bytes = want < 8192 ? 8192 : want > SOUND_SEG_BYTES_MAX ? SOUND_SEG_BYTES_MAX : want;
+        }
+        if (seg_trunc) {
+            truncated = true;
+        }
+        if (total_frames + frames > (size_t)SOUND_RATE * SOUND_MAX_S) {
+            frames = (size_t)SOUND_RATE * SOUND_MAX_S - total_frames;
+            truncated = true;
+        }
+        if (!frames) {
+            free(pcm);
+            continue;
+        }
+        /* Wait for the previous segment to finish (fetched and decoded meanwhile). */
+        int64_t wait_deadline = esp_timer_get_time() + 90 * 1000000LL;
+        while (answered && muse_voice_clip_pending() && esp_timer_get_time() < wait_deadline) {
+            vTaskDelay(pdMS_TO_TICKS(SOUND_POLL_MS));
+        }
+        if (answered && muse_voice_clip_pending()) {
+            free(pcm);
+            ok = fail(&o, "busy", MSG_BUSY);
+            break;
+        }
+        bool first = !answered;
+        cJSON *answer = NULL;
+        size_t answer_bytes = 0;
+        int answer_ms = 0;
+        if (first) {
+            /* Estimate from the first segment's measured rate and the size
+             * Content-Range named; without a size, only what's fetched.
+             * The answer is made before queueing: a sound is never queued
+             * without its answer. */
+            answer_bytes = s.sized ? s.total : s.off;
+            size_t est_frames = s.sized && s.off ? frames * s.total / s.off : frames;
+            if (est_frames > (size_t)SOUND_RATE * SOUND_MAX_S) {
+                est_frames = (size_t)SOUND_RATE * SOUND_MAX_S;
+                truncated = true;
+            }
+            answer_ms = (int)(est_frames * 1000 / SOUND_RATE);
+            answer = queued_json(answer_bytes, answer_ms, truncated);
+            if (!answer) {
+                free(pcm);
+                ok = fail(&o, "out_of_memory", "the gadget couldn't allocate the answer: nothing was played");
+                break;
+            }
+        }
+        if (!queue_clip(job, &pcm, frames, &o, first)) {
+            cJSON_Delete(answer);
+            free(pcm);
+            ok = false;
+            break;
+        }
+        total_frames += frames;
+        if (first) {
+            ESP_LOGI(TAG, "queued (streaming): %u bytes of MP3 -> ~%d ms of sound (first fetch %d ms)",
+                     (unsigned)answer_bytes, answer_ms, first_fetch_ms);
+            avatar_back(aside);
+            aside = false;
+            /* Answer now; s_busy stays held until the last segment queues,
+             * so a second sound is refused busy instead of overlapping.
+             * A one-segment sound is already done streaming: free it first,
+             * so Muse may ask again the moment it has the answer. */
+            if (s.eof) {
+                atomic_store(&s_busy, false);
+            }
+            noise_ctrl_send_command_result(job->generation, job->request_id, answer);
+            answered = true;
         }
     }
-    free(mp3);
-    int duration_ms = (int)(frames * 1000 / SOUND_RATE);
-    cJSON *answer = NULL;
-    if (ok && !(answer = queued_json(len, duration_ms, truncated))) {
-        ok = fail(&o, "out_of_memory", "the gadget couldn't allocate the answer: nothing was played");
-    }
-    if (ok) {
-        ok = queue_clip(job, &pcm, frames, &o);
-    }
-    free(pcm);
-    cJSON *result;
-    if (ok) {
-        ESP_LOGI(TAG, "queued: %u bytes of MP3 -> %d ms of sound%s (download %d ms)", (unsigned)len,
-                 duration_ms, truncated ? ", cut short (30 s, or the rest unreadable)" : "", download_ms);
-        result = answer;
+    free(seg);
+    free(url);
+    if (!answered) {
+        if (ok && !total_frames) {
+            ok = s.off == 0 ? fail(&o, "empty", "the file is empty")
+                            : fail(&o, "not_mp3", "it couldn't be decoded as MP3: save an MP3 file at 11 kHz or more");
+        }
+        ESP_LOGW(TAG, "not played: %s (%u bytes fetched)", o.code, (unsigned)s.off);
+        avatar_back(aside);
+        atomic_store(&s_busy, false);
+        noise_ctrl_send_command_result(job->generation, job->request_id, failure_json(&o));
     } else {
-        ESP_LOGW(TAG, "not played: %s (%u bytes, download %d ms)", o.code, (unsigned)len, download_ms);
-        cJSON_Delete(answer);
-        result = failure_json(&o);
+        ESP_LOGI(TAG, "streamed: %u frames in segments%s", (unsigned)total_frames,
+                 ok ? "" : " (stopped early)");
+        atomic_store(&s_busy, false);
     }
-    /* Free before the answer: Muse may ask again as soon as it has it. */
-    avatar_back(aside);
-    atomic_store(&s_busy, false);
-    noise_ctrl_send_command_result(job->generation, job->request_id, result);
     free(job);
 }
 

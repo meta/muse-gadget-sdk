@@ -31,6 +31,11 @@ through the commands it lists.
 - If it lists `display.*` commands, Muse can show images on its screen. An
   image replaces the usual screen until `display.show_animation` or a press
   on the device; bring it back when the user is done.
+- If it lists `sound.play`, it has a speaker Muse can play audio on. Audio
+  attachments in chat don't play on the gadget: whenever Muse sends the
+  user audio (a song, a voice clip, a sound), also save it as an MP3 in the
+  workspace (16 MB and 600 s at most) and call `sound.play` with its path, so
+  it plays on the gadget's speaker.
 - If it lists `camera.capture`, it has a camera Muse can take a still photo
   with when the user asks.
 - If it lists `sensors.read`, it reports the room's air readings.
