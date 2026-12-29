@@ -2798,12 +2798,20 @@ int main(int argc,char **argv) {
             assert(0);
 #endif
         } else {
-            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            uint32_t asked=muse_voice_clip_drops();   /* when the sound was asked for */
+            assert(muse_voice_request_clip(pcm,n,owner,asked,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             if(scenario==294) fail_write_at=3;
             else on_write=stop_clip_at_third_write;
             play_clip();
             assert(writes==3 && !write_ends && write_drops==1 && !clip_queued());   /* cut off: no tail */
             on_write=NULL; fail_write_at=0;
+            /* Stopped for good: the rest of that sound (sound.play's next segment, asked for with the same count)
+             * is refused, never played on past the stop; a failed write and a press still queued for the loop are
+             * counted as drops at the stop itself. */
+            int16_t *rest=clip_pcm(5);
+            muse_voice_clip_t r=muse_voice_request_clip(rest,5,owner,asked,clip_fence,7);
+            assert(r!=MUSE_VOICE_CLIP_QUEUED && ((scenario!=294 && scenario!=290) || r==MUSE_VOICE_CLIP_DROPPED));
+            free(rest);
             if(scenario==290) {
                 assert(queue.n==1 && queue.items[0].type==MUSE_PTT_DOWN);   /* the press is the loop's */
                 queue.n=0;

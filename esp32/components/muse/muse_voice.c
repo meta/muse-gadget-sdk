@@ -3514,6 +3514,10 @@ static void play_clip(void)
         s_clip = pcm;
         s_clip_at = played;
         pcm = NULL;
+    } else if (stop && !resume) {
+        /* Stopped for good, a failed write included: counted before the slot frees, so the rest of a sound asked
+         * for before (sound.play's next segment) is refused, never played on past the stop. */
+        s_clip_drops++;
     }
     s_clip_playing = false;
     taskEXIT_CRITICAL(&s_clip_mux);

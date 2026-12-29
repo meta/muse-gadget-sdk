@@ -58,7 +58,6 @@
 #define SOUND_ANSWER_US (55 * 1000000LL)    /* queued by then, or not at all: inside timeout_ms (60 s) */
 #define SOUND_SEGMENT_US (45 * 1000000LL)   /* each later segment's fetch */
 #define SOUND_DECODE_US (30 * 1000000LL)    /* each decode */
-#define SOUND_WAIT_US (90 * 1000000LL)      /* for the segment before to finish playing */
 #define SOUND_POLL_MS 20
 #define SOUND_TASK_STACK 6144
 #define SOUND_DECODE_WORKSPACE (64 * 1024)   /* its task, decoder and frame buffers */
@@ -588,15 +587,13 @@ static void run(job_t *job)
             frames = SOUND_MAX_FRAMES - total_frames;
             truncated = true;
         }
-        /* Wait for the previous segment to finish (fetched and decoded meanwhile). */
-        int64_t wait_deadline = esp_timer_get_time() + SOUND_WAIT_US;
-        while (answered && muse_voice_clip_pending() && esp_timer_get_time() < wait_deadline) {
+        /* Wait for the previous segment to finish (fetched and decoded meanwhile), however long it waits: the
+         * voice task holds a queued clip through a reply or an established call (muse_voice_request_clip) and
+         * plays it after. It ends the wait itself: a stop for good (a press, a call starting, a mute, a failed
+         * write) moves the drop count, which then refuses this one; a session or owner change frees the slot,
+         * and the fence or owner refuses it. */
+        while (answered && muse_voice_clip_pending() && muse_voice_clip_drops() == job->drops) {
             vTaskDelay(pdMS_TO_TICKS(SOUND_POLL_MS));
-        }
-        if (answered && muse_voice_clip_pending()) {
-            free(pcm);
-            ok = fail(&o, "busy", MSG_BUSY);
-            break;
         }
         bool first = !answered;
         cJSON *answer = NULL;

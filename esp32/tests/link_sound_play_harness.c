@@ -185,6 +185,9 @@ static void vm_tick(void);
 
 static int64_t g_change_session_at_us;   // the session changes once the clock passes this (0: never)
 static uint32_t g_live;                  // noise_ctrl_session_live()
+static int64_t g_clip_held_until_us;     // a queued segment waits (behind a call, say) until the clock passes this
+static int64_t g_press_at_us;            // a talk press once the clock passes this (0: never): a stop for good
+static void press_now(void);
 
 // Each wait of the download task is a turn of the session task, which may
 // deliver the next frame.
@@ -193,6 +196,10 @@ void vTaskDelay(int ticks) {
     if (g_change_session_at_us && g_now_us >= g_change_session_at_us) {
         g_change_session_at_us = 0;
         g_live++;
+    }
+    if (g_press_at_us && g_now_us >= g_press_at_us) {
+        g_press_at_us = 0;
+        press_now();
     }
     vm_tick();
 }
@@ -600,8 +607,9 @@ static void (*g_after_pending_check)(void);   // runs once, just after a look at
 
 bool muse_voice_clip_pending(void) {
     // A streamed segment finishes playing after a couple of looks, so the
-    // next segment can queue; an external clip waits for its test.
-    if (g_clip && !g_clip_external && ++g_pending_checks >= 2) {
+    // next segment can queue (once whatever holds it is over); an external
+    // clip waits for its test.
+    if (g_clip && !g_clip_external && g_now_us >= g_clip_held_until_us && ++g_pending_checks >= 2) {
         sound_test_free(g_clip);
         g_clip = NULL;
         g_clip_frames = 0;
@@ -662,6 +670,12 @@ static void drop_clip(void) {
     g_clip_external = false;
 }
 
+// A talk press: the voice task drops the clip and counts a stop for good.
+static void press_now(void) {
+    drop_clip();
+    g_drops++;
+}
+
 static void reset(size_t file_len) {
     drop_clip();
     cJSON_Delete(g_result);
@@ -690,6 +704,7 @@ static void reset(size_t file_len) {
     g_json_fail_in = 0;
     g_busy_at_answer = -1;
     g_change_session_at_us = 0;
+    g_clip_held_until_us = g_press_at_us = 0;
     g_live = SESSION;
     memset(g_ranges, 0, sizeof(g_ranges));
     g_requests = g_cancels = g_frames_sent = 0;
@@ -1638,6 +1653,36 @@ static void test_each_allocation_of_a_download_failing(void) {
     expect_dropped();
 }
 
+static void test_a_segment_waits_out_a_call_holding_the_one_before(void) {
+    // The 7.2 s file during an established call with two minutes left (calls run up to 900 s by default): its
+    // first segment waits the call out, and so does the next, which plays after it, whole.
+    static const int64_t holds_s[] = {120, 900};
+    for (size_t i = 0; i < sizeof(holds_s) / sizeof(holds_s[0]); i++) {
+        reset(14400);
+        g_mp3_frame = 72;
+        g_mp3_samples = 576;
+        g_mp3_hold = MUSE_CHAT_MP3_HOLD;
+        int64_t start = g_now_us;
+        g_clip_held_until_us = start + holds_s[i] * 1000000LL;
+        expect_played(play("voice.mp3"), 14400, false);
+        CHECK(g_queued_frames == 200 * 576 && g_now_us >= g_clip_held_until_us, "queued %zu samples after %lld s",
+              g_queued_frames, (long long)((g_now_us - start) / 1000000));
+    }
+    // A talk press while it waits stops the sound for good: the rest isn't queued after the call, and the wait
+    // ends at the press, not the call's end.
+    reset(14400);
+    g_mp3_frame = 72;
+    g_mp3_samples = 576;
+    g_mp3_hold = MUSE_CHAT_MP3_HOLD;
+    int64_t start = g_now_us;
+    g_clip_held_until_us = start + 120 * 1000000LL;
+    g_press_at_us = start + 30 * 1000000LL;
+    expect_stopped(play("voice.mp3"), 166 * 576);
+    CHECK(!g_clip && g_now_us < start + 31 * 1000000LL, "the wait went on %lld s past the press",
+          (long long)((g_now_us - start) / 1000000) - 30);
+    expect_dropped();
+}
+
 int main(void) {
     cJSON_Hooks hooks = {json_malloc, free};
     cJSON_InitHooks(&hooks);
@@ -1680,6 +1725,7 @@ int main(void) {
     test_an_avatar_yield_holds_through_the_stream_and_is_paired_once();
     test_a_one_segment_sound_frees_the_reservation_once();
     test_each_allocation_of_a_download_failing();
+    test_a_segment_waits_out_a_call_holding_the_one_before();
     reset(0);
     puts("sound_play harness: ok");
     return 0;

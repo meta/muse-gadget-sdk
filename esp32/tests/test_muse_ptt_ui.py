@@ -639,7 +639,9 @@ int main(void)
     def test_a_sound_play_clip_stops_between_chunks(self):
         # A talk press (left queued for the loop), a mute, an owner change, a shutdown, a failed write, a
         # switch to another VM or a face-down quiet (290-294, 297, 240); on a musegadgets BLE build a client's
-        # capture (295). Cut off for good, not queued again, and the speech chain's tail is dropped, not played.
+        # capture (295). Cut off for good, not queued again, and the speech chain's tail is dropped, not played;
+        # the rest of the sound, asked for before the stop (sound.play's next segment), is refused: a failed write
+        # (294) and a press still queued for the loop (290) count as drops at the stop.
         for scenario in (290, 291, 292, 293, 294, 297, 240):
             for realtime in (0, 1):
                 with self.subTest(scenario=scenario, realtime=realtime):
