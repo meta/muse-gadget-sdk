@@ -966,6 +966,15 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     set_tests_properties(${settings_tests} PROPERTIES ENVIRONMENT "${MUSE_SIM_TEST_ENVIRONMENT}" TIMEOUT 30)
     include("${CMAKE_CURRENT_SOURCE_DIR}/avatar_theme_tests.cmake")
 
+    # Ignore the shell's board selection unless the test specifies its own board.
+    get_property(sim_tests DIRECTORY PROPERTY TESTS)
+    foreach(test IN LISTS sim_tests)
+        get_property(test_env TEST "${test}" PROPERTY ENVIRONMENT)
+        if(NOT "${test_env}" MATCHES "(^|;)MUSE_SIM_BOARD=")
+            set_property(TEST "${test}" APPEND PROPERTY ENVIRONMENT_MODIFICATION "MUSE_SIM_BOARD=unset:")
+        endif()
+    endforeach()
+
 endif()
 
 message(STATUS "Muse simulator LVGL target: ${MUSE_SIM_LVGL_TARGET}")
