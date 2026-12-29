@@ -23,7 +23,12 @@ align/align_to/set_parent/text_width/span/style/style_create/style_set/
 style_add/animate/animate_stop/scroll_to_view/chart_series/chart_push),
 cv_* (fill/opa/rect/rect_style/border/line/arc/triangle/text/pixels,
 plus cv_double_buffer/cv_present: draw into a second PSRAM buffer
-(w*h*2 bytes) and flip, so LVGL only reads finished frames),
+(w*h*2 bytes) and flip, so LVGL only reads finished frames; and
+sprites: cv_sprite_map(rows, palette [, scale]) pre-renders an ASCII-art
+pixel map (characters missing from the palette are transparent) or
+cv_sprite_pixels(w, h, rgb565 [, key]) into PSRAM, cv_blit(canvas,
+sprite, x, y) copies it in with one memcpy per opaque row run, no LVGL
+layer, cv_sprite_size/free manage handles),
 muse_mode/caption/talk_key, chat_open/close/latest/info/text/send,
 file_read, state_save/load, dev_count/name/find/describe/read/open/
 close/call/field/take/action/event, snd_play/stop, plus the API

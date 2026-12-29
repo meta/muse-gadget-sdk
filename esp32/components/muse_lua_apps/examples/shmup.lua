@@ -179,37 +179,121 @@ local function step()
   end
 end
 
-local function ship(x, y, color, up)
-  local s = up and 1 or -1
-  g.cv_triangle(canvas, x, y - 18 * s, x - 15, y + 13 * s, x + 15, y + 13 * s, color)
-  g.cv_rect(canvas, x - 3, y - 4 * s, 6, 10, 0, 0xD8D5CC)
+-- Sprites: pre-rendered once in on_start, blitted per frame (memcpy rows,
+-- no LVGL layer). '.' = transparent. Enemy shapes are the fighter map
+-- flipped vertically; kinds differ by palette and scale.
+local FIGHTER = {
+  ".......W.......",
+  "......WBW......",
+  "......BBB......",
+  ".....BBBBB.....",
+  ".....BWWWB.....",
+  "....BBBBBBB....",
+  "....BBBBBBB....",
+  "...BBBBBBBBB...",
+  "..DBBBBBBBBBD..",
+  ".DDBBBBBBBBDDD.",
+  "DDDBBBBBBBBDDDD",
+  "DD..BBBBBBB..DD",
+  "D....BB.BB....D",
+  ".....B...B.....",
+}
+local DART = {
+  "....W....",
+  "...WBW...",
+  "...BBB...",
+  "..BBBBB..",
+  "..BWWWB..",
+  ".BBBBBBB.",
+  "DBBBBBBBD",
+  "DD.BBB.DD",
+  "D..B.B..D",
+  "...B.B...",
+}
+local TANK = {
+  ".....WWWWW.....",
+  "....WBBBBBW....",
+  "...BBBBBBBBB...",
+  "..BBBWWWWWBBB..",
+  ".BBBBBBBBBBBBB.",
+  "DBBBBBBBBBBBBDD",
+  "DDBBBBBBBBBBBDD",
+  "DDDBBBBBBBBBDDD",
+  ".DD.BBBBBBB.DD.",
+  "..D.BB...BB.D..",
+  "....B.....B....",
+}
+local function flip(rows)
+  local out = {}
+  for i = #rows, 1, -1 do out[#out + 1] = rows[i] end
+  return out
+end
+local function pal(body, dark)
+  return {B = body, D = dark, W = 0xD8D5CC}
+end
+local SPR = {}  -- filled in on_start: player/wingman/bullets/powerups
+local function make_sprites()
+  local function reg(name, id)
+    local w, h = g.cv_sprite_size(id)
+    SPR[name] = {id, w, h}
+  end
+  reg("player", g.cv_sprite_map(FIGHTER, pal(0x5FA87D, 0x3E7A5C), 2))
+  reg("wingman", g.cv_sprite_map(FIGHTER, pal(0x5E7FA6, 0x3E5570), 2))
+  KINDS.drone.spr = g.cv_sprite_map(flip(FIGHTER), pal(0xC05A50, 0x7A3A34), 2)
+  KINDS.weaver.spr = g.cv_sprite_map(flip(FIGHTER), pal(0xC7A252, 0x856A34), 2)
+  KINDS.speeder.spr = g.cv_sprite_map(flip(DART), pal(0x8E8CA8, 0x5A5870), 2)
+  KINDS.tank.spr = g.cv_sprite_map(flip(TANK), pal(0x5E7FA6, 0x3E5570), 3)
+  KINDS.carrier.spr = g.cv_sprite_map(flip(FIGHTER), pal(0xE8C84A, 0x9A7E2A), 3)
+  for _, k in pairs(KINDS) do k.sw, k.sh = g.cv_sprite_size(k.spr) end
+  reg("bullet", g.cv_sprite_map(
+    {".Y.", "YYY", "YYY", "YYY", ".Y."}, {Y = 0xF2D98C}, 2))
+  reg("heavy", g.cv_sprite_map(
+    {"..YY..", ".YYYY.", "YYYYYY", "YYYYYY", "YYYYYY", ".YYYY.", "..YY.."},
+    {Y = 0xF2A65A}, 2))
+  reg("foe", g.cv_sprite_map(
+    {".RR.", "RWRR", "RRRR", ".RR."}, {R = 0xE85A4A, W = 0xF2D98C}, 2))
+  local letters = {
+    S = {".SSSS", "S....", "S....", ".SSS.", "....S", "....S", "SSSS."},
+    W = {"W...W", "W...W", "W...W", "W.W.W", "W.W.W", "WW.WW", ".W.W."},
+    H = {"H...H", "H...H", "H...H", "HHHHH", "H...H", "H...H", "H...H"},
+  }
+  for kind, rows in pairs(letters) do
+    local map = {"GGGGGGGGGGGGG", "G...........G"}
+    for _, r in ipairs(rows) do map[#map + 1] = "G..." .. r .. "...G" end
+    map[#map + 1] = "G...........G"
+    map[#map + 1] = "GGGGGGGGGGGGG"
+    reg("drop_" .. kind, g.cv_sprite_map(map,
+      {G = 0xE8C84A, S = 0x121214, W = 0x121214, H = 0x121214}, 2))
+  end
+end
+local function blit_center(spr, x, y)  -- spr = {id, w, h}
+  g.cv_blit(canvas, spr[1], math.floor(x - spr[2] / 2),
+    math.floor(y - spr[3] / 2))
 end
 local function draw()
   g.cv_fill(canvas, 0x0C0E18)
-  for _, s in ipairs(stars) do g.cv_rect(canvas, s[1], s[2], 2, 2, 0, 0x565E7A) end
-  for _, d in ipairs(drops) do
-    g.cv_rect(canvas, d.x - 13, d.y - 13, 26, 26, 0, 0xE8C84A)
-    g.cv_text(canvas, d.x - 13, d.y - 9, 26, g.FONT_14, 0x121214,
-      g.TEXT_ALIGN_CENTER, d.kind)
-  end
+  for _, s in ipairs(stars) do g.cv_rect(canvas, math.floor(s[1]), math.floor(s[2]), 2, 2, 0, 0x565E7A) end
+  for _, d in ipairs(drops) do blit_center(SPR["drop_" .. d.kind], d.x, d.y) end
   for _, e in ipairs(enemies) do
-    ship(math.floor(e.x), math.floor(e.y), KINDS[e.kind].color, false)
+    local k = KINDS[e.kind]
+    g.cv_blit(canvas, k.spr, math.floor(e.x - k.sw / 2),
+      math.floor(e.y - k.sh / 2))
     if e.hp > 2 then
-      g.cv_rect(canvas, e.x - e.r, e.y - e.r - 10, e.r * 2, 4, 0, 0x333A4A)
-      g.cv_rect(canvas, e.x - e.r, e.y - e.r - 10,
-        math.floor(e.r * 2 * e.hp / KINDS[e.kind].hp), 4, 0, 0x5FA87D)
+      g.cv_rect(canvas, math.floor(e.x - e.r), math.floor(e.y - e.r - 10), e.r * 2, 4, 0, 0x333A4A)
+      g.cv_rect(canvas, math.floor(e.x - e.r), math.floor(e.y - e.r - 10),
+        math.floor(e.r * 2 * e.hp / k.hp), 4, 0, 0x5FA87D)
     end
   end
   for _, b in ipairs(bullets) do
-    g.cv_rect(canvas, math.floor(b.x) - b.r, math.floor(b.y) - b.r,
-      b.r * 2, b.r * 2, 0, b.foe and 0xE85A4A or 0xF2D98C)
+    blit_center(b.foe and SPR.foe or (b.dmg > 1 and SPR.heavy or SPR.bullet),
+      b.x, b.y)
   end
   if alive and (invuln == 0 or frame % 6 < 3) then
     if power == "W" then
-      ship(math.floor(px) - 34, math.floor(py) + 8, 0x5E7FA6, true)
-      ship(math.floor(px) + 34, math.floor(py) + 8, 0x5E7FA6, true)
+      blit_center(SPR.wingman, px - 38, py + 8)
+      blit_center(SPR.wingman, px + 38, py + 8)
     end
-    ship(math.floor(px), math.floor(py), 0x5FA87D, true)
+    blit_center(SPR.player, px, py)
     local rad = math.rad(aim)
     g.cv_line(canvas, math.floor(px), math.floor(py) - 18,
       math.floor(px + math.sin(rad) * 26), math.floor(py - 18 - math.cos(rad) * 26),
@@ -244,6 +328,7 @@ function on_start()
   g.ui_set(canvas, g.P_WIDTH, W); g.ui_set(canvas, g.P_HEIGHT, H)
   g.ui_align(canvas, g.ALIGN_CENTER, 0, 0)
   g.cv_double_buffer(canvas, 1)
+  make_sprites()
   g.sys_frame_rate(20)
   dev = g.dev_find("orientation")
   if dev >= 0 then g.dev_open(dev, 20) end

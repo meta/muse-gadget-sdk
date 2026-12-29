@@ -891,6 +891,211 @@ static int f_cv_pixels(lua_State *L)
     CV_END;
 }
 
+/* ---- sprites: pre-rendered RGB565 + per-row opaque runs ----
+ * cv_sprite_map(rows, palette [, scale]): rows is a table of equal-length
+ * strings, palette maps one-character strings to 0xRRGGBB colors; any
+ * character missing from the palette is transparent. scale (1..4)
+ * expands each map pixel to scale x scale at creation time.
+ * cv_sprite_pixels(w, h, data [, key]): data is w*h little-endian RGB565;
+ * key, if given, is the RGB565 value treated as transparent.
+ * Both return a sprite handle > 0 or a negative ERR_*. Sprites live in
+ * PSRAM until cv_sprite_free or app stop.
+ * cv_blit(canvas, sprite, x, y) copies the sprite into the canvas draw
+ * buffer with one memcpy per opaque run: direct memory, no LVGL layer,
+ * clipped to the canvas. This is the fast path for games; per-frame
+ * cv_rect/cv_triangle shapes each cost a draw call, a blit is a copy. */
+#define MAX_SPRITES 64
+typedef struct { int16_t x, len; } sprite_run_t;
+typedef struct {
+    uint16_t *px;        /* w*h RGB565; transparent pixels are 0 */
+    sprite_run_t *runs;  /* opaque runs, all rows concatenated */
+    int *row_run;        /* h+1 offsets into runs */
+    int w, h;
+} sprite_t;
+static sprite_t s_sprites[MAX_SPRITES];
+
+static sprite_t *sprite_at(int handle)
+{
+    if (handle < 1 || handle > MAX_SPRITES) return NULL;
+    sprite_t *s = &s_sprites[handle - 1];
+    return s->px ? s : NULL;
+}
+static void sprite_clear(sprite_t *s)
+{
+    heap_caps_free(s->px);
+    heap_caps_free(s->runs);
+    heap_caps_free(s->row_run);
+    memset(s, 0, sizeof *s);
+}
+/* Build runs from a w*h opacity mask; px already filled. Takes ownership
+ * of px on success only. Returns handle or ERR_*. */
+static int sprite_finish(uint16_t *px, const uint8_t *mask, int w, int h)
+{
+    int slot = -1;
+    for (int i = 0; i < MAX_SPRITES; i++)
+        if (!s_sprites[i].px) { slot = i; break; }
+    if (slot < 0) return ERR_LIMIT;
+    int nruns = 0;
+    for (int j = 0; j < h; j++) {
+        bool in = false;
+        for (int i = 0; i < w; i++) {
+            bool op = mask[(size_t)j * w + i] != 0;
+            if (op && !in) nruns++;
+            in = op;
+        }
+    }
+    sprite_t *s = &s_sprites[slot];
+    s->runs = psram_alloc(sizeof(sprite_run_t) * (nruns > 0 ? nruns : 1));
+    s->row_run = psram_alloc(sizeof(int) * (h + 1));
+    if (!s->runs || !s->row_run) {
+        heap_caps_free(s->runs);
+        heap_caps_free(s->row_run);
+        memset(s, 0, sizeof *s);
+        return ERR_NO_MEMORY;
+    }
+    int r = 0;
+    for (int j = 0; j < h; j++) {
+        s->row_run[j] = r;
+        int i = 0;
+        while (i < w) {
+            if (!mask[(size_t)j * w + i]) { i++; continue; }
+            int x0 = i;
+            while (i < w && mask[(size_t)j * w + i]) i++;
+            s->runs[r].x = (int16_t)x0;
+            s->runs[r].len = (int16_t)(i - x0);
+            r++;
+        }
+    }
+    s->row_run[h] = r;
+    s->px = px;
+    s->w = w;
+    s->h = h;
+    return slot + 1;
+}
+static int f_cv_sprite_map(lua_State *L)
+{
+    if (!lua_istable(L, 1) || !lua_istable(L, 2)) return ret_i(L, ERR_ARG);
+    int scale = lua_isnoneornil(L, 3) ? 1 : li(L, 3);
+    if (scale < 1 || scale > 4) return ret_i(L, ERR_ARG);
+    uint16_t pal[256];
+    uint8_t has[256] = {0};
+    lua_pushnil(L);
+    while (lua_next(L, 2) != 0) {
+        size_t klen = 0;
+        const char *k = lua_tolstring(L, -2, &klen);
+        if (k && klen == 1 && lua_isinteger(L, -1)) {
+            pal[(uint8_t)k[0]] = rgb565((int)lua_tointeger(L, -1));
+            has[(uint8_t)k[0]] = 1;
+        }
+        lua_pop(L, 1);
+    }
+    int rows = (int)lua_rawlen(L, 1);
+    if (rows < 1 || rows > 480) return ret_i(L, ERR_ARG);
+    size_t w0 = 0;
+    lua_rawgeti(L, 1, 1);
+    if (!lua_tolstring(L, -1, &w0)) { lua_pop(L, 1); return ret_i(L, ERR_ARG); }
+    lua_pop(L, 1);
+    if (w0 < 1 || w0 > 480) return ret_i(L, ERR_ARG);
+    int w = (int)w0 * scale, h = rows * scale;
+    if (w > 480 || h > 480) return ret_i(L, ERR_TOO_LARGE);
+    uint16_t *px = psram_alloc(sizeof(uint16_t) * (size_t)w * h);
+    uint8_t *mask = psram_alloc((size_t)w * h);
+    if (!px || !mask) {
+        heap_caps_free(px);
+        heap_caps_free(mask);
+        return ret_i(L, ERR_NO_MEMORY);
+    }
+    memset(px, 0, sizeof(uint16_t) * (size_t)w * h);
+    memset(mask, 0, (size_t)w * h);
+    for (int j = 0; j < rows; j++) {
+        size_t len = 0;
+        lua_rawgeti(L, 1, j + 1);
+        const char *row = lua_tolstring(L, -1, &len);
+        if (!row || len != w0) {
+            lua_pop(L, 1);
+            heap_caps_free(px);
+            heap_caps_free(mask);
+            return ret_i(L, ERR_ARG);
+        }
+        for (size_t i = 0; i < w0; i++) {
+            uint8_t ch = (uint8_t)row[i];
+            if (!has[ch]) continue;
+            for (int dy = 0; dy < scale; dy++)
+                for (int dx = 0; dx < scale; dx++) {
+                    size_t at = (size_t)(j * scale + dy) * w + i * scale + dx;
+                    px[at] = pal[ch];
+                    mask[at] = 1;
+                }
+        }
+        lua_pop(L, 1);
+    }
+    int rc = sprite_finish(px, mask, w, h);
+    heap_caps_free(mask);
+    if (rc < 0) heap_caps_free(px);
+    return ret_i(L, rc);
+}
+static int f_cv_sprite_pixels(lua_State *L)
+{
+    int w = li(L, 1), h = li(L, 2);
+    size_t len = 0;
+    const char *data = luaL_checklstring(L, 3, &len);
+    if (w < 1 || h < 1 || w > 480 || h > 480) return ret_i(L, ERR_ARG);
+    if (len < (size_t)w * h * 2) return ret_i(L, ERR_ARG);
+    bool have_key = !lua_isnoneornil(L, 4);
+    uint16_t key = have_key ? (uint16_t)li(L, 4) : 0;
+    uint16_t *px = psram_alloc(sizeof(uint16_t) * (size_t)w * h);
+    uint8_t *mask = psram_alloc((size_t)w * h);
+    if (!px || !mask) {
+        heap_caps_free(px);
+        heap_caps_free(mask);
+        return ret_i(L, ERR_NO_MEMORY);
+    }
+    memcpy(px, data, (size_t)w * h * 2);
+    for (int i = 0; i < w * h; i++)
+        mask[i] = (!have_key || px[i] != key) ? 1 : 0;
+    int rc = sprite_finish(px, mask, w, h);
+    heap_caps_free(mask);
+    if (rc < 0) heap_caps_free(px);
+    return ret_i(L, rc);
+}
+static int f_cv_sprite_free(lua_State *L)
+{
+    sprite_t *s = sprite_at(li(L, 1));
+    if (!s) return ret_i(L, ERR_HANDLE);
+    sprite_clear(s);
+    return ret_i(L, 0);
+}
+static int f_cv_sprite_size(lua_State *L)
+{
+    sprite_t *s = sprite_at(li(L, 1));
+    if (!s) return ret_i(L, ERR_HANDLE);
+    lua_pushinteger(L, s->w);
+    lua_pushinteger(L, s->h);
+    return 2;
+}
+static int f_cv_blit(lua_State *L)
+{
+    CV_BEGIN;
+    sprite_t *s = sprite_at(li(L, 2));
+    if (!s) { muse_app_view_unlock(); return ret_i(L, ERR_HANDLE); }
+    int x = li(L, 3), y = li(L, 4);
+    uint8_t *buf = c->canvas_back ? c->canvas_back : c->canvas_buf;
+    for (int j = 0; j < s->h; j++) {
+        int cy = y + j;
+        if (cy < 0 || cy >= c->canvas_h) continue;
+        uint16_t *dst_row = (uint16_t *)(buf + (size_t)cy * c->canvas_stride);
+        const uint16_t *src_row = s->px + (size_t)j * s->w;
+        for (int r = s->row_run[j]; r < s->row_run[j + 1]; r++) {
+            int rx = x + s->runs[r].x, len = s->runs[r].len, sx = s->runs[r].x;
+            if (rx < 0) { sx -= rx; len += rx; rx = 0; }
+            if (rx + len > c->canvas_w) len = c->canvas_w - rx;
+            if (len <= 0) continue;
+            memcpy(dst_row + rx, src_row + sx, (size_t)len * 2);
+        }
+    }
+    CV_END;
+}
+
 /* cv_double_buffer(canvas, on): allocate a second PSRAM buffer of the
  * same size and aim every cv_* draw at it; the displayed front buffer is
  * untouched until cv_present. Cost: canvas_w * canvas_h * 2 bytes of
@@ -1291,6 +1496,9 @@ static void register_gadget(lua_State *L)
         {"cv_double_buffer", f_cv_double_buffer}, {"cv_present", f_cv_present},
         {"cv_border", f_cv_border}, {"cv_line", f_cv_line}, {"cv_arc", f_cv_arc},
         {"cv_triangle", f_cv_triangle}, {"cv_text", f_cv_text}, {"cv_pixels", f_cv_pixels},
+        {"cv_sprite_map", f_cv_sprite_map}, {"cv_sprite_pixels", f_cv_sprite_pixels},
+        {"cv_sprite_free", f_cv_sprite_free}, {"cv_sprite_size", f_cv_sprite_size},
+        {"cv_blit", f_cv_blit},
         {"muse_mode", f_muse_mode}, {"muse_caption", f_muse_caption},
         {"muse_talk_key", f_muse_talk_key},
         {"chat_open", f_chat_open}, {"chat_close", f_chat_close},
@@ -1727,6 +1935,7 @@ static void stop_app(int reason)
     muse_voice_stop_sound();
     muse_app_view_close_gen(s_view_gen);
     for (int i = 0; i < MAX_OBJECTS; i++) free_object_rec(&s_objects[i]);
+    for (int i = 0; i < MAX_SPRITES; i++) sprite_clear(&s_sprites[i]);
     for (int i = 0; i < MAX_TIMERS; i++) s_timers[i].used = false;
     for (int i = 0; i < MAX_OPS; i++) {
         if (s_ops[i].used && s_ops[i].req >= 0) muse_link_req_cancel(s_ops[i].req);
