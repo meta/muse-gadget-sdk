@@ -706,15 +706,29 @@ static object_t *canvas_ready(lua_State *L, int h)
     (void)L;
     return rec;
 }
-static void cv_px(object_t *c, int x, int y, uint16_t px)
+static inline void cv_px(object_t *c, int x, int y, uint16_t px)
 {
     if (x < 0 || y < 0 || x >= c->canvas_w || y >= c->canvas_h) return;
-    memcpy((c->canvas_back ? c->canvas_back : c->canvas_buf) + (size_t)y * c->canvas_stride + (size_t)x * 2, &px, 2);
+    uint8_t *buf = c->canvas_back ? c->canvas_back : c->canvas_buf;
+    *(uint16_t *)(buf + (size_t)y * c->canvas_stride + (size_t)x * 2) = px;
 }
+/* Clip once, then write rows through a walking pointer. The old
+ * per-pixel cv_px()+memcpy() path cost tens of ms for a full-screen
+ * cv_fill on PSRAM (480x480 = 230400 calls), which alone blew the
+ * 50 ms frame budget of a 20 fps game. */
 static void cv_rect_px(object_t *c, int x, int y, int w, int h, uint16_t px)
 {
-    for (int j = y; j < y + h; j++)
-        for (int i = x; i < x + w; i++) cv_px(c, i, j, px);
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > c->canvas_w) w = c->canvas_w - x;
+    if (y + h > c->canvas_h) h = c->canvas_h - y;
+    if (w <= 0 || h <= 0) return;
+    uint8_t *buf = c->canvas_back ? c->canvas_back : c->canvas_buf;
+    uint8_t *row = buf + (size_t)y * c->canvas_stride + (size_t)x * 2;
+    for (int j = 0; j < h; j++, row += c->canvas_stride) {
+        uint16_t *p = (uint16_t *)row;
+        for (int i = 0; i < w; i++) p[i] = px;
+    }
 }
 #define CV_BEGIN \
     muse_app_view_lock(); \
@@ -744,7 +758,14 @@ static void cv_layer_end(object_t *c, lv_layer_t *layer)
 static int f_cv_fill(lua_State *L)
 {
     CV_BEGIN;
-    cv_rect_px(c, 0, 0, c->canvas_w, c->canvas_h, rgb565(li(L, 2)));
+    /* Fill row 0, then memcpy it down: one optimized copy per row
+     * instead of 230400 individual pixel writes. */
+    uint16_t px = rgb565(li(L, 2));
+    uint8_t *buf = c->canvas_back ? c->canvas_back : c->canvas_buf;
+    uint16_t *first = (uint16_t *)buf;
+    for (int i = 0; i < c->canvas_w; i++) first[i] = px;
+    for (int j = 1; j < c->canvas_h; j++)
+        memcpy(buf + (size_t)j * c->canvas_stride, buf, (size_t)c->canvas_w * 2);
     CV_END;
 }
 static int f_cv_opa(lua_State *L)
