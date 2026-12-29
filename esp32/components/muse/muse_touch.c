@@ -19,6 +19,9 @@
 #include "muse_board.h"
 #include "muse_motion.h"
 #include "muse_rotation.h"
+#elif defined(CONFIG_MUSE_PAM_UI_ROTATION) && CONFIG_MUSE_PAM_UI_ROTATION != 0
+#include "muse_board.h"
+#include "muse_rotation.h"
 #endif
 #include "muse_input.h"
 #include "muse_link.h"
@@ -151,6 +154,14 @@ static void read_cb(lv_indev_t *indev, lv_indev_data_t *data)
                                       muse_board->height, muse_display_turn());
     data->point.x = p.x;
     data->point.y = p.y;
+#elif defined(CONFIG_MUSE_PAM_UI_ROTATION) && CONFIG_MUSE_PAM_UI_ROTATION != 0
+    /* esp_lvgl_adapter reports its last physical point even on release.
+     * Map both ends of the gesture after the BSP's panel-specific mirror,
+     * clamping first because esp_lcd_touch's mirror uses x_max (466). */
+    muse_xy_t p = muse_touch_position_clamped(data->point.x, data->point.y, muse_board->width,
+                                              muse_board->height, CONFIG_MUSE_PAM_UI_ROTATION);
+    data->point.x = p.x;
+    data->point.y = p.y;
 #endif
     int x = 0, y = 0;
     portENTER_CRITICAL(&s_press_mux);
@@ -223,6 +234,12 @@ void muse_touch_poll(void)
     lv_indev_data_t d = { .state = LV_INDEV_STATE_RELEASED };
     uint32_t seq = muse_link_prompt_seq();
     s_board_read(s_indev, &d);
+#if defined(CONFIG_MUSE_PAM_UI_ROTATION) && CONFIG_MUSE_PAM_UI_ROTATION != 0
+    muse_xy_t p = muse_touch_position_clamped(d.point.x, d.point.y, muse_board->width,
+                                              muse_board->height, CONFIG_MUSE_PAM_UI_ROTATION);
+    d.point.x = p.x;
+    d.point.y = p.y;
+#endif
     user_touch(d.state == LV_INDEV_STATE_PRESSED);
     muse_input_touch_sample(d.state == LV_INDEV_STATE_PRESSED, seq);
     if (passcode_owns()) {

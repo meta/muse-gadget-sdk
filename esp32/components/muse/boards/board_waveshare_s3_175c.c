@@ -47,6 +47,12 @@
 #include "muse_lcd_bands.h"
 #include "muse_mem.h"
 #include "muse_pmu.h"
+#if defined(CONFIG_MUSE_PAM_UI_ROTATION) && CONFIG_MUSE_PAM_UI_ROTATION != 0
+#include "esp_lcd_panel_ops.h"
+#include "muse_rotation.h"
+#define LCD_GAP_X 6
+#define LCD_MEM_COLS 480
+#endif
 #if CONFIG_MUSE_MOTION_GESTURES
 #include "qmi8658_motion.h"
 
@@ -162,7 +168,19 @@ static lv_display_t *display_start(lv_indev_t **touch)
     if (bsp_display_new(&panel_cfg, &panel, &s_io) != ESP_OK) {
         return NULL;
     }
+#if defined(CONFIG_MUSE_PAM_UI_ROTATION) && CONFIG_MUSE_PAM_UI_ROTATION != 0
+    const muse_co5300_rot_t rot = muse_co5300_rotation(
+        CONFIG_MUSE_PAM_UI_ROTATION, BSP_LCD_H_RES, LCD_MEM_COLS, LCD_GAP_X);
+    if (esp_lcd_panel_swap_xy(panel, rot.swap_xy) != ESP_OK ||
+        esp_lcd_panel_mirror(panel, rot.mirror_x, rot.mirror_y) != ESP_OK ||
+        esp_lcd_panel_set_gap(panel, rot.gap_x, rot.gap_y) != ESP_OK) {
+        ESP_LOGE(TAG, "failed to apply panel rotation %d", CONFIG_MUSE_PAM_UI_ROTATION);
+        return NULL;
+    }
+    muse_lcd_bands_set_gap(rot.gap_x, rot.gap_y);   /* keep direct-write gap in sync */
+#else
     muse_lcd_bands_set_gap(6, 0);   /* the BSP's panel gap, for video's direct writes */
+#endif
     const esp_lv_adapter_display_config_t disp_cfg = {
         .panel = panel,
         .panel_io = s_io,
@@ -181,7 +199,10 @@ static lv_display_t *display_start(lv_indev_t **touch)
     lv_display_add_event_cb(disp, round_area, LV_EVENT_INVALIDATE_AREA, NULL);
     /* Tearing effect on (V-blank only), as the 1.75C's BSP already asks. */
     esp_lcd_panel_io_tx_param(s_io, (0x02 << 24) | (0x35 << 8), (uint8_t[]){ 0x00 }, 1);
+#if !defined(CONFIG_MUSE_PAM_UI_ROTATION) || CONFIG_MUSE_PAM_UI_ROTATION == 0
+    /* MADCTL rotates writes while the panel still scans native rows top to bottom. */
     muse_lcd_bands_set_te(LCD_TE);
+#endif
 
     const bsp_display_cfg_t touch_cfg = {
         .touch_flags = { .mirror_x = 1, .mirror_y = 1 },

@@ -525,6 +525,21 @@ menu "Muse"
             Auto samples the accelerometer while awake. Lift to wake and
             face-down quiet stay independent. Off by default.
 
+    config MUSE_PAM_UI_ROTATION
+        int "Fixed UI rotation in 90-degree clockwise steps (Pam puck)"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C && !MUSE_SCREEN_ROTATION
+        range 0 3
+        default 0
+        help
+            Rotates the entire UI once at the central display/touch layer
+            (CO5300 MADCTL hardware rotation plus a single indev coordinate
+            transform in muse_touch.c). Individual screens and widgets are
+            unchanged. 0 keeps the normal upright orientation (buttons right).
+            1 rotates the UI 90 degrees clockwise (turn the puck 90 degrees
+            counterclockwise so both buttons sit on top). 2 is upside down.
+            3 rotates the UI 90 degrees counterclockwise (turn the puck 90
+            degrees clockwise so both buttons sit on the bottom).
+
     config MUSE_MOTION_GESTURES
         bool "Lift to wake and face-down quiet (1.75C or S3-18)"
         depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_18

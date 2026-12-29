@@ -26,6 +26,41 @@ static inline muse_xy_t muse_touch_position(int x, int y, int w, int h, unsigned
     return q & 1 ? (muse_xy_t){ y, x } : (muse_xy_t){ x, y };
 }
 
+static inline muse_xy_t muse_touch_position_clamped(int x, int y, int w, int h, unsigned q)
+{
+    if (x < 0) x = 0;
+    else if (x >= w) x = w - 1;
+    if (y < 0) y = 0;
+    else if (y >= h) y = h - 1;
+    return muse_touch_position(x, y, w, h, q);
+}
+
+typedef struct {
+    bool swap_xy;
+    bool mirror_x;
+    bool mirror_y;
+    int gap_x;
+    int gap_y;
+} muse_co5300_rot_t;
+
+/* Hardware MADCTL + panel RAM gap for a square CO5300 panel (480-col RAM,
+ * upright_gap_x = 6 on 466x466), indexed by touch/UI turn q (0..3):
+ *   q=0: MADCTL 0x00,         gap (6, 0)  -- normal (buttons right on 1.75C)
+ *   q=1: MADCTL 0x60 (MV|MX), gap (0, 6)  -- UI 90 CW  (puck 90 CCW, buttons top)
+ *   q=2: MADCTL 0xC0 (MX|MY), gap (8, 0)  -- UI 180
+ *   q=3: MADCTL 0xA0 (MV|MY), gap (0, 8)  -- UI 90 CCW (puck 90 CW, buttons bottom)
+ * Matches board_m5stack_stopwatch.c ROTATIONS[] indexed by s_geom. */
+static inline muse_co5300_rot_t muse_co5300_rotation(unsigned q, int res, int mem_cols, int upright_gap_x)
+{
+    int opp_gap = mem_cols - res - upright_gap_x;
+    switch (q & 3u) {
+    case 1: return (muse_co5300_rot_t){ true,  true,  false, 0, upright_gap_x };
+    case 2: return (muse_co5300_rot_t){ false, true,  true,  opp_gap, 0 };
+    case 3: return (muse_co5300_rot_t){ true,  false, true,  0, opp_gap };
+    default: return (muse_co5300_rot_t){ false, false, false, upright_gap_x, 0 };
+    }
+}
+
 static inline muse_rect_t muse_panel_window(muse_rect_t a, int w, int h, unsigned q)
 {
     switch (q) {
