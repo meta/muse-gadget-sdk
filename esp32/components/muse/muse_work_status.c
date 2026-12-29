@@ -13,6 +13,10 @@
 #include "freertos/FreeRTOS.h"
 #include "muse_lang.h"
 #include "muse_theme_lvgl.h"
+#include "sdkconfig.h"
+#if CONFIG_MUSE_VOICE_SESSION
+#include "muse_chat.h"
+#endif
 #include "src/widgets/label/lv_label_private.h"
 
 #define WORK_MAX 4
@@ -20,6 +24,9 @@
 #define WORK_JSON_MAX 1024
 #define WORK_CLOCK_SET_AFTER 1704067200LL
 #define WORK_MAX_EPOCH 253402300799LL
+#define WORK_PULL_DEBOUNCE_US (60LL * 1000000)
+#define WORK_PULL_MESSAGE \
+    "[Wave Charm status pull] Status screen opened. Refresh the work grid now via pam.work_status, then reply with one short line."
 #define WORK_QUAD_W 140
 #define WORK_DOT_PX 12
 #define WORK_AGE_OFFSET_X 20
@@ -46,6 +53,8 @@ typedef struct {
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
 static uint32_t s_epoch = 1;
 static work_snapshot_t s_snapshot;
+static bool s_pull_sent;
+static int64_t s_last_pull_us;
 static lv_obj_t *s_title[WORK_MAX], *s_dot[WORK_MAX], *s_stale[WORK_MAX], *s_age[WORK_MAX];
 static bool s_stale_visible[WORK_MAX];
 static uint32_t s_dot_color[WORK_MAX];
@@ -63,6 +72,8 @@ void muse_work_status_forget(void)
     portENTER_CRITICAL(&s_lock);
     s_epoch++;
     memset(&s_snapshot, 0, sizeof(s_snapshot));
+    s_pull_sent = false;
+    s_last_pull_us = 0;
     portEXIT_CRITICAL(&s_lock);
 }
 
@@ -132,6 +143,32 @@ bool muse_work_status_receive(const char *json, uint32_t epoch)
 static bool work_stale(bool received, int64_t then, int64_t now)
 {
     return received && now >= then && now - then >= 720000000;
+}
+
+static bool work_pull_recent(bool have, int64_t then, int64_t now)
+{
+    return have && now >= then && now - then < WORK_PULL_DEBOUNCE_US;
+}
+
+bool muse_work_status_request_refresh(bool locked, bool in_call, bool recording)
+{
+    if (locked || in_call || recording) return false;
+#if CONFIG_MUSE_VOICE_SESSION
+    int64_t now = esp_timer_get_time();
+    portENTER_CRITICAL(&s_lock);
+    bool skip = work_pull_recent(s_pull_sent, s_last_pull_us, now) ||
+                work_pull_recent(s_snapshot.received, s_snapshot.received_us, now);
+    portEXIT_CRITICAL(&s_lock);
+    if (skip) return false;
+    if (!muse_chat_silent_status_turn(WORK_PULL_MESSAGE)) return false;
+    portENTER_CRITICAL(&s_lock);
+    s_pull_sent = true;
+    s_last_pull_us = now;
+    portEXIT_CRITICAL(&s_lock);
+    return true;
+#else
+    return false;
+#endif
 }
 
 static bool work_is_hex(unsigned char c)

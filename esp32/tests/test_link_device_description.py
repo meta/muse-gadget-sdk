@@ -234,7 +234,8 @@ int main(void) {{
             status = commands["pam.work_status"]
             self.assertEqual(set(status["required"]), {"items_json"})
             self.assertIn("updated_at", status["required"]["items_json"]["description"])
-            self.assertIn("5 minutes", status["description"])
+            self.assertNotIn("5 minutes", status["description"])
+            self.assertIn("Status screen opens", status["description"])
             self.assertLessEqual(len(row) + 5, REGISTER_LIMIT)
 
     def test_register_describes_the_device(self) -> None:

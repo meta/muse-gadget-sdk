@@ -2238,7 +2238,7 @@ static char *build_register_json(void) {
                           string_param("JSON array: up to four {title,status,updated_at?}; updated_at is Unix seconds. "
                                        "Status: in_progress, waiting_for_utsav, done or blocked."));
     add_command(commands, "pam.work_status",
-                "Replace the puck's work grid; send the full list every 5 minutes.",
+                "Replace the puck's work grid with the full list. The puck requests a refresh when its Status screen opens; answer that request by sending the current list.",
                 work_required, nullptr);
 #endif
 #if CONFIG_HOMEHUB_TUNNEL && !CONFIG_MUSE_GADGET_BLE_STANDALONE

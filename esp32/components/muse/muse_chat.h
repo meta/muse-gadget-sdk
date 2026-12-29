@@ -255,6 +255,13 @@ void muse_chat_text_turn(char *text);
  * avatar and paged reply captions on the WG1200 touchscreen. */
 void muse_chat_ui_text_turn(char *text);
 #endif
+#if CONFIG_MUSE_PAM_WORK_STATUS && CONFIG_MUSE_VOICE_SESSION
+/* Sends a silent status-pull typed turn: unspoken, no caption/overlay/Latest
+ * Reply, no review_watch record, no incoming replay, no console lines, and no
+ * offline queue. Non-blocking; returns false without sending or queuing if not
+ * ready, offline, locked, in a call, or another turn is active. */
+bool muse_chat_silent_status_turn(const char *text);
+#endif
 void muse_chat_text_cancel(void);
 
 /*

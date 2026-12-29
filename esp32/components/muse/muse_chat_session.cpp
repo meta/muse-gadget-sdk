@@ -92,6 +92,8 @@ extern "C" {
 #include "sdkconfig.h"
 #if CONFIG_MUSE_DICTATION_FIELD
 #include "muse_link.h"
+#endif
+#if CONFIG_MUSE_DICTATION_FIELD || CONFIG_MUSE_PAM_WORK_STATUS
 #include "muse_passcode.h"
 #endif
 #if CONFIG_MUSE_REALTIME_VOICE
@@ -204,6 +206,9 @@ enum cmd_type_t : uint8_t {
     CMD_CONNECT, CMD_FORGET, CMD_BEGIN, CMD_END, CMD_CANCEL, CMD_TEXT,
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     CMD_UI_TEXT,
+#endif
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    CMD_SILENT_STATUS,
 #endif
     CMD_TEXT_CANCEL, CMD_WAKE, CMD_INCOMING, CMD_OPTION,
 #if CONFIG_MUSE_PHOTO_NOTES
@@ -344,6 +349,9 @@ struct turn_t {
     bool ui_text;            /* also drive on-screen THINKING/SPEAKING captions */
     int64_t pace_us;
 #endif
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    bool silent_status;      /* background status pull: no console, review, watch, or incoming */
+#endif
     bool end_requested, end_sent, chat_posted, acked;
     /* The newest user row seen this turn, compared with ours once the ack names them: a reply naming no request
      * after another message's row may be its answer. */
@@ -397,6 +405,15 @@ struct turn_t {
     size_t photo_len;
 #endif
 };
+
+static inline __attribute__((unused)) bool text_console(const turn_t &t)
+{
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    return t.text && !t.silent_status;
+#else
+    return t.text;
+#endif
+}
 
 /*
  * A request Muse was still working on when its turn ended (turn_detach,
@@ -555,6 +572,9 @@ extern "C" void muse_dictation_locked(void)
 
 static std::atomic<bool> s_incoming{false};   /* a reply is held: muse_chat_incoming() */
 static std::atomic<bool> s_incoming_used{false};   /* a voice task plays them (the Voice PE's doesn't) */
+#if CONFIG_MUSE_PAM_WORK_STATUS
+static std::atomic<bool> s_turn_active{false};
+#endif
 
 /* Turn milestones, logged together when the turn ends. */
 enum mark_t : uint8_t { M_RELEASE, M_SENT, M_ACK, M_TEXT, M_DONE, M_TTS, M_MP3, M_AUDIO, M_COUNT };
@@ -1687,6 +1707,10 @@ static void turn_finish(void)
     s_turn.dict_id = s_turn.chat_id = 0;
     s_turn.tts_msg = -1;
     s_turn.silent = false;
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    s_turn.silent_status = false;
+    s_turn_active.store(false);
+#endif
     tts_cancel();
     s_turn.mp3_len = 0;
 #if CONFIG_MUSE_PHOTO_NOTES
@@ -1703,7 +1727,7 @@ static void turn_fail(const char *why)
         s_option_sending = false;
     }
     ESP_LOGW(TAG, "turn failed: %s", why);
-    if (s_turn.text) {
+    if (text_console(s_turn)) {
         muse_chat_console("error", why, nullptr);
     }
 #if CONFIG_MUSE_BOARD_WXM_WG1200
@@ -1720,7 +1744,7 @@ static void turn_fail(const char *why)
 /* Ends the turn once its reply is in; `complete` is false when it was cut off. */
 static void turn_done(bool complete)
 {
-    if (s_turn.text) {
+    if (text_console(s_turn)) {
         muse_chat_console("done", nullptr, "\"messages\":%d,\"complete\":%s", s_turn.nmsgs,
                            complete ? "true" : "false");
     }
@@ -1740,10 +1764,13 @@ static bool turn_start(uint32_t gen, bool text
 #if CONFIG_MUSE_BOARD_WXM_WG1200
                        , bool ui_text = false, const char *prompt_text = nullptr
 #endif
+#if CONFIG_MUSE_PAM_WORK_STATUS
+                       , bool silent_status = false
+#endif
 )
 {
     if (s_turn.phase != P_IDLE) {
-        if (s_turn.text) {
+        if (text_console(s_turn)) {
             turn_fail("INTERRUPTED");
         } else {
             turn_finish();
@@ -1755,6 +1782,9 @@ static bool turn_start(uint32_t gen, bool text
         cJSON_Delete(s_turn.held[i]);
     }
     s_turn = turn_t{};
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    s_turn_active.store(true);
+#endif
     s_turn.chunk = chunk;
     s_turn.mp3 = mp3;
     s_turn.note = note;
@@ -1766,6 +1796,9 @@ static bool turn_start(uint32_t gen, bool text
     s_turn.text = text;
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     s_turn.ui_text = ui_text;
+#endif
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    s_turn.silent_status = silent_status;
 #endif
     s_turn.tts_msg = -1;
     memset(s_marks, 0, sizeof(s_marks));
@@ -2156,16 +2189,26 @@ static void post_chat(const char *text)
 
 /* A typed turn: the text goes straight to the chat. */
 #if CONFIG_MUSE_BOARD_WXM_WG1200
-static void text_begin(const char *text, bool ui_text = false)
+static void text_begin(const char *text, bool ui_text = false
+#if CONFIG_MUSE_PAM_WORK_STATUS
+                       , bool silent_status = false
+#endif
+)
 {
-    if (!turn_start(0, true, ui_text, text) || !turn_chat()) {
+    if (!turn_start(0, true, ui_text, text
+#if CONFIG_MUSE_PAM_WORK_STATUS
+                    , silent_status
+#endif
+                    ) || !turn_chat()) {
         return;
     }
     ESP_LOGI(TAG, "typed turn: %u bytes (ui=%d)", (unsigned)strlen(text), (int)ui_text);
     send_chat(text, "text", false);
     if (s_turn.phase == P_WAIT_REPLY) {
         mark(M_SENT);
-        muse_chat_console("sent", nullptr, "\"bytes\":%u", (unsigned)strlen(text));
+        if (text_console(s_turn)) {
+            muse_chat_console("sent", nullptr, "\"bytes\":%u", (unsigned)strlen(text));
+        }
         if (s_turn.ui_text) {
             muse_state_set_mode(MUSE_MODE_THINKING);
             char page[MUSE_CAPTION_MAX];
@@ -2179,16 +2222,26 @@ static void text_begin(const char *text, bool ui_text = false)
     }
 }
 #else
-static void text_begin(const char *text)
+static void text_begin(const char *text
+#if CONFIG_MUSE_PAM_WORK_STATUS
+                       , bool silent_status = false
+#endif
+)
 {
-    if (!turn_start(0, true) || !turn_chat()) {
+    if (!turn_start(0, true
+#if CONFIG_MUSE_PAM_WORK_STATUS
+                    , silent_status
+#endif
+                    ) || !turn_chat()) {
         return;
     }
     ESP_LOGI(TAG, "typed turn: %u bytes", (unsigned)strlen(text));
     send_chat(text, "text", false);
     if (s_turn.phase == P_WAIT_REPLY) {
         mark(M_SENT);
-        muse_chat_console("sent", nullptr, "\"bytes\":%u", (unsigned)strlen(text));
+        if (text_console(s_turn)) {
+            muse_chat_console("sent", nullptr, "\"bytes\":%u", (unsigned)strlen(text));
+        }
     }
 }
 #endif
@@ -2651,7 +2704,11 @@ static void take_ack(cJSON *obj)
     }
     s_turn.acked = true;
 #if CONFIG_MUSE_LATEST_REPLY
-    if (s_turn.user_ids[0][0] || s_turn.user_ids[1][0]) {
+    if ((s_turn.user_ids[0][0] || s_turn.user_ids[1][0])
+#if CONFIG_MUSE_PAM_WORK_STATUS
+        && !s_turn.silent_status
+#endif
+    ) {
         review_watch_record_req(s_turn.user_ids, s_turn.sid);
     }
 #endif
@@ -2874,6 +2931,9 @@ static void empty_done_message(int i)
     }
     ESP_LOGI(TAG, "message %s emptied by a later row: dropping %u chars", m.id, (unsigned)m.len);
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER || CONFIG_MUSE_LATEST_REPLY
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    if (!s_turn.silent_status)
+#endif
     muse_review_drop(m.id);
 #endif
     forget_reply_text(i);
@@ -2897,7 +2957,7 @@ static void empty_done_message(int i)
             s_turn.tts_msg = -1;
         }
     }
-    if (s_turn.text) {
+    if (text_console(s_turn)) {
         muse_chat_console("final", "", "\"msg\":%d", i);   /* after its message_done: in place of its text */
         muse_chat_console("message_done", nullptr, "\"msg\":%d,\"bytes\":0", i);
     }
@@ -2975,7 +3035,11 @@ static void message_done(int i, const char *final_text, bool row = false)
     const char *review = final_text && final_text[0] ? final_text
         : m.len && s_turn.texts ? s_turn.texts + i * TEXT_MAX : nullptr;
     bool review_truncated = !(final_text && final_text[0]) && review && m.len > strlen(review);
-    if (strcmp(m.id, "local-notice")) {
+    if (strcmp(m.id, "local-notice")
+#if CONFIG_MUSE_PAM_WORK_STATUS
+        && !s_turn.silent_status
+#endif
+    ) {
         char *visible = nullptr;
         if (review && strstr(review, "[[hatch_widget:")) {
             visible = static_cast<char *>(psram_alloc(strlen(review) + 1));
@@ -3013,19 +3077,20 @@ static void message_done(int i, const char *final_text, bool row = false)
     if (s_turn.text) {
         /* The whole text if the pieces didn't add up to it (a line skipped, say): the reader uses it instead. */
         size_t n = m.console_bytes;
+        bool console = text_console(s_turn);
 #if CONFIG_MUSE_BOARD_WXM_WG1200
         if (s_turn.ui_text && !m.len && final_text && final_text[0]) {
             append_text(m, final_text);
             n = strlen(final_text);
-            muse_chat_console("final", final_text, "\"msg\":%d", i);
+            if (console) muse_chat_console("final", final_text, "\"msg\":%d", i);
         } else
 #endif
         if (final_text && final_text[0] && strlen(final_text) != n) {
             n = strlen(final_text);
-            muse_chat_console("final", final_text, "\"msg\":%d", i);
+            if (console) muse_chat_console("final", final_text, "\"msg\":%d", i);
         } else if (emptied && n) {
             n = 0;
-            muse_chat_console("final", "", "\"msg\":%d", i);   /* the reader drops what streamed too */
+            if (console) muse_chat_console("final", "", "\"msg\":%d", i);   /* the reader drops what streamed too */
         }
 #if CONFIG_MUSE_BOARD_WXM_WG1200
         if (s_turn.ui_text && m.len && m.tts == TTS_NONE) {
@@ -3033,7 +3098,9 @@ static void message_done(int i, const char *final_text, bool row = false)
             show_ui_reply_page();
         }
 #endif
-        muse_chat_console("message_done", nullptr, "\"msg\":%d,\"bytes\":%u", i, (unsigned)n);
+        if (console) {
+            muse_chat_console("message_done", nullptr, "\"msg\":%d,\"bytes\":%u", i, (unsigned)n);
+        }
         ESP_LOGI(TAG, "message %s done (%u chars)", m.id, (unsigned)n);
         return;
     }
@@ -3536,8 +3603,14 @@ static void on_event(cJSON *line)
         bool withdrawn = id && id_listed(s_withdrawn, s_nwithdrawn, id);
         const char *text = i >= 0 && !withdrawn && s_turn.msgs[i].len && s_turn.texts ? s_turn.texts + i * TEXT_MAX
                                                                                       : nullptr;
+        bool silent_match = false;
+#if CONFIG_MUSE_PAM_WORK_STATUS
+        silent_match = s_turn.phase == P_WAIT_REPLY && s_turn.silent_status &&
+                       (i >= 0 || is_user_id(parent_id(payload)));
+#endif
         /* A picker needs a message it names (never the canonical prefix alone). */
-        if (id && !stale && muse_options_receive_message(payload, wire_msg_id(payload, line), text) && s_turn.text) {
+        if (id && !stale && !silent_match &&
+            muse_options_receive_message(payload, wire_msg_id(payload, line), text) && text_console(s_turn)) {
             /* Serial diagnostics expose only widget data, never credentials. */
             char *widgets = cJSON_PrintUnformatted(cJSON_GetObjectItem(payload, "widgets"));
             if (widgets) {
@@ -3562,7 +3635,7 @@ static void on_event(cJSON *line)
     }
     bool was = s_turn.agent_busy;
     if (agent_status(event, payload, &s_turn.agent_busy)) {
-        if (s_turn.text && s_turn.agent_busy != was) {
+        if (text_console(s_turn) && s_turn.agent_busy != was) {
             muse_chat_console("busy", nullptr, "\"on\":%s", s_turn.agent_busy ? "true" : "false");
         }
         if (!s_turn.detached) {   /* told and done: a stream of status mustn't keep it open */
@@ -3640,7 +3713,9 @@ static void on_message(const char *event, cJSON *payload, cJSON *line)
             /* Retain typed text too: a later widget may need its question. */
             append_text(m, text);
             m.console_bytes += strlen(text);
-            muse_chat_console("text", text, "\"msg\":%d", i);
+            if (text_console(s_turn)) {
+                muse_chat_console("text", text, "\"msg\":%d", i);
+            }
 #if CONFIG_MUSE_BOARD_WXM_WG1200
             if (s_turn.ui_text) {
                 show_ui_reply_page();
@@ -5014,8 +5089,20 @@ static void handle(const cmd_t &cmd)
         }
         free(cmd.text);
         break;
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    case CMD_SILENT_STATUS:
+        if (s_turn.phase == P_IDLE && !call_busy() && !muse_passcode_locked() && muse_chat_ready()) {
+#if CONFIG_MUSE_BOARD_WXM_WG1200
+            text_begin(cmd.text, false, true);
+#else
+            text_begin(cmd.text, true);
+#endif
+        }
+        free(cmd.text);
+        break;
+#endif
     case CMD_TEXT_CANCEL:
-        if (s_turn.text && s_turn.phase != P_IDLE) {
+        if (text_console(s_turn) && s_turn.phase != P_IDLE) {
             turn_fail("CANCELLED");
         }
         break;
@@ -5626,6 +5713,26 @@ extern "C" void muse_chat_ui_text_turn(char *text)
         muse_chat_console("error", "BUSY", nullptr);
         free(text);
     }
+}
+#endif
+
+#if CONFIG_MUSE_PAM_WORK_STATUS
+extern "C" bool muse_chat_silent_status_turn(const char *text)
+{
+    if (!text || !text[0] || !muse_chat_ready() || call_busy() ||
+        muse_passcode_locked() || s_turn_active.load()) {
+        return false;
+    }
+    char *copy = strdup(text);
+    if (!copy) {
+        return false;
+    }
+    cmd_t cmd{ CMD_SILENT_STATUS, 0, copy };
+    if (xQueueSend(s_cmds, &cmd, 0) != pdTRUE) {
+        free(copy);
+        return false;
+    }
+    return true;
 }
 #endif
 

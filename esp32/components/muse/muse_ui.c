@@ -274,6 +274,7 @@ static lv_obj_t *s_settings;
 static lv_obj_t *s_status;     /* the Status page, one swipe right of the home */
 #if CONFIG_MUSE_PAM_WORK_STATUS
 static lv_obj_t *s_work_status;
+static bool s_work_status_active;
 #endif
 /* Page dots, at most: the latest reply (CONFIG_MUSE_LATEST_REPLY), Status
  * (the v1.0 home), the face or home, Settings; s_ndots of them are made. */
@@ -4329,6 +4330,28 @@ static void update_card_wake(void)
 #endif
 }
 
+#if CONFIG_MUSE_PAM_WORK_STATUS
+static void work_status_sync_active(lv_obj_t *active)
+{
+    bool now_active = s_work_status && active == s_work_status;
+    if (now_active && !s_work_status_active) {
+        bool locked = muse_passcode_locked() || muse_passcode_ui_locked_face() ||
+                      muse_passcode_ui_covering();
+        bool in_call = muse_voice_in_call();
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+        in_call = in_call || muse_call_active();
+#endif
+        bool recording = muse_home_holding() || s_touch_talk_down ||
+                         muse_state_mode(NULL) == MUSE_MODE_LISTENING;
+#if CONFIG_MUSE_VOICE_NOTE_TOGGLE
+        recording = recording || s_note_listening;
+#endif
+        muse_work_status_request_refresh(locked, in_call, recording);
+    }
+    s_work_status_active = now_active;
+}
+#endif
+
 static void update_chrome(float now)
 {
     muse_options_ui_tick(face_shown() && !muse_voice_in_call() && !s_image_dsc.data &&
@@ -4362,6 +4385,7 @@ static void update_chrome(float now)
 #endif
             : 0;
 #if CONFIG_MUSE_PAM_WORK_STATUS
+        work_status_sync_active(active);
         if (active == s_work_status) muse_work_status_tick();
 #endif
         bool bench = muse_home_bench_shown();   /* the "Bench" mark takes their place */
@@ -6043,6 +6067,9 @@ void muse_ui_goto(const char *page)
     } else {
         lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
     }
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    work_status_sync_active(!strcmp(page, "work_status") ? s_work_status : NULL);
+#endif
     s_shown_page = -1;
     s_next_settings_tick = 0;
 }

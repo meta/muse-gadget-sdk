@@ -34,6 +34,16 @@ typedef int lv_obj_t;
 #define portEXIT_CRITICAL(p) ((void)(p))
 static int64_t now;
 static int64_t esp_timer_get_time(void) { return now; }
+#define CONFIG_MUSE_VOICE_SESSION 1
+static int pull_calls;
+static bool pull_result = true;
+static char pull_last[256];
+static bool muse_chat_silent_status_turn(const char *text) {
+    pull_calls++;
+    strncpy(pull_last, text, sizeof(pull_last) - 1);
+    pull_last[sizeof(pull_last) - 1] = '\0';
+    return pull_result;
+}
 ''' + model + r'''
 #define CONFIG_MUSE_PAM_WORK_STATUS 1
 static uint32_t live_session;
@@ -131,6 +141,11 @@ int main(void) {
     assert(s_snapshot.count == 1 && !strcmp(s_snapshot.item[0].title, "Live"));
     cJSON_Delete(result);
     cJSON_Delete(params);
+    assert(!muse_work_status_request_refresh(true, false, false));
+    assert(pull_calls == 0);
+    muse_work_status_forget();
+    assert(muse_work_status_request_refresh(false, false, false));
+    assert(pull_calls == 1);
     return 0;
 }
 '''
@@ -167,6 +182,16 @@ static int64_t esp_timer_get_time(void) { return now; }
 static time_t clock_seconds;
 static time_t fake_time(time_t *p) { if (p) *p = clock_seconds; return clock_seconds; }
 #define time fake_time
+#define CONFIG_MUSE_VOICE_SESSION 1
+static int pull_calls;
+static bool pull_result = true;
+static char pull_last[256];
+static bool muse_chat_silent_status_turn(const char *text) {
+    pull_calls++;
+    strncpy(pull_last, text, sizeof(pull_last) - 1);
+    pull_last[sizeof(pull_last) - 1] = '\0';
+    return pull_result;
+}
 typedef int lv_font_t;
 static const lv_font_t lv_font_montserrat_16 = 16, lv_font_montserrat_20 = 20;
 typedef struct obj {
@@ -305,6 +330,168 @@ int main(void) {
             self.assertEqual(result.returncode, 0, result.stderr)
             result = subprocess.run([str(path / "status-ui")], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_pull_on_open_debounce_guards_and_edge_trigger(self):
+        source = (ROOT / "components/muse/muse_work_status.c").read_text()
+        model = source[source.index("#define WORK_MAX"):source.index("static lv_obj_t *label")]
+        ui = (ROOT / "components/muse/muse_ui.c").read_text()
+        sync_start = ui.index("static void work_status_sync_active(")
+        sync_fn = ui[sync_start:ui.index("#endif\n\nstatic void update_chrome(", sync_start)]
+        code = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include "cJSON.h"
+typedef int portMUX_TYPE;
+typedef int lv_obj_t;
+#define portMUX_INITIALIZER_UNLOCKED 0
+#define portENTER_CRITICAL(p) ((void)(p))
+#define portEXIT_CRITICAL(p) ((void)(p))
+#define CONFIG_MUSE_PAM_WORK_STATUS 1
+#define CONFIG_MUSE_VOICE_SESSION 1
+#define CONFIG_MUSE_GADGET_BLE_LIVE_CALL 0
+#define CONFIG_MUSE_VOICE_NOTE_TOGGLE 0
+#define MUSE_MODE_IDLE 0
+#define MUSE_MODE_LISTENING 1
+static int64_t now;
+static int64_t esp_timer_get_time(void) { return now; }
+static int pull_calls;
+static bool pull_result = true;
+static char pull_last[256];
+static bool muse_chat_silent_status_turn(const char *text) {
+    pull_calls++;
+    strncpy(pull_last, text, sizeof(pull_last) - 1);
+    pull_last[sizeof(pull_last) - 1] = '\0';
+    return pull_result;
+}
+''' + model + r'''
+static lv_obj_t fake_face, fake_work;
+static lv_obj_t *s_work_status = &fake_work;
+static bool s_work_status_active;
+static bool g_locked, g_locked_face, g_covering, g_in_call, g_holding, g_touch_down;
+static bool s_touch_talk_down;
+static int g_mode = MUSE_MODE_IDLE;
+static bool muse_passcode_locked(void) { return g_locked; }
+static bool muse_passcode_ui_locked_face(void) { return g_locked_face; }
+static bool muse_passcode_ui_covering(void) { return g_covering; }
+static bool muse_voice_in_call(void) { return g_in_call; }
+static bool muse_home_holding(void) { return g_holding; }
+static int muse_state_mode(float *s) { (void)s; return g_mode; }
+''' + sync_fn + r'''
+int main(void) {
+    (void)s_title; (void)s_dot; (void)s_stale; (void)s_age; (void)s_stale_visible; (void)s_dot_color;
+    (void)work_stale; (void)work_has_recolor; (void)work_age;
+    const char *magic =
+        "[Wave Charm status pull] Status screen opened. "
+        "Refresh the work grid now via pam.work_status, then reply with one short line.";
+    /* Boot on face: never triggers. */
+    now = 5000000;
+    work_status_sync_active(&fake_face);
+    assert(pull_calls == 0);
+    /* First enter (even <60 s after boot): fires once with exact magic message. */
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 1 && !strcmp(pull_last, magic));
+    /* Staying on the tile past 60 s: does not re-fire on ticks. */
+    now += 120000000;
+    work_status_sync_active(&fake_work);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 1);
+    /* Leave and re-enter within 60 s: debounced. */
+    now = 5000000 + 59999999;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 1);
+    /* Exactly 60 s later: fires again. */
+    now = 5000000 + 60000000;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 2);
+    /* Fresh snapshot (<60 s old) suppresses request. */
+    now = 200000000;
+    assert(muse_work_status_receive("[]", muse_work_status_epoch()));
+    now = 259999999;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 2);
+    now = 260000000;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 3);
+    /* Guards skip without consuming debounce. */
+    now = 400000000;
+    g_locked = true;
+    assert(!muse_work_status_request_refresh(true, false, false));
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 3);
+    g_locked = false;
+    g_locked_face = true;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 3);
+    g_locked_face = false;
+    g_covering = true;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 3);
+    g_covering = false;
+    g_in_call = true;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 3);
+    g_in_call = false;
+    g_holding = true;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 3);
+    g_holding = false;
+    s_touch_talk_down = true;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 3);
+    s_touch_talk_down = false;
+    g_mode = MUSE_MODE_LISTENING;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 3);
+    g_mode = MUSE_MODE_IDLE;
+    /* Offline / active-turn refusal does not burn debounce; next open retries. */
+    muse_work_status_forget();
+    pull_result = false;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 4 && !s_pull_sent);
+    pull_result = true;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 5 && s_pull_sent && s_last_pull_us == now);
+    /* Forget clears debounce. */
+    muse_work_status_forget();
+    now += 1000;
+    work_status_sync_active(&fake_face);
+    work_status_sync_active(&fake_work);
+    assert(pull_calls == 6);
+    /* Quiet unused test variable warning. */
+    (void)g_touch_down;
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "status-pull.c").write_text(code)
+            result = subprocess.run(
+                [*shlex.split(os.environ.get("CC", "cc")), "-std=gnu11", "-Wall", "-Wextra", "-Werror",
+                 "-I", str(ROOT / "tests/link_fakes"), str(path / "status-pull.c"),
+                 str(ROOT / "tests/link_fakes/cJSON.c"), "-o", str(path / "status-pull")],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            result = subprocess.run([str(path / "status-pull")], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        # Verify muse_ui_goto path syncs active state for work_status and leaving pages.
+        goto = ui[ui.index("void muse_ui_goto("):ui.index("bool muse_ui_has_hold_region(")]
+        self.assertIn('work_status_sync_active(!strcmp(page, "work_status") ? s_work_status : NULL);', goto)
 
 
 if __name__ == "__main__":

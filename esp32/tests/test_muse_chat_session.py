@@ -89,6 +89,9 @@ static pending_t s_pending;
 static review_watch_t s_review_watch;
 static char s_sub_sid[MUSE_CHAT_SESSION_MAX + 1];
 #endif
+#if CONFIG_MUSE_PAM_WORK_STATUS
+static std::atomic<bool> s_turn_active{false};
+#endif
 static std::atomic<bool> s_incoming{false};
 static std::atomic<bool> s_incoming_used{true};
 static char s_reply_shown[EV_TEXT];
@@ -2762,6 +2765,103 @@ int main(int argc, char **argv) {
     case 20: review_keeps_caption_pace(); break;
     case 35: detach_notice_keeps_the_review(); break;
 #endif
+#if CONFIG_MUSE_LATEST_REPLY && CONFIG_MUSE_PAM_WORK_STATUS
+    case 217: {
+        const char *magic =
+            "[Wave Charm status pull] Status screen opened. "
+            "Refresh the work grid now via pam.work_status, then reply with one short line.";
+        assert(muse_review_init() == 0);
+        s_turn.texts = static_cast<char *>(calloc(MAX_MSGS, TEXT_MAX));
+        assert(s_turn.texts);
+        review_watch_clear();
+        pending_clear();
+        strlcpy(s_sub_sid, "main", sizeof(s_sub_sid));
+        /* Seed Latest Reply with a Charm-asked answer. */
+        begin(false);
+        event("message.assistant", "charm-m1", "note", "Charm answer");
+        assert(!strcmp(reviewed(), "Charm answer"));
+        review_watch_clear();
+        pending_clear();
+        captions = console_events = done_events = fail_events = 0;
+        console_finals = 0;
+        muse_options_clear();
+        /* Fire a silent status pull turn. */
+        chat_body[0] = '\0';
+        text_begin(magic, true);
+        assert(s_turn.phase == P_WAIT_REPLY && s_turn.text && s_turn.silent_status);
+        assert(s_turn_active.load());
+        assert(console_events == 0);
+        cJSON *sent = cJSON_Parse(chat_body);
+        assert(sent);
+        assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(sent, "message")), magic));
+        assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(sent, "output_modality")), "text"));
+        assert(!cJSON_GetObjectItem(sent, "device"));
+        cJSON_Delete(sent);
+        /* Ack must NOT record the request in review_watch. */
+        cJSON *ack = cJSON_Parse(R"({"message_id":"status-req"})");
+        take_ack(ack);
+        cJSON_Delete(ack);
+        for (int i = 0; i < REVIEW_WATCH_REQS; i++) {
+            assert(!s_review_watch.reqs[i].armed_us);
+        }
+        /* Stream reply + widget + done + assistant row. */
+        muse_tts_set_provider(&fake_tts);
+        tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
+        event("delta.message_start", "status-r1", "status-req");
+        event("delta.text_append", "status-r1", "", "Refreshed grid.");
+        event("delta.message_done", "status-r1");
+        cJSON *widget_row = cJSON_Parse(
+            R"({"type":"event","event":"message.assistant","payload":{"message_id":"status-r1","reply_to_message_id":"status-req","display_text":"Refreshed grid.","widgets":[{"kind":"option","widget_id":"w1","data":{"options":["A","B"]}}]}})");
+        on_event(widget_row);
+        cJSON_Delete(widget_row);
+        muse_options_t q;
+        assert(!muse_options_snapshot(&q));
+        start_tts();
+        assert(tts_starts == 0);
+        muse_tts_set_provider(nullptr);
+        assert(captions == 0 && console_events == 0 && console_finals == 0);
+        assert(!strcmp(reviewed(), "Charm answer"));
+        for (int i = 0; i < REVIEW_WATCH_MSGS; i++) {
+            assert(!s_review_watch.msgs[i].armed_us);
+        }
+        /* Status busy + settle must NOT arm pending/incoming replay or emit console/voice events. */
+        s_turn.agent_busy = true;
+        s_turn.msgs[0].tts = TTS_FINISHED;
+        clock_us += TEXT_BUSY_HOLD_US + SETTLE_US + 1;
+        check_turn();
+        assert(s_turn.phase == P_IDLE && !s_pending.active);
+        assert(captions == 0 && console_events == 0 && done_events == 0 && fail_events == 0);
+        /* Late follow-up row parented to status-req must NOT enter Latest Reply or incoming queue. */
+        s_incoming = false;
+        event("message.assistant", "status-late", "status-req", "Late status line");
+        assert(!s_incoming && !s_pending.replies);
+        assert(!strcmp(reviewed(), "Charm answer"));
+        /* Silent failure produces no console or voice error. */
+        text_begin(magic, true);
+        turn_fail("LOST CONNECTION TO MUSE");
+        assert(console_events == 0);
+        /* Subsequent normal typed turn still stores reply, records watch, and prints console. */
+        text_begin("Normal question");
+        assert(s_turn.text && !s_turn.silent_status);
+        ack = cJSON_Parse(R"({"message_id":"normal-req"})");
+        take_ack(ack);
+        cJSON_Delete(ack);
+        event("message.assistant", "normal-r1", "normal-req", "Normal answer");
+        assert(!strcmp(reviewed(), "Normal answer"));
+        assert(console_events > 0);
+        bool saw_req = false, saw_msg = false;
+        for (int i = 0; i < REVIEW_WATCH_REQS; i++) {
+            if (!strcmp(s_review_watch.reqs[i].user_ids[0], "normal-req")) saw_req = true;
+        }
+        for (int i = 0; i < REVIEW_WATCH_MSGS; i++) {
+            if (!strcmp(s_review_watch.msgs[i].id, "normal-r1") && s_review_watch.msgs[i].stored) saw_msg = true;
+        }
+        assert(saw_req && saw_msg);
+        free(s_turn.texts);
+        s_turn.texts = nullptr;
+        break;
+    }
+#endif
     default: return 2;
     }
 }
@@ -2803,10 +2903,14 @@ int main(int argc, char **argv) {
              str(out / 'session.cpp'), str(out / 'options.o'), str(out / 'options-json.o'), str(out / 'cjson.o'), str(out / 'review.o'), '-o', str(out / 'session-watcher')],
         ]
         latest = [flag.replace('CONFIG_MUSE_BOARD_SENSECAP_WATCHER', 'CONFIG_MUSE_LATEST_REPLY') for flag in watcher]
+        pam = [*latest, '-DCONFIG_MUSE_PAM_WORK_STATUS=1']
         commands += [
             [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', *flags, *latest,
              str(out / 'session.cpp'), str(out / 'options.o'), str(out / 'options-json.o'),
              str(out / 'cjson.o'), str(out / 'review.o'), '-o', str(out / 'session-latest')],
+            [*shlex.split(os.environ.get('CXX', 'c++')), '-std=gnu++17', *flags, *pam,
+             str(out / 'session.cpp'), str(out / 'options.o'), str(out / 'options-json.o'),
+             str(out / 'cjson.o'), str(out / 'review.o'), '-o', str(out / 'session-pam')],
         ]
         for command in commands:
             result = subprocess.run(command, capture_output=True, text=True)
@@ -2815,6 +2919,7 @@ int main(int argc, char **argv) {
         cls.binary = out / 'session'
         cls.watcher_binary = out / 'session-watcher'
         cls.latest_binary = out / 'session-latest'
+        cls.pam_binary = out / 'session-pam'
         cls.asan_binary = out / 'session-asan'
 
     def run_case(self, case, watcher=False, asan=False, latest=False):
@@ -3272,6 +3377,17 @@ int main(int argc, char **argv) {
             with self.subTest(case=case):
                 result = subprocess.run([str(self.binary.parent / 'session-latest'), str(case)], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_silent_status_pull_turn_does_not_touch_latest_reply_watch_or_console(self):
+        result = subprocess.run([str(self.pam_binary), '217'], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        src = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
+        cmd = src[src.index('case CMD_SILENT_STATUS:'):src.index('case CMD_TEXT_CANCEL:')]
+        self.assertIn('s_turn.phase == P_IDLE && !call_busy() && !muse_passcode_locked() && muse_chat_ready()', cmd)
+        fn = src[src.index('extern "C" bool muse_chat_silent_status_turn('):src.index('extern "C" void muse_chat_text_cancel(')]
+        self.assertIn('xQueueSend(s_cmds, &cmd, 0)', fn)
+        self.assertIn('s_turn_active.load()', fn)
+        self.assertNotIn('offline', fn)
 
 
 class ChatSessionWebSocket(unittest.TestCase):
