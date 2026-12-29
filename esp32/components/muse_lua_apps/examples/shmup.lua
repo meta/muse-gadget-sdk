@@ -18,16 +18,24 @@ local score, lives, frame, alive, invuln = 0, 3, 0, true, 0
 local power, power_until = nil, 0      -- "S"|"W"|"H", frame it expires
 local drop_cycle, spawn_at = 0, 30
 local touch = nil
+local best = 0
 
 local function clamp(v, a, b) return math.max(a, math.min(b, v)) end
 local function rnd(n) return g.sys_random() % n end
+local beep_cache = {}
 local function beep(freq, ms)
-  local parts = {}
-  for i = 1, ms * 16 do
-    local v = math.floor(7000 * math.sin(i * 2 * math.pi * freq / 16000))
-    parts[#parts + 1] = string.char(v & 0xFF, (v >> 8) & 0xFF)
+  local key = freq .. "/" .. ms
+  local pcm = beep_cache[key]
+  if not pcm then
+    local parts = {}
+    for i = 1, ms * 16 do
+      local v = math.floor(7000 * math.sin(i * 2 * math.pi * freq / 16000))
+      parts[#parts + 1] = string.char(v & 0xFF, (v >> 8) & 0xFF)
+    end
+    pcm = table.concat(parts)
+    beep_cache[key] = pcm
   end
-  g.snd_play(table.concat(parts))
+  g.snd_play(pcm)
 end
 local function reset()
   px, py, aim, score, lives, frame, alive, invuln = 240, 400, 0, 0, 3, 0, true, 0
@@ -67,8 +75,10 @@ local function hurt()
   beep(140, 250)
   if lives <= 0 then
     alive = false
-    local best = tonumber(g.state_load("shmup_best") or "") or 0
-    if score > best then g.state_save("shmup_best", tostring(score)) end
+    if score > best then
+      best = score
+      g.state_save("shmup_best", tostring(score))
+    end
     g.sys_log("shmup: game over score=" .. score)
   end
 end
@@ -172,13 +182,13 @@ end
 local function ship(x, y, color, up)
   local s = up and 1 or -1
   g.cv_triangle(canvas, x, y - 18 * s, x - 15, y + 13 * s, x + 15, y + 13 * s, color)
-  g.cv_rect(canvas, x - 3, y - 4 * s, 6, 10, 3, 0xD8D5CC)
+  g.cv_rect(canvas, x - 3, y - 4 * s, 6, 10, 0, 0xD8D5CC)
 end
 local function draw()
   g.cv_fill(canvas, 0x0C0E18)
   for _, s in ipairs(stars) do g.cv_rect(canvas, s[1], s[2], 2, 2, 0, 0x565E7A) end
   for _, d in ipairs(drops) do
-    g.cv_rect(canvas, d.x - 13, d.y - 13, 26, 26, 8, 0xE8C84A)
+    g.cv_rect(canvas, d.x - 13, d.y - 13, 26, 26, 0, 0xE8C84A)
     g.cv_text(canvas, d.x - 13, d.y - 9, 26, g.FONT_14, 0x121214,
       g.TEXT_ALIGN_CENTER, d.kind)
   end
@@ -192,7 +202,7 @@ local function draw()
   end
   for _, b in ipairs(bullets) do
     g.cv_rect(canvas, math.floor(b.x) - b.r, math.floor(b.y) - b.r,
-      b.r * 2, b.r * 2, b.r, b.foe and 0xE85A4A or 0xF2D98C)
+      b.r * 2, b.r * 2, 0, b.foe and 0xE85A4A or 0xF2D98C)
   end
   if alive and (invuln == 0 or frame % 6 < 3) then
     if power == "W" then
@@ -219,7 +229,6 @@ local function draw()
       "no IMU: drag to move")
   end
   if not alive then
-    local best = tonumber(g.state_load("shmup_best") or "") or 0
     g.cv_text(canvas, 0, 200, W, g.FONT_28, 0xE85A4A, g.TEXT_ALIGN_CENTER,
       "GAME OVER")
     g.cv_text(canvas, 0, 244, W, g.FONT_20, 0xD8D5CC, g.TEXT_ALIGN_CENTER,
@@ -238,11 +247,22 @@ function on_start()
   g.sys_frame_rate(20)
   dev = g.dev_find("orientation")
   if dev >= 0 then g.dev_open(dev, 20) end
+  best = tonumber(g.state_load("shmup_best") or "") or 0
   reset()
   g.sys_log("shmup: started imu=" .. dev)
 end
+local last_ms = nil
 function on_frame()
-  if alive then step() end
+  local now = g.sys_millis()
+  if not last_ms then last_ms = now end
+  local steps = math.floor((now - last_ms) / 50)
+  if steps > 4 then steps = 4 end
+  if steps > 0 then last_ms = last_ms + steps * 50 end
+  if now - last_ms > 200 then last_ms = now end  -- drop backlog
+  if alive then
+    if steps == 0 then steps = 1 end
+    for _ = 1, steps do if alive then step() end end
+  end
   draw()
 end
 function on_event(ev, a, b)
@@ -258,7 +278,7 @@ function on_event(ev, a, b)
     g.sys_log("shmup: recalibrated")
   elseif ev == g.EV_TOUCH_DOWN then
     touch = {a, b}
-    if not alive then reset() end
+    if not alive then reset(); last_ms = nil end
   elseif ev == g.EV_TOUCH_MOVE and touch and dev < 0 then
     px, py = clamp(a, 26, W - 26), clamp(b - 40, 90, H - 30)
   elseif ev == g.EV_TOUCH_UP then
