@@ -39,6 +39,8 @@ bool muse_session_call_send(int64_t id, const uint8_t *data, size_t len, bool en
 void muse_session_call_reset(int64_t id);
 /* Connects if need be (blocking); false if Muse can't be reached. */
 bool muse_session_call_connect(void);
+/* True while Wi-Fi has a link/IP (used to distinguish reconnecting from offline). */
+bool muse_session_call_wifi_up(void);
 /* Any task: wakes the session task to look at the call's commands. */
 void muse_session_call_wake(void);
 /* With CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER: registers the device on the call's connection for the start gen

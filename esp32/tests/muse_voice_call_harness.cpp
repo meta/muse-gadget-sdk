@@ -140,7 +140,8 @@ int64_t esp_timer_get_time(void)
 
 /* ---- The rest of Muse ---- */
 
-static bool s_configured = true, s_reachable = true;
+static bool s_configured = true, s_reachable = true, s_wifi_up = true;
+static int s_connect_calls;        /* times muse_session_call_connect() was called */
 static bool s_end_on_connect;      /* the voice task hangs up while the session connects */
 static bool s_quit_on_connect;     /* another task quits while the session connects... */
 static bool s_quit_on_save;        /* ...or while the platform saves a call's record... */
@@ -265,6 +266,7 @@ void muse_session_call_reset(int64_t id)
 
 bool muse_session_call_connect(void)
 {
+    s_connect_calls++;
     if (s_end_on_connect) {
         muse_voice_call_end();
     }
@@ -276,6 +278,11 @@ bool muse_session_call_connect(void)
         s_connected = true;
     }
     return s_reachable;
+}
+
+bool muse_session_call_wifi_up(void)
+{
+    return s_wifi_up;
 }
 
 void muse_session_call_wake(void)
@@ -598,7 +605,8 @@ static void reset_world(void)
     s_ops.clear();
     s_open.clear();
     s_send_fails = s_open_fails = false;
-    s_reachable = s_configured = s_connected = true;
+    s_reachable = s_configured = s_connected = s_wifi_up = true;
+    s_connect_calls = 0;
     s_end_on_connect = s_quit_on_connect = s_quit_on_save = s_end_on_save = false;
     s_quit_after_sends = s_quit_on_receive = -1;
     s_registers = false;
@@ -1126,11 +1134,115 @@ static void generations(void)
 static void unreachable(void)
 {
     s_reachable = false;
+    s_wifi_up = false;
     muse_voice_call_start();
     poll();
     char text[96];
     expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
     assert(!strcmp(text, "CAN'T REACH MUSE") && s_ops.empty() && !muse_voice_call_busy());
+}
+
+static void reconnect_wait_then_connect(void)
+{
+    s_reachable = false;
+    s_wifi_up = true;
+    muse_voice_call_start();
+    poll();
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_RECONNECTING, text);
+    assert(!strcmp(text, "Reconnecting to Muse..."));
+    assert(muse_voice_call_busy() && s_ops.empty() && s_connect_calls == 1);
+
+    /* Polling before the 1s retry delay does not hammer connect or fail. */
+    s_now += 500000;
+    poll();
+    assert(s_connect_calls == 1 && next_event(text, sizeof(text)) == MUSE_VOICE_CALL_EV_NONE);
+
+    /* After 1s, retries once more (still unreachable -> next wait is 2s). */
+    s_now += 500000;
+    poll();
+    assert(s_connect_calls == 2 && muse_voice_call_busy());
+    assert(next_event(text, sizeof(text)) == MUSE_VOICE_CALL_EV_NONE);
+
+    /* Before 2s elapses, still waiting. */
+    s_now += 1500000;
+    poll();
+    assert(s_connect_calls == 2);
+
+    /* Session comes back -> connects and opens the call on the next retry. */
+    s_reachable = true;
+    s_now += 500000;
+    poll();
+    assert(s_connect_calls == 3 && !s_ops.empty() && s_ops[0].op == "media");
+    int64_t id = s_ops[0].id;
+    head(id, 200);
+    char ev[512];
+    snprintf(ev, sizeof(ev), SESSION_EVENT, call_id_of(id).c_str());
+    line(id, ev);
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_READY);
+    muse_voice_call_end();
+    serve_ending(id);
+    expect_event(MUSE_VOICE_CALL_EV_ENDED);
+}
+
+static void reconnect_wait_cancel_immediate(void)
+{
+    s_reachable = false;
+    s_wifi_up = true;
+    muse_voice_call_start();
+    poll();
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_RECONNECTING, text);
+    assert(muse_voice_call_busy() && s_connect_calls == 1);
+
+    /* Hanging up during the wait ends immediately without waiting for retry or timeout. */
+    muse_voice_call_end();
+    poll();
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(local_hangup && s_ops.empty() && !muse_voice_call_busy() && s_connect_calls == 1);
+}
+
+static void reconnect_wait_timeout(void)
+{
+    s_reachable = false;
+    s_wifi_up = true;
+    int64_t start = s_now;
+    muse_voice_call_start();
+    poll();
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_RECONNECTING, text);
+    assert(s_connect_calls == 1 && muse_voice_call_busy());
+
+    /* Advance in 100ms steps up to just before the 75s bound: never ends early. */
+    while (s_now - start < 74900000) {
+        s_now += 100000;
+        poll();
+        assert(muse_voice_call_busy());
+        assert(next_event(text, sizeof(text)) == MUSE_VOICE_CALL_EV_NONE);
+    }
+    /* Retry cadence is bounded (1s, 2s, 4s... capped at 4s -> ~20 calls in 75s, not 750). */
+    assert(s_connect_calls >= 18 && s_connect_calls <= 22);
+
+    /* Crossing the 75s bound emits CAN'T REACH MUSE once and leaves idle. */
+    while (muse_voice_call_busy() && s_now - start < 80000000) {
+        s_now += 100000;
+        poll();
+    }
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "CAN'T REACH MUSE") && !muse_voice_call_busy() && s_ops.empty());
+}
+
+static void reconnect_wait_unconfigured_fails_fast(void)
+{
+    s_configured = false;
+    s_wifi_up = true;
+    s_reachable = false;
+    muse_voice_call_start();
+    poll();
+    char text[96];
+    expect_event(MUSE_VOICE_CALL_EV_ENDED, text);
+    assert(!strcmp(text, "MUSE NOT SET UP") && s_ops.empty() && !muse_voice_call_busy());
 }
 
 static void hang_up_before_start(void)
@@ -4514,7 +4626,9 @@ int main(int argc, char **argv)
                                     device_barge_in_hold_stale_stop, device_barge_in_hold_unnamed,
                                     ptt_input_suppressed, ptt_input_suppressed_other,
                                     hands_free_input_suppressed, ptt_gate_dropped, suppressed_turns,
-                                    suppressed_before_turn, ptt_stale_say_again, suppressed_flood_keeps_alias };
+                                    suppressed_before_turn, ptt_stale_say_again, suppressed_flood_keeps_alias,
+                                    reconnect_wait_then_connect, reconnect_wait_cancel_immediate,
+                                    reconnect_wait_timeout, reconnect_wait_unconfigured_fails_fast };
     int which = atoi(argv[1]);
     if (which < 0 || which >= (int)(sizeof(cases) / sizeof(cases[0]))) {
         return 2;

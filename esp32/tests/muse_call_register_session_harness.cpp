@@ -19,6 +19,7 @@
  * disconnect(), the inbound stream dispatch, on_chat_ack(), the cr_* glue and muse_session_call_register(), against a
  * fake Noise session and a fake Muse. One mode per argument. */
 
+#include <atomic>
 #include <cassert>
 #include <cstdarg>
 #include <cstdint>
@@ -166,6 +167,9 @@ struct conn_t {
 };
 static conn_t s_conn;
 static bool s_connected;
+static std::atomic<bool> s_connected_pub{false};
+static bool muse_wifi_connected(void) { return true; }
+static void ws_send_close(esp_tls_t *) {}
 static struct { char vm_id[48]; } s_vm = { "vm-test" };
 static char s_host[64] = "muse.example.test";   /* the session's server */
 

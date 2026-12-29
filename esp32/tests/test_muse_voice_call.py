@@ -431,7 +431,9 @@ class VoiceCallSession(unittest.TestCase):
              'quit_mid_append', 'device_barge_in_hold_then_stop', 'device_barge_in_hold_stale_stop',
              'device_barge_in_hold_unnamed', 'ptt_input_suppressed', 'ptt_input_suppressed_other',
              'hands_free_input_suppressed', 'ptt_gate_dropped', 'suppressed_turns',
-             'suppressed_before_turn', 'ptt_stale_say_again', 'suppressed_flood_keeps_alias']
+             'suppressed_before_turn', 'ptt_stale_say_again', 'suppressed_flood_keeps_alias',
+             'reconnect_wait_then_connect', 'reconnect_wait_cancel_immediate',
+             'reconnect_wait_timeout', 'reconnect_wait_unconfigured_fails_fast']
 
     INC = ['-I', str(FAKES), '-I', str(TESTS), '-I', str(MUSE)]
 
@@ -994,6 +996,18 @@ class VoiceCallSession(unittest.TestCase):
 
     def test_unreachable(self):
         self.run_case('unreachable')
+
+    def test_reconnect_wait_then_connect(self):
+        self.run_case('reconnect_wait_then_connect')
+
+    def test_reconnect_wait_cancel_immediate(self):
+        self.run_case('reconnect_wait_cancel_immediate')
+
+    def test_reconnect_wait_timeout(self):
+        self.run_case('reconnect_wait_timeout')
+
+    def test_reconnect_wait_unconfigured_fails_fast(self):
+        self.run_case('reconnect_wait_unconfigured_fails_fast')
 
     def test_hang_up_before_start(self):
         self.run_case('hang_up_before_start')

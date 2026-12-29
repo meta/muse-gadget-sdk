@@ -85,6 +85,8 @@ static TaskHandle_t s_task = nullptr;
 static volatile bool s_running = false;
 static char s_vm_id[128];
 static char *s_auth_token = nullptr;
+static uint32_t s_failed_attempts = 0;
+static const char *s_last_attempt_failure = "";
 static void store_wifi_ssid(const char *) {}
 static size_t test_strlcpy(char *dst, const char *src, size_t cap) {
     size_t n = strlen(src);

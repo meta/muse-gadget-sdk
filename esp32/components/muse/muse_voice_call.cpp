@@ -97,6 +97,9 @@ static const char *TAG = "muse_call";
 #define CLEANUP_RETRY_US (5 * 1000000LL)       /* between tries */
 #define CLEANUP_IDLE_US (1000000LL)            /* not connected: look again after this */
 #define CLEANUP_KEEP_US (10 * 60 * 1000000LL)  /* then it's dropped, tried or not */
+#define CONNECT_WAIT_US (75 * 1000000LL)       /* bounded wait while Wi-Fi is up and Muse is reconnecting */
+#define CONNECT_RETRY_MIN_US (1000000LL)       /* first retry wait while reconnecting */
+#define CONNECT_RETRY_MAX_US (4000000LL)       /* capped retry wait so recovery feels immediate */
 #define MIC_PIECE 320
 #define QUIET_STEP_US (1000000LL * MIC_PIECE / MUSE_VC_MIC_RATE)   /* one piece of quiet: 20 ms */
 #define LINES_PER_POLL 8
@@ -177,6 +180,11 @@ EXT_RAM_BSS_ATTR static muse_vc_call_t s_call;
 static muse_vc_turns_t *s_turns;     /* the call's turn table, in PSRAM */
 static uint32_t s_call_gen;          /* the generation s_call belongs to */
 static uint32_t s_pending_gen;       /* a start waiting for the session (or the last call) */
+static uint32_t s_connect_wait_gen;  /* pending start currently waiting to reconnect */
+static int64_t s_connect_wait_since_us;
+static int64_t s_connect_next_us;
+static int64_t s_connect_retry_us;
+static bool s_connect_reconnecting;
 static int64_t s_media_id, s_end_id;
 static uint32_t s_acts;              /* actions waiting for the next poll */
 static int64_t s_stop_drain_until;   /* accepted playback, independent of the closed media stream */
@@ -1487,6 +1495,15 @@ static bool pump_mic(int64_t now)
 
 /* ---- Starting ---- */
 
+static void clear_connect_wait(void)
+{
+    s_connect_wait_gen = 0;
+    s_connect_wait_since_us = 0;
+    s_connect_next_us = 0;
+    s_connect_retry_us = 0;
+    s_connect_reconnecting = false;
+}
+
 static bool begin_call(uint32_t gen)
 {
     s_idle_at.store(0);   /* placing a call: not idle until a poll says so */
@@ -1495,9 +1512,46 @@ static bool begin_call(uint32_t gen)
     s_stop_drain_until = 0;
     s_stop_ended = false;
     if (!muse_session_call_connect()) {
-        emit(MUSE_VOICE_CALL_EV_ENDED, muse_chat_configured() ? "CAN'T REACH MUSE" : "MUSE NOT SET UP");
+        if (s_end_gen.load() == gen || s_quit.load()) {
+            /* Hung up, or quit, while the connection was attempted: never place or retry the call. */
+            clear_connect_wait();
+            emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
+            return true;
+        }
+        if (!muse_chat_configured()) {
+            clear_connect_wait();
+            emit(MUSE_VOICE_CALL_EV_ENDED, "MUSE NOT SET UP");
+            return true;
+        }
+        if (!muse_session_call_wifi_up()) {
+            clear_connect_wait();
+            emit(MUSE_VOICE_CALL_EV_ENDED, "CAN'T REACH MUSE");
+            return true;
+        }
+        int64_t now = now_us();
+        if (s_connect_wait_gen != gen) {
+            s_connect_wait_gen = gen;
+            s_connect_wait_since_us = now;
+            s_connect_retry_us = CONNECT_RETRY_MIN_US;
+            s_connect_reconnecting = false;
+        }
+        if (now - s_connect_wait_since_us >= CONNECT_WAIT_US) {
+            clear_connect_wait();
+            emit(MUSE_VOICE_CALL_EV_ENDED, "CAN'T REACH MUSE");
+            return true;
+        }
+        if (!s_connect_reconnecting) {
+            s_connect_reconnecting = true;
+            emit(MUSE_VOICE_CALL_EV_RECONNECTING, "Reconnecting to Muse...");
+        }
+        s_connect_next_us = now + s_connect_retry_us;
+        s_connect_retry_us = s_connect_retry_us * 2 < CONNECT_RETRY_MAX_US
+                                 ? s_connect_retry_us * 2
+                                 : CONNECT_RETRY_MAX_US;
+        s_pending_gen = gen;
         return true;
     }
+    clear_connect_wait();
     if (s_end_gen.load() == gen || s_quit.load()) {
         /* Hung up, or quit, while the connection was made or checked: never place the call. */
         emit(MUSE_VOICE_CALL_EV_ENDED, muse_vc_end_caption(MUSE_VC_END_LOCAL), true);
@@ -1636,6 +1690,7 @@ static void take_commands(int64_t now)
             }
             s_taken_gen = gen;
             s_pending_gen = gen;
+            clear_connect_wait();
             s_ptt = ptt;
             s_st = 0;
             s_talk = false;
@@ -1649,6 +1704,7 @@ static void take_commands(int64_t now)
     uint32_t end = s_end_gen.load();
     if (end && end == s_pending_gen) {
         s_pending_gen = 0;
+        clear_connect_wait();
         end_unplaced(end);
     } else if (end && end == s_call_gen) {
         take(muse_vc_call_hang_up(&s_call, MUSE_VC_END_LOCAL, now));
@@ -1675,6 +1731,7 @@ static bool poll_once(void)
         if (s_pending_gen) {
             uint32_t gen = s_pending_gen;
             s_pending_gen = 0;
+            clear_connect_wait();
             end_unplaced(gen);
         }
         if (s_call.state != MUSE_VC_IDLE) {
@@ -1694,6 +1751,10 @@ static bool poll_once(void)
     }
     cleanup_poll(now);
     if (s_pending_gen && s_call.state == MUSE_VC_IDLE) {
+        if (s_connect_wait_gen == s_pending_gen && now < s_connect_next_us) {
+            publish();
+            return pump_mic(now_us());
+        }
         /* An earlier call still pending cleanup gets one try first: its
          * end-call names its own id, so it can't end the new one. */
         if (s_cleanup.active && s_gate_done != s_pending_gen) {

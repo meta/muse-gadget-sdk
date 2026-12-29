@@ -3387,7 +3387,26 @@ int main(int argc, char **argv) {
         fn = src[src.index('extern "C" bool muse_chat_silent_status_turn('):src.index('extern "C" void muse_chat_text_cancel(')]
         self.assertIn('xQueueSend(s_cmds, &cmd, 0)', fn)
         self.assertIn('s_turn_active.load()', fn)
+        self.assertIn('!s_connected_pub.load()', fn)
         self.assertNotIn('offline', fn)
+
+    def test_silent_status_pull_guarded_when_disconnected_and_yields_to_call(self):
+        src = (ROOT / 'components/muse/muse_chat_session.cpp').read_text()
+        cmd = src[src.index('case CMD_SILENT_STATUS:'):src.index('case CMD_TEXT_CANCEL:')]
+        self.assertIn('if (s_connected && s_turn.phase == P_IDLE && !call_busy()', cmd)
+        fn = src[src.index('extern "C" bool muse_chat_silent_status_turn('):src.index('extern "C" void muse_chat_text_cancel(')]
+        self.assertIn('!s_connected_pub.load()', fn)
+        loop = src[src.index('static void chat_task('):src.index('/* ---- Public API ---- */')]
+        self.assertIn('if (call_busy() && s_turn.phase != P_IDLE && s_turn.silent_status)', loop)
+        self.assertIn('!call_busy() && muse_chat_configured() && now_us() >= s_auto_next_us', loop)
+        wake = src[src.index('case CMD_WAKE:'):src.index('case CMD_INCOMING:')]
+        self.assertIn('s_auto_next_us = 0;', wake)
+        self.assertIn('s_auto_backoff_us = AUTO_RETRY_MIN_US;', wake)
+        disc = src[src.index('static void disconnect(const char *why)'):src.index('static void forget_vm(')]
+        self.assertIn('ws_send_close(s_conn.tls);', disc)
+        nc = (ROOT / 'main/noise_control.cpp').read_text()
+        self.assertIn('ws_send_close(tls);', nc)
+        self.assertIn('WebSocket upgrade VM unreachable', nc)
 
 
 class ChatSessionWebSocket(unittest.TestCase):

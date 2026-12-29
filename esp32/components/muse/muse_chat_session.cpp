@@ -258,6 +258,7 @@ struct conn_t {
 
 static conn_t s_conn;
 static bool s_connected;
+static std::atomic<bool> s_connected_pub{false};   /* cross-task snapshot for silent status guard */
 static muse_account_vm_t s_vm;       /* cached per-VM credentials */
 static bool s_vm_direct;           /* s_vm.vm_token is the device token itself */
 /* How to authenticate on s_vm: a keyed device's VM gets the device-key
@@ -788,6 +789,19 @@ static bool ws_send_ping(esp_tls_t *tls, int64_t by = 0)
     return write_all(tls, frame, sizeof(frame), by);
 }
 
+/* Best-effort RFC 6455 close frame (normal closure, 1000) so the edge/server
+ * releases the session promptly instead of keeping a half-open connection. */
+static void ws_send_close(esp_tls_t *tls)
+{
+    uint8_t frame[8] = { 0x88, 0x82 };
+    uint32_t key = esp_random();
+    memcpy(frame + 2, &key, 4);
+    const uint8_t *mk = reinterpret_cast<const uint8_t *>(&key);
+    frame[6] = 0x03 ^ mk[0];
+    frame[7] = 0xE8 ^ mk[1];
+    (void)write_all(tls, frame, sizeof(frame), now_us() + 250000);
+}
+
 /*
  * Reads one WebSocket frame. With `wait` false, returns -2 at once if nothing
  * is pending. Returns the payload length, -3 for a ping/pong (answered here),
@@ -1254,6 +1268,9 @@ static void disconnect(const char *why)
     muse_options_disconnected();
     s_option_sending = false;
     if (!kNoNet && s_conn.tls) {
+        if (s_connected && muse_wifi_connected()) {
+            ws_send_close(s_conn.tls);
+        }
         ESP_LOGI(TAG, "disconnect: %s", why);
         esp_tls_conn_destroy(s_conn.tls);
     }
@@ -1276,6 +1293,7 @@ static void disconnect(const char *why)
         shrink_line(&s);   /* not held while disconnected */
     }
     s_connected = false;
+    s_connected_pub.store(false);
     muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, nullptr);   /* not known again until the next subscribe */
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
     muse_state_set_activity(MUSE_ACTIVITY_IDLE);
@@ -1600,6 +1618,7 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
     c.next_id = 1;
     c.last_rx_us = c.last_ping_us = c.last_use_us = now_us();
     s_connected = true;
+    s_connected_pub.store(true);
     if (!open_subscription()) {
         strlcpy(err, "Subscribe failed", err_cap);
         return false;
@@ -5091,7 +5110,7 @@ static void handle(const cmd_t &cmd)
         break;
 #if CONFIG_MUSE_PAM_WORK_STATUS
     case CMD_SILENT_STATUS:
-        if (s_turn.phase == P_IDLE && !call_busy() && !muse_passcode_locked() && muse_chat_ready()) {
+        if (s_connected && s_turn.phase == P_IDLE && !call_busy() && !muse_passcode_locked() && muse_chat_ready()) {
 #if CONFIG_MUSE_BOARD_WXM_WG1200
             text_begin(cmd.text, false, true);
 #else
@@ -5106,7 +5125,11 @@ static void handle(const cmd_t &cmd)
             turn_fail("CANCELLED");
         }
         break;
-    case CMD_WAKE:   /* only ends chat_task's resting wait */
+    case CMD_WAKE:   /* only ends chat_task's resting wait, and clears stale retry backoff */
+        if (!s_connected) {
+            s_auto_next_us = 0;
+            s_auto_backoff_us = AUTO_RETRY_MIN_US;
+        }
         break;
 #if CONFIG_MUSE_PHOTO_NOTES
     case CMD_PHOTO:
@@ -5231,6 +5254,11 @@ static void chat_task(void *arg)
                 handle(cmd);
             }
         }
+#if CONFIG_MUSE_PAM_WORK_STATUS
+        if (call_busy() && s_turn.phase != P_IDLE && s_turn.silent_status) {
+            turn_finish();
+        }
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE
         if (!muse_voice_call_poll()) {
             drop_connection("call send failed");
@@ -5245,7 +5273,7 @@ static void chat_task(void *arg)
             if (!muse_wifi_connected()) {
                 s_auto_next_us = 0;
                 s_auto_backoff_us = AUTO_RETRY_MIN_US;
-            } else if (muse_chat_configured() && now_us() >= s_auto_next_us) {
+            } else if (!call_busy() && muse_chat_configured() && now_us() >= s_auto_next_us) {
                 if (ensure_connected()) {
                     s_auto_next_us = INT64_MAX;   /* until it drops */
                     s_auto_backoff_us = AUTO_RETRY_MIN_US;
@@ -5617,6 +5645,11 @@ extern "C" bool muse_session_call_connect(void)
     return ensure_connected();
 }
 
+extern "C" bool muse_session_call_wifi_up(void)
+{
+    return muse_wifi_connected();
+}
+
 extern "C" void muse_session_call_wake(void)
 {
     if (s_cmds) {
@@ -5719,8 +5752,8 @@ extern "C" void muse_chat_ui_text_turn(char *text)
 #if CONFIG_MUSE_PAM_WORK_STATUS
 extern "C" bool muse_chat_silent_status_turn(const char *text)
 {
-    if (!text || !text[0] || !muse_chat_ready() || call_busy() ||
-        muse_passcode_locked() || s_turn_active.load()) {
+    if (!text || !text[0] || !muse_chat_ready() || !s_connected_pub.load() ||
+        call_busy() || muse_passcode_locked() || s_turn_active.load()) {
         return false;
     }
     char *copy = strdup(text);

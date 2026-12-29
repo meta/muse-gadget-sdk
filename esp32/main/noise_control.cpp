@@ -595,6 +595,30 @@ static bool ws_send_ping(esp_tls_t *tls) {
     return write_all(tls, frame, sizeof(frame)) == static_cast<ssize_t>(sizeof(frame));
 }
 
+// Best-effort RFC 6455 close frame (normal closure, 1000) before tearing down
+// TLS on an intentional stop (e.g. Wi-Fi nap), so the edge/server releases the
+// session promptly. Bounded write; ignores s_running because stop sets it.
+static void ws_send_close(esp_tls_t *tls) {
+    uint8_t frame[8] = {0x88, 0x82};
+    uint32_t mask_key = esp_random();
+    memcpy(frame + 2, &mask_key, 4);
+    const uint8_t *mk = reinterpret_cast<const uint8_t *>(&mask_key);
+    frame[6] = 0x03 ^ mk[0];
+    frame[7] = 0xE8 ^ mk[1];
+    size_t off = 0;
+    int64_t deadline = esp_timer_get_time() + 250000;
+    while (off < sizeof(frame) && esp_timer_get_time() < deadline) {
+        ssize_t n = esp_tls_conn_write(tls, frame + off, sizeof(frame) - off);
+        if (n > 0) {
+            off += static_cast<size_t>(n);
+        } else if (n == ESP_TLS_ERR_SSL_WANT_READ || n == ESP_TLS_ERR_SSL_WANT_WRITE) {
+            io_retry_wait();
+        } else {
+            break;
+        }
+    }
+}
+
 // Read a complete WS frame. Returns payload length, -1 on error, 0 on
 // connection close, NOISE_DEVICE_KEY_WS_RECV_CLOSED for a close frame (its code in
 // s_last_close_code), or NOISE_DEVICE_KEY_WS_RECV_TOO_LARGE when the header announces
@@ -3753,6 +3777,8 @@ static session_result_t run_session(stack_monitor_t *stack) {
         // token from fetch_vms — the only thing that can actually fix it.
         note_attempt_failed(upgrade == NOISE_UPGRADE_AUTH_REJECTED
                                 ? "WebSocket upgrade auth rejected"
+                                : upgrade == NOISE_UPGRADE_VM_UNREACHABLE
+                                ? "WebSocket upgrade VM unreachable"
                                 : "WebSocket upgrade failed");
         // The edge has no route to the VM: suspended, most likely, and only
         // a wake brings it back. The app sends one; this session backs off as
@@ -4224,6 +4250,9 @@ static session_result_t run_session(stack_monitor_t *stack) {
         }
     }
 
+    if (announced && !error && !s_running) {
+        ws_send_close(tls);
+    }
     s_connected = false;
     req_end_all();
     noise_tunnel_on_session_down();
@@ -5698,6 +5727,8 @@ static void end_session(bool forget) {
         s_vm_id[0] = '\0';
         drop_auth_token();
     }
+    s_failed_attempts = 0;
+    s_last_attempt_failure = "";
     xSemaphoreGive(s_connect_mutex);
 }
 

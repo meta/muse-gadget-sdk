@@ -2875,6 +2875,9 @@ static void run_call(bool ptt, size_t waking_chunks)
         muse_voice_call_ev_t ev;
         while ((ev = muse_voice_call_event_detail(text, sizeof(text), &local_hangup)) != MUSE_VOICE_CALL_EV_NONE) {
             switch (ev) {
+            case MUSE_VOICE_CALL_EV_RECONNECTING:
+                muse_state_set_caption("Reconnecting to Muse...");
+                break;
             case MUSE_VOICE_CALL_EV_READY:
                 c.live = true;
                 muse_state_set_caption(ptt ? "Hold yellow to talk" : "In a call, press to hang up");
