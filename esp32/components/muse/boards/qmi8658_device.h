@@ -41,10 +41,10 @@ typedef struct {
 } qmi8658_device_cfg_t;
 
 /*
- * At start-up, once the bus is up: checks that a QMI8658 answers (WHO_AM_I)
- * and registers its three devices. The chip stays off until an app opens a
- * device. False, with a log line, if there's no QMI8658 there; boot carries
- * on.
+ * At start-up, once the bus is up: checks that a QMI8658 answers (WHO_AM_I),
+ * switches it off (a restart can leave it sampling) and registers its three
+ * devices. The chip stays off until an app opens a device. False, with a log
+ * line, for a bad cfg or if there's no QMI8658 there; boot carries on.
  */
 bool qmi8658_device_register(const qmi8658_device_cfg_t *cfg);
 
