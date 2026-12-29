@@ -52,12 +52,22 @@
 #define SOUND_MAX_BYTES (16 * 1024 * 1024)  /* guard only: streamed, peak does not grow with the file */
 #define SOUND_RATE 16000                    /* the decoder's output, mono */
 #define SOUND_MAX_S 600                     /* decoded cap; streamed, never resident */
+#define SOUND_MAX_FRAMES ((size_t)SOUND_RATE * SOUND_MAX_S)
 #define SOUND_PATH_MAX 255
-#define SOUND_TIMEOUT_US (90 * 1000000LL)   /* the first segment fetch */
-#define SOUND_ANSWER_US (110 * 1000000LL)   /* queued by then, or not at all: inside timeout_ms (120 s) */
+#define SOUND_TIMEOUT_US (45 * 1000000LL)   /* every fetch before the answer, from when it was asked */
+#define SOUND_ANSWER_US (55 * 1000000LL)    /* queued by then, or not at all: inside timeout_ms (60 s) */
+#define SOUND_SEGMENT_US (45 * 1000000LL)   /* each later segment's fetch */
+#define SOUND_DECODE_US (30 * 1000000LL)    /* each decode */
+#define SOUND_WAIT_US (90 * 1000000LL)      /* for the segment before to finish playing */
 #define SOUND_POLL_MS 20
 #define SOUND_TASK_STACK 6144
 #define SOUND_DECODE_WORKSPACE (64 * 1024)   /* its task, decoder and frame buffers */
+#define SOUND_SEG_FRAMES (SOUND_RATE * 4)   /* a segment: about 4 s at the rate the last decode measured */
+#define SOUND_SEG_CAP (SOUND_RATE * 6)      /* one decode's most */
+#define SOUND_SEG_BYTES_FIRST (16 * 1024)
+#define SOUND_SEG_BYTES_MIN (8 * 1024)
+#define SOUND_SEG_BYTES_MAX (192 * 1024)    /* ~4 s even at 320 kb/s, with headroom */
+_Static_assert(SOUND_SEG_BYTES_MIN > MUSE_CHAT_MP3_HOLD, "every fetch must add to what the decoder holds back");
 
 typedef struct {
     noise_ctrl_session_generation_t generation;
@@ -279,10 +289,13 @@ static void get_range(const job_t *job, const char *url, size_t off, uint8_t *bu
 
 /* True streaming: the file is fetched segment by segment (Range requests no
  * larger than a reply frame), each segment decoded and queued while the
- * previous plays, so neither the whole MP3 nor whole PCM (600 s of it) is ever resident. Peak is one segment of MP3 (<=192 KB) plus two
- * segment PCMs (~128 KB each) plus the decoder workspace. Byte-slice
- * boundaries cost at most one MP3 frame (~26 ms) each: the decoder resyncs
- * to the next frame header.
+ * previous plays, so neither the whole MP3 nor whole PCM (600 s of it) is
+ * ever resident. Peak is one segment of MP3 (<=192 KB) plus two segment PCMs
+ * (6 s, 192 KB at most each) plus the decoder workspace. One decoder runs
+ * through the whole file: what a decode leaves (a frame cut by the
+ * segment's end, its next header, the part past 6 s) goes first in the next
+ * one, its bit reservoir with it, so the segments play as the file would
+ * whole. The rest of a large ID3v2 tag (cover art) is skipped by Range.
  *
  * The first range's Content-Range gives the file's size, which every later
  * range must name, and its ETag, when it had one, which every later reply
@@ -306,6 +319,7 @@ typedef struct {
 static bool fetch_segment(stream_t *s, uint8_t *buf, size_t want, bool first, size_t *got, outcome_t *o)
 {
     size_t chunk = noise_ctrl_req_max_body();
+    int64_t deadline = first ? s->job->asked_us + SOUND_TIMEOUT_US : esp_timer_get_time() + SOUND_SEGMENT_US;
     *got = 0;
     while (*got < want && !s->eof) {
         if (!session_current(s->job)) {
@@ -322,8 +336,6 @@ static bool fetch_segment(stream_t *s, uint8_t *buf, size_t want, bool first, si
         } else if (sub > room) {
             sub = room;
         }
-        int64_t deadline = first ? s->job->asked_us + SOUND_TIMEOUT_US
-                                 : esp_timer_get_time() + 45 * 1000000LL;
         reply_t r;
         get_range(s->job, s->url, s->off, room ? buf + *got : &probe, sub, deadline, &r);
         if (!session_current(s->job)) {
@@ -440,7 +452,8 @@ static cJSON *queued_json(size_t len, int duration_ms, bool truncated)
 }
 
 /* An avatar clip steps aside only when its memory makes a stage fit; the yield
- * then holds through the rest, so playback can't restart under the decoder. */
+ * then holds until the stream ends (avatar_back, once), so playback can't
+ * restart under the next segment's buffers. */
 static void avatar_aside(bool *aside, size_t need)
 {
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
@@ -468,80 +481,115 @@ static void avatar_back(bool aside)
 #endif
 }
 
-#define SOUND_SEG_FRAMES (SOUND_RATE * 4)
-#define SOUND_SEG_CAP (SOUND_RATE * 6)
-#define SOUND_SEG_BYTES_FIRST (16 * 1024)
-#define SOUND_SEG_BYTES_MAX (192 * 1024)   /* ~4 s even at 320 kb/s, with headroom */
+/* The next segment's bytes: about 4 s at the rate the last decode measured. The arguments are 32-bit, as size_t
+ * is on the chip: audio * 64000 passes 2^32 from 67 KB, so the product is 64-bit. */
+static size_t next_segment_bytes(uint32_t audio, uint32_t frames)
+{
+    uint64_t want = (uint64_t)audio * SOUND_SEG_FRAMES / frames;
+    return want < SOUND_SEG_BYTES_MIN ? SOUND_SEG_BYTES_MIN
+         : want > SOUND_SEG_BYTES_MAX ? SOUND_SEG_BYTES_MAX : (size_t)want;
+}
+
+/* The sound's length from its first decode: what that gave, and the rest of the file at the rate it measured.
+ * 64-bit: rest * frames passes 2^32 for a file of 1 MB. */
+static uint64_t estimated_frames(uint32_t frames, uint32_t rest, uint32_t audio)
+{
+    return frames + (uint64_t)rest * frames / audio;
+}
+
+/* 64-bit: frames * 1000 passes 2^32 past 268 s. */
+static int frames_ms(uint32_t frames)
+{
+    return (int)((uint64_t)frames * 1000 / SOUND_RATE);
+}
+
+/* Whether any of the sound is still to fetch or decode. */
+static bool stream_more(const stream_t *s, size_t have, bool junk, size_t total_frames)
+{
+    return !junk && (!s->eof || have) && total_frames < SOUND_MAX_FRAMES;
+}
 
 static void run(job_t *job)
 {
     int64_t t0 = esp_timer_get_time();
     outcome_t o = { 0 };
-    bool aside = false;
+    bool aside = false, busy = true;   /* s_busy is this job's until released, once */
     char *url = vm_file_request_path(job->path);
-    bool ok = url != NULL;
+    muse_chat_mp3_stream_t *dec = url ? muse_chat_mp3_stream_new() : NULL;
+    bool ok = dec != NULL;
     if (!ok) {
         fail(&o, "out_of_memory", "the gadget couldn't allocate the download");
     }
     stream_t s = { .job = job, .url = url };
     size_t total_frames = 0, seg_bytes = SOUND_SEG_BYTES_FIRST, seg_cap = 0;
+    size_t have = 0;   /* bytes at seg the decoder hasn't used: they go first in its next call */
     uint8_t *seg = NULL;
-    bool answered = false, truncated = false;
-    int first_fetch_ms = 0;
-    while (ok && !s.eof && total_frames < (size_t)SOUND_RATE * SOUND_MAX_S) {
-        if (seg_bytes > seg_cap) {
-            avatar_aside(&aside, seg_bytes + SOUND_SEG_CAP * sizeof(int16_t) + SOUND_DECODE_WORKSPACE);
-            uint8_t *fit = heap_caps_realloc(seg, seg_bytes, MALLOC_CAP_SPIRAM);
-            if (!fit) {
-                ESP_LOGW(TAG, "segment buffer: no %u B PSRAM block (free %u, largest %u)", (unsigned)seg_bytes,
-                         (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-                         (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
-                ok = fail(&o, "out_of_memory", "the gadget couldn't allocate the download");
+    bool answered = false, truncated = false, junk = false;
+    int first_fetch_ms = -1;
+    while (ok && stream_more(&s, have, junk, total_frames)) {
+        if (!s.eof && have < seg_bytes) {
+            if (seg_bytes > seg_cap) {
+                avatar_aside(&aside, seg_bytes + SOUND_SEG_CAP * sizeof(int16_t) + SOUND_DECODE_WORKSPACE);
+                uint8_t *fit = heap_caps_realloc(seg, seg_bytes, MALLOC_CAP_SPIRAM);   /* keeps what's held */
+                if (!fit) {
+                    ESP_LOGW(TAG, "segment buffer: no %u B PSRAM block (free %u, largest %u)", (unsigned)seg_bytes,
+                             (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+                    ok = fail(&o, "out_of_memory", "the gadget couldn't allocate the download");
+                    break;
+                }
+                seg = fit;
+                seg_cap = seg_bytes;
+            }
+            size_t got = 0;
+            ok = fetch_segment(&s, seg + have, seg_bytes - have, !answered, &got, &o);
+            if (!ok) {
                 break;
             }
-            seg = fit;
-            seg_cap = seg_bytes;
+            have += got;
+            if (first_fetch_ms < 0) {
+                first_fetch_ms = (int)((esp_timer_get_time() - t0) / 1000);
+            }
+            if (!have) {
+                continue;   /* the end, with nothing held */
+            }
         }
-        size_t got = 0;
-        ok = fetch_segment(&s, seg, seg_bytes, !answered && !total_frames, &got, &o);
-        if (!ok || !got) {
-            break;
-        }
-        if (!answered && !total_frames) {
-            first_fetch_ms = (int)((esp_timer_get_time() - t0) / 1000);
-        }
-        bool seg_trunc = false;
         int16_t *pcm = NULL;
+        muse_chat_mp3_progress_t p;
         avatar_aside(&aside, SOUND_SEG_CAP * sizeof(int16_t) + SOUND_DECODE_WORKSPACE);
-        size_t frames = muse_chat_mp3_decode(seg, got, SOUND_SEG_CAP, &pcm, &seg_trunc,
-                                             esp_timer_get_time() + 30 * 1000000LL);
+        size_t frames = muse_chat_mp3_stream_decode(dec, seg, have, s.eof, SOUND_SEG_CAP, &pcm, &p,
+                                                    esp_timer_get_time() + SOUND_DECODE_US);
         if (!pcm) {
             ok = fail(&o, "out_of_memory", "the gadget couldn't allocate the sound");
             break;
         }
-        if (!frames && !total_frames && s.eof) {
-            free(pcm);
-            ok = fail(&o, "not_mp3", "it couldn't be decoded as MP3: save an MP3 file at 11 kHz or more");
-            break;
+        memmove(seg, seg + p.used, have - p.used);
+        have -= p.used;
+        junk = p.junk;
+        if (junk) {
+            truncated = true;   /* the rest isn't MP3 */
         }
-        /* Size the next segment for ~4 s at this file's measured rate. */
-        if (frames) {
-            size_t want = got * SOUND_SEG_FRAMES / frames;
-            seg_bytes = want < 8192 ? 8192 : want > SOUND_SEG_BYTES_MAX ? SOUND_SEG_BYTES_MAX : want;
-        }
-        if (seg_trunc) {
-            truncated = true;
-        }
-        if (total_frames + frames > (size_t)SOUND_RATE * SOUND_MAX_S) {
-            frames = (size_t)SOUND_RATE * SOUND_MAX_S - total_frames;
-            truncated = true;
+        if (p.skip && s.sized && !have) {
+            /* The rest of an ID3v2 tag (cover art, say): skipped by Range, never fetched. */
+            size_t jump = p.skip < s.total - s.off ? p.skip : s.total - s.off;
+            muse_chat_mp3_stream_skipped(dec, jump);
+            s.off += jump;
+            s.eof = s.off == s.total;
         }
         if (!frames) {
             free(pcm);
+            if (!p.used && (s.eof || have >= seg_bytes)) {
+                break;   /* nothing more of it decodes */
+            }
             continue;
         }
+        seg_bytes = next_segment_bytes((uint32_t)p.audio, (uint32_t)frames);
+        if (total_frames + frames > SOUND_MAX_FRAMES) {
+            frames = SOUND_MAX_FRAMES - total_frames;
+            truncated = true;
+        }
         /* Wait for the previous segment to finish (fetched and decoded meanwhile). */
-        int64_t wait_deadline = esp_timer_get_time() + 90 * 1000000LL;
+        int64_t wait_deadline = esp_timer_get_time() + SOUND_WAIT_US;
         while (answered && muse_voice_clip_pending() && esp_timer_get_time() < wait_deadline) {
             vTaskDelay(pdMS_TO_TICKS(SOUND_POLL_MS));
         }
@@ -555,17 +603,19 @@ static void run(job_t *job)
         size_t answer_bytes = 0;
         int answer_ms = 0;
         if (first) {
-            /* Estimate from the first segment's measured rate and the size
-             * Content-Range named; without a size, only what's fetched.
+            /* Estimate from the first decode's measured rate and the size
+             * Content-Range named; without a size, only what's decoded.
              * The answer is made before queueing: a sound is never queued
              * without its answer. */
             answer_bytes = s.sized ? s.total : s.off;
-            size_t est_frames = s.sized && s.off ? frames * s.total / s.off : frames;
-            if (est_frames > (size_t)SOUND_RATE * SOUND_MAX_S) {
-                est_frames = (size_t)SOUND_RATE * SOUND_MAX_S;
+            uint64_t est = s.sized ? estimated_frames((uint32_t)frames, (uint32_t)(s.total - (s.off - have)),
+                                                      (uint32_t)p.audio)
+                                   : frames;
+            if (est > SOUND_MAX_FRAMES) {
+                est = SOUND_MAX_FRAMES;
                 truncated = true;
             }
-            answer_ms = (int)(est_frames * 1000 / SOUND_RATE);
+            answer_ms = frames_ms((uint32_t)est);
             answer = queued_json(answer_bytes, answer_ms, truncated);
             if (!answer) {
                 free(pcm);
@@ -583,14 +633,13 @@ static void run(job_t *job)
         if (first) {
             ESP_LOGI(TAG, "queued (streaming): %u bytes of MP3 -> ~%d ms of sound (first fetch %d ms)",
                      (unsigned)answer_bytes, answer_ms, first_fetch_ms);
-            avatar_back(aside);
-            aside = false;
             /* Answer now; s_busy stays held until the last segment queues,
              * so a second sound is refused busy instead of overlapping.
-             * A one-segment sound is already done streaming: free it first,
-             * so Muse may ask again the moment it has the answer. */
-            if (s.eof) {
+             * A sound with nothing left to fetch or decode is done: free it
+             * first, so Muse may ask again the moment it has the answer. */
+            if (!stream_more(&s, have, junk, total_frames)) {
                 atomic_store(&s_busy, false);
+                busy = false;
             }
             noise_ctrl_send_command_result(job->generation, job->request_id, answer);
             answered = true;
@@ -598,19 +647,23 @@ static void run(job_t *job)
     }
     free(seg);
     free(url);
+    muse_chat_mp3_stream_free(dec);
+    avatar_back(aside);
+    if (!answered && ok && !total_frames) {
+        ok = s.off == 0 ? fail(&o, "empty", "the file is empty")
+                        : fail(&o, "not_mp3", "it couldn't be decoded as MP3: save an MP3 file at 11 kHz or more");
+    }
     if (!answered) {
-        if (ok && !total_frames) {
-            ok = s.off == 0 ? fail(&o, "empty", "the file is empty")
-                            : fail(&o, "not_mp3", "it couldn't be decoded as MP3: save an MP3 file at 11 kHz or more");
-        }
         ESP_LOGW(TAG, "not played: %s (%u bytes fetched)", o.code, (unsigned)s.off);
-        avatar_back(aside);
-        atomic_store(&s_busy, false);
-        noise_ctrl_send_command_result(job->generation, job->request_id, failure_json(&o));
     } else {
-        ESP_LOGI(TAG, "streamed: %u frames in segments%s", (unsigned)total_frames,
-                 ok ? "" : " (stopped early)");
+        ESP_LOGI(TAG, "streamed: %u frames in segments%s%s", (unsigned)total_frames, ok ? "" : ", stopped early: ",
+                 ok ? "" : o.code);
+    }
+    if (busy) {
         atomic_store(&s_busy, false);
+    }
+    if (!answered) {
+        noise_ctrl_send_command_result(job->generation, job->request_id, failure_json(&o));
     }
     free(job);
 }

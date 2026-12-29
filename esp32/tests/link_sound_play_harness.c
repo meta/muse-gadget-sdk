@@ -17,8 +17,9 @@
 // Drives sound_play.c against a fake daemon on a fake session, a fake clock,
 // decoder and voice task. The file streams in segments (Range requests no
 // larger than a frame the fake session takes, each on the session that
-// asked), decoded and queued a segment at a time; the answer goes after the
-// first segment queues, so a failure after that just stops the stream. A
+// asked), decoded and queued a segment at a time by one decoder that gets
+// every byte once, in order, what it held back first; the answer goes after
+// the first segment queues, so a failure after that just stops the stream. A
 // file of exactly 16 MB passes (cut at 600 s) and a sized one byte more
 // doesn't; a session or owner change drops the work; one worker task, never
 // deleted, does every stream; and every request gets one result, its
@@ -152,6 +153,7 @@ void *heap_caps_malloc(size_t size, int caps) {
 void *heap_caps_realloc(void *ptr, size_t size, int caps) {
     CHECK(caps & MALLOC_CAP_SPIRAM, "the %zu-byte download buffer belongs in PSRAM", size);
     if (g_fail_big) return NULL;
+    if (!ptr) return track(size, true);   // a malloc, failing as one would
     for (size_t i = 0; i < sizeof(g_allocs) / sizeof(g_allocs[0]); i++) {
         if (g_allocs[i].ptr != ptr) continue;
         void *moved = realloc(ptr, size ? size : 1);
@@ -444,12 +446,18 @@ static noise_ctrl_session_generation_t g_result_gen;
 static char g_result_id[64];
 static int g_results;
 static bool g_null_result_ok;   // a result's JSON couldn't be allocated
+static void (*g_on_result)(const char *request_id, cJSON *result);   // takes every result instead, and frees it
 static bool g_probe_busy;       // as the answer goes, ask again: busy, or free (its job can't be allocated)
 static int g_busy_at_answer = -1;
 
 void noise_ctrl_send_command_result(noise_ctrl_session_generation_t session_generation, const char *request_id,
                                     cJSON *result) {
     CHECK(result || g_null_result_ok, "a NULL result is dropped, and Muse waits out timeout_ms");
+    if (g_on_result) {
+        g_results++;
+        g_on_result(request_id, result);
+        return;
+    }
     CHECK(!g_result, "a second result for one request");
     g_results++;
     if (g_probe_busy) {
@@ -471,32 +479,85 @@ void noise_ctrl_send_command_result(noise_ctrl_session_generation_t session_gene
 
 // ---- Fake decoder and voice task ---------------------------------------------
 
-static bool g_not_mp3, g_decode_oom;
+// The file as the decoder sees it: an ID3v2 tag of g_id3 bytes, then frames of g_mp3_frame bytes, each
+// g_mp3_samples samples (1 and 1 by default: a sample a byte). As the real one (muse_chat_mp3_stream_decode), it
+// takes a frame only whole, holds the last g_mp3_hold bytes back unless the file ends there, stops before a frame
+// past max_frames, and skips the tag by its size, saying how much of it is still to come. Not an MP3: nothing
+// decodes, and past 32 KB of it, nothing more will.
+#define JUNK_MAX (32 * 1024)
+static bool g_not_mp3, g_decode_oom, g_stream_oom;
 static void (*g_during_decode)(void);
 static int g_decodes;
-static size_t g_decoded_len, g_decode_buf_size, g_decoded_total;
+static size_t g_decode_buf_size, g_mp3_frame, g_mp3_samples, g_mp3_hold, g_id3;
+static size_t g_stream_pos;   // the file offset of the first byte the decoder hasn't used: each call starts there
+static size_t g_decode_lens[MAX_REQUESTS];
 static int64_t g_decode_deadline;
+static muse_chat_mp3_stream_t *g_stream;
 
-// One sample per byte of the file, at most max_frames: cut when there was more.
-size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, int16_t **pcm, bool *truncated, int64_t deadline_us) {
-    g_decode_deadline = deadline_us;
+muse_chat_mp3_stream_t *muse_chat_mp3_stream_new(void) {
+    CHECK(!g_stream, "one decoder at a time");
+    if (g_stream_oom) return NULL;
+    g_stream = sound_test_malloc(16 * 1024);
+    g_stream_pos = 0;
+    return g_stream;
+}
+
+void muse_chat_mp3_stream_free(muse_chat_mp3_stream_t *stream) {
+    CHECK(stream == g_stream, "freed another decoder");
+    sound_test_free(stream);
+    g_stream = NULL;
+}
+
+void muse_chat_mp3_stream_skipped(muse_chat_mp3_stream_t *stream, size_t n) {
+    CHECK(stream == g_stream && g_stream_pos + n <= g_id3, "skipped %zu bytes that aren't the tag's", n);
+    g_stream_pos += n;
+}
+
+size_t muse_chat_mp3_stream_decode(muse_chat_mp3_stream_t *stream, const uint8_t *mp3, size_t len, bool end,
+                                   size_t max_frames, int16_t **pcm, muse_chat_mp3_progress_t *p,
+                                   int64_t deadline_us) {
+    CHECK(stream && stream == g_stream, "decoded on another decoder");
     CHECK(max_frames == SEG_CAP_FRAMES, "decoded to %zu samples, not a segment", max_frames);
-    CHECK(truncated, "the cut must reach the result");
+    // Every byte reaches the decoder once, in order: each call starts where the last one's use ended.
     for (size_t i = 0; i < len; i++)
-        CHECK(mp3[i] == (uint8_t)(g_decoded_total + i), "byte %zu decoded as %u", g_decoded_total + i, mp3[i]);
-    g_decodes++;
-    g_decoded_total += len;
-    g_decoded_len = g_decoded_total;
+        CHECK(mp3[i] == (uint8_t)(g_stream_pos + i), "byte %zu decoded as %u", g_stream_pos + i, mp3[i]);
+    CHECK(g_decodes < MAX_REQUESTS, "too many decodes");
+    g_decode_lens[g_decodes++] = len;
+    g_decode_deadline = deadline_us;
     if (alloc_size(mp3) > g_decode_buf_size) g_decode_buf_size = alloc_size(mp3);
     if (g_during_decode) g_during_decode();
-    size_t frames = len < max_frames ? len : max_frames;
-    *truncated = len > max_frames || (deadline_us && g_now_us >= deadline_us);
-    if (g_decode_oom) {   // its buffers or its task: nothing allocated
-        *pcm = NULL;
-        return 0;
+    memset(p, 0, sizeof(*p));
+    *pcm = NULL;
+    if (g_decode_oom) return 0;   // its buffers or its task: nothing allocated
+    size_t at = 0, frames = 0;
+    if (g_stream_pos < g_id3) {   // the tag
+        size_t tag = g_id3 - g_stream_pos;
+        at = tag < len ? tag : len;
+        p->skip = end || tag <= len ? 0 : tag - len;
     }
-    *pcm = sound_test_malloc(frames * sizeof(int16_t));
-    return g_not_mp3 ? 0 : frames;
+    if (g_not_mp3) {   // searched, but for the bytes held back
+        if (end) at = len;
+        else if (len - at > g_mp3_hold) at = len - g_mp3_hold;
+        p->junk = g_stream_pos + at > g_id3 + JUNK_MAX;
+        if (p->junk) at = len;
+    } else {
+        while (len - at >= g_mp3_frame && (end || len - at > g_mp3_hold) && frames + g_mp3_samples <= max_frames) {
+            at += g_mp3_frame;
+            frames += g_mp3_samples;
+            p->audio += g_mp3_frame;
+        }
+        if (end && len - at < g_mp3_frame) at = len;   // a frame the file cuts short: no samples
+    }
+    p->used = at;
+    g_stream_pos += at;
+    *pcm = sound_test_malloc((frames ? frames : 1) * sizeof(int16_t));
+    return frames;
+}
+
+// What the fake decoder makes of a file of len bytes: whole frames after the tag, at most 600 s.
+static size_t file_frames(size_t len) {
+    size_t frames = len > g_id3 ? (len - g_id3) / g_mp3_frame * g_mp3_samples : 0;
+    return frames < MAX_FRAMES ? frames : MAX_FRAMES;
 }
 
 static bool g_supported = true, g_speaker_on = true;
@@ -636,11 +697,14 @@ static void reset(size_t file_len) {
     g_answering = false;
     g_path[0] = '\0';
     g_results = 0;
-    g_not_mp3 = g_decode_oom = false;
+    g_not_mp3 = g_decode_oom = g_stream_oom = false;
     g_during_decode = NULL;
+    g_on_result = NULL;
     g_decodes = 0;
-    g_decoded_len = 0;
-    g_decoded_total = 0;
+    CHECK(!g_stream, "the decoder outlived its download");
+    g_stream_pos = 0;
+    g_mp3_frame = g_mp3_samples = 1;
+    g_mp3_hold = g_id3 = 0;
     g_queued_frames = 0;
     g_pending_checks = 0;
     g_decode_deadline = 0;
@@ -701,11 +765,14 @@ static void expect_error(const cJSON *result, const char *code, const char *mess
 static void expect_played(const cJSON *result, size_t bytes, bool truncated) {
     CHECK(cJSON_IsTrue(cJSON_GetObjectItem(result, "ok")), "expected success, got %s", cJSON_PrintUnformatted(result));
     const cJSON *payload = cJSON_GetObjectItem(result, "payload");
-    size_t frames = bytes < MAX_FRAMES ? bytes : MAX_FRAMES;
+    size_t frames = file_frames(bytes);
     CHECK(cJSON_IsTrue(cJSON_GetObjectItem(payload, "queued")), "success means queued");
     CHECK(cJSON_GetObjectItem(payload, "bytes")->valuedouble == (double)bytes, "bytes %f of %zu", cJSON_GetObjectItem(payload, "bytes")->valuedouble, bytes);
-    CHECK(cJSON_GetObjectItem(payload, "duration_ms")->valuedouble == (double)(frames * 1000 / 16000),
-          "duration_ms %f of %zu", cJSON_GetObjectItem(payload, "duration_ms")->valuedouble, frames * 1000 / 16000);
+    // Estimated from the first decode's rate: exact at a sample a byte, within a frame otherwise.
+    long long ms = (long long)cJSON_GetObjectItem(payload, "duration_ms")->valuedouble;
+    long long want_ms = (long long)(frames * 1000 / 16000);
+    long long slack = g_mp3_frame == 1 && g_mp3_samples == 1 ? 0 : (long long)(g_mp3_samples * 1000 / 16000 + 1);
+    CHECK(ms >= want_ms - slack && ms <= want_ms + slack, "duration_ms %lld of %lld", ms, want_ms);
     CHECK(cJSON_IsTrue(cJSON_GetObjectItem(payload, "truncated")) == truncated, "truncated should be %d", truncated);
     CHECK(g_queued_frames == frames, "queued %zu of %zu samples", g_queued_frames, frames);
     CHECK(g_decode_buf_size <= 192 * 1024, "segment buffer %zu bytes", g_decode_buf_size);
@@ -968,7 +1035,6 @@ static void test_one_download_at_a_time(void) {
     g_result = NULL;
     g_results = 0;
     drop_clip();
-    g_decoded_total = 0;
     g_queued_frames = 0;
     expect_played(play("c.mp3"), 100, false);   // free again
 }
@@ -1164,20 +1230,20 @@ static void test_a_session_change_drops_the_work(void) {
     CHECK(!g_clip_fence(g_clip_token), "another session fails the clip's fence");
 }
 
-static void take_111_s(void) {
-    g_now_us += 111 * 1000000LL;
+static void take_56_s(void) {
+    g_now_us += 56 * 1000000LL;
 }
 
 static void test_a_sound_ready_too_late_is_never_queued(void) {
-    // Muse gives up at timeout_ms (120 s): a first segment queued after
-    // 110 s would play unasked for.
+    // Muse gives up at timeout_ms (60 s): a first segment queued after
+    // 55 s would play unasked for.
     reset(40000);
-    g_during_decode = take_111_s;
+    g_during_decode = take_56_s;
     expect_error(play("a.mp3"), "timed_out", "the sound took too long to get ready: nothing was played");
     CHECK(!g_clip_requests, "never offered to the voice task");
     CHECK(g_decode_deadline > 1000000 + 29 * 1000000LL && g_decode_deadline < 1000000 + 31 * 1000000LL, "decode deadline %lld", (long long)g_decode_deadline);
     expect_dropped();
-    // The first fetch's 90 s runs from when Muse asked, so a late worker doesn't get a fresh one.
+    // The fetches before the answer have 45 s from when Muse asked, so a late worker doesn't get a fresh one.
     reset(40000);
     g_hold_task = true;
     g_stall_after = 0;
@@ -1187,7 +1253,7 @@ static void test_a_sound_ready_too_late_is_never_queued(void) {
     g_hold_task = false;
     run_worker();
     expect_error(g_result, "download_failed", "the download timed out");
-    CHECK(g_now_us > 1000000 + 89 * 1000000LL && g_now_us < 1000000 + 91 * 1000000LL, "answered at %lld ms", (long long)((g_now_us - 1000000) / 1000));
+    CHECK(g_now_us > 1000000 + 44 * 1000000LL && g_now_us < 1000000 + 46 * 1000000LL, "answered at %lld ms", (long long)((g_now_us - 1000000) / 1000));
     expect_dropped();
 }
 
@@ -1331,8 +1397,9 @@ static void test_failures_to_start_or_allocate(void) {
 }
 
 static void test_an_avatar_clip_steps_aside_only_when_its_memory_helps(void) {
-    // Playing online, a clip leaves room for the download but not the decoder's
-    // 30 s buffer: it yields there, and the yield is paired before the answer.
+    // Playing online, a clip leaves room for the decoder but not the first
+    // segment's buffers too: it yields there, and the yield is paired once the
+    // stream ends.
     reset(1000);
     g_psram_free = 200000;
     g_avatar_held = 400000;
@@ -1358,6 +1425,216 @@ static void test_an_avatar_clip_steps_aside_only_when_its_memory_helps(void) {
     g_fail_big = true;
     expect_error(play("a.mp3"), "out_of_memory", "the gadget couldn't allocate the download");
     CHECK(g_avatar_held == 100000 && !g_avatar_yields, "no yield when it can't fit either way");
+    expect_dropped();
+}
+
+static void test_a_segment_holding_more_than_a_decode_takes_loses_none(void) {
+    // A 16 kb/s, 16 kHz MPEG-2 file of 14,400 bytes: 200 frames of 72 bytes, 576 samples each, 7.2 s, all in the
+    // first range. A decode takes 6 s of it; the last 1.2 s is decoded next, not skipped.
+    reset(14400);
+    g_mp3_frame = 72;
+    g_mp3_samples = 576;
+    g_mp3_hold = MUSE_CHAT_MP3_HOLD;
+    expect_played(play("voice.mp3"), 14400, false);
+    CHECK(g_queued_frames == 200 * 576 && g_decodes == 2 && g_requests == 1, "%zu samples in %d decodes, %d ranges",
+          g_queued_frames, g_decodes, g_requests);
+    // Unsized, a 16 MB file of 8 kb/s frames: its first segment holds 16 s, and nothing is lost up to the 600 s
+    // cut, nor fetched much past it.
+    reset(SOUND_CAP);
+    g_no_content_range = true;
+    g_mp3_frame = 36;
+    g_mp3_samples = 576;
+    g_mp3_hold = MUSE_CHAT_MP3_HOLD;
+    expect_stopped(play("talk.mp3"), MAX_FRAMES);
+    CHECK(g_stream_pos <= (MAX_FRAMES / 576 + 1) * 36 + MUSE_CHAT_MP3_HOLD + 2 * 8192, "fetched %zu bytes for 600 s",
+          g_stream_pos);
+}
+
+static void test_frames_cut_by_a_segments_end_decode_whole(void) {
+    // 128 kb/s at 44.1 kHz: 417-byte frames of ~418 samples once resampled. Segments end inside frames; each one's
+    // cut frame and its held-back tail go first in the next decode (the fake checks every byte comes once, in order).
+    for (int unsized = 0; unsized <= 1; unsized++) {
+        reset(200000);
+        g_no_content_range = unsized;
+        g_mp3_frame = 417;
+        g_mp3_samples = 418;
+        g_mp3_hold = MUSE_CHAT_MP3_HOLD;
+        const cJSON *result = play("song.mp3");
+        if (unsized) {
+            expect_stopped(result, file_frames(200000));
+        } else {
+            expect_played(result, 200000, false);
+        }
+        CHECK(g_queued_frames == 200000 / 417 * 418, "queued %zu samples", g_queued_frames);
+        CHECK(g_decodes >= 4, "%d decodes: segments, not the whole file", g_decodes);
+    }
+}
+
+static void test_32_bit_products_dont_wrap(void) {
+    // 256 kb/s: 2 bytes a sample. A 128,000-byte segment times 64,000 and the rest of a 1 MB file times the first
+    // decode's 8,192 samples both pass 2^32, as they would in the chip's 32-bit size_t: segments stay 4 s and the
+    // duration right.
+    reset(1024 * 1024);
+    g_mp3_frame = 2;
+    expect_played(play("a.mp3"), 1024 * 1024, false);
+    CHECK(g_decode_lens[0] == 16384, "first decode %zu bytes", g_decode_lens[0]);
+    for (int i = 1; i < g_decodes - 1; i++) {
+        CHECK(g_decode_lens[i] == 128000, "decode %d: %zu bytes, not 4 s of them", i, g_decode_lens[i]);
+    }
+    // And 600 s in ms: 9,600,000 * 1000 passes 2^32 too (a file of exactly 16 MB, cut at 600 s, below).
+    reset(SOUND_CAP);
+    g_mp3_frame = 2;   // 16 MB is 524 s at this rate
+    expect_played(play("long.mp3"), SOUND_CAP, false);
+}
+
+static void test_the_unsized_past_cap_probe(void) {
+    // 2 bytes a sample: 16 MB is under 600 s, so the cap is what stops it. Without Content-Range, a one-byte probe
+    // past 16 MB finds the end (416): all of it plays.
+    reset(SOUND_CAP);
+    g_no_content_range = true;
+    g_mp3_frame = 2;
+    expect_stopped(play("long.mp3"), SOUND_CAP / 2);
+    CHECK(!strcmp(g_ranges[g_requests - 1], "bytes=16777216-16777216"), "last range %s", g_ranges[g_requests - 1]);
+    // One byte more: the probe finds it, and the stream stops there, too large; what queued before stands.
+    reset(SOUND_CAP + 1);
+    g_no_content_range = true;
+    g_mp3_frame = 2;
+    const cJSON *result = play("long.mp3");
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItem(result, "ok")), "answered before: %s", cJSON_PrintUnformatted(result));
+    CHECK(!strcmp(g_ranges[g_requests - 1], "bytes=16777216-16777216"), "last range %s", g_ranges[g_requests - 1]);
+    CHECK(g_queued_frames > 0 && g_queued_frames < SOUND_CAP / 2, "queued %zu samples", g_queued_frames);
+}
+
+static void test_a_large_id3v2_tag_is_skipped_not_fetched(void) {
+    // A 300 KB tag (cover art) before 40,000 bytes of frames. Sized, the first range shows its size and the next
+    // starts past it; the decoder never sees the rest of it.
+    reset(300000 + 40000);
+    g_id3 = 300000;
+    expect_played(play("song.mp3"), 340000, false);
+    CHECK(g_queued_frames == 40000, "queued %zu samples", g_queued_frames);
+    CHECK(!strncmp(g_ranges[1], "bytes=300000-", 13) && g_requests <= 5, "%d ranges, the second %s", g_requests,
+          g_ranges[1]);
+    // A tag running past the end: nothing to play, and nothing fetched past the first range.
+    reset(100000);
+    g_id3 = 200000;
+    expect_error(play("art.mp3"), "not_mp3", "it couldn't be decoded as MP3: save an MP3 file at 11 kHz or more");
+    CHECK(g_requests == 1, "%d ranges", g_requests);
+    expect_dropped();
+    // Unsized, its bytes come and the decoder skips them by its size: every frame after it plays.
+    reset(300000 + 40000);
+    g_id3 = 300000;
+    g_no_content_range = true;
+    expect_stopped(play("song.mp3"), 40000);
+}
+
+static void test_not_an_mp3_stops_after_32_kb_not_16_mb(void) {
+    // What's searched without a frame counts across segments: a 16 MB file that isn't MP3 is refused after a few
+    // ranges, not fetched to its end.
+    reset(SOUND_CAP);
+    g_not_mp3 = true;
+    g_mp3_hold = MUSE_CHAT_MP3_HOLD;
+    expect_error(play("a.wav"), "not_mp3", "it couldn't be decoded as MP3: save an MP3 file at 11 kHz or more");
+    CHECK(g_requests <= 4, "%d ranges for a file that isn't MP3", g_requests);
+    expect_dropped();
+}
+
+static int g_yields_at[64];
+static void note_yields(void) {
+    if (g_decodes <= 64) g_yields_at[g_decodes - 1] = g_avatar_yields;
+}
+
+static void test_an_avatar_yield_holds_through_the_stream_and_is_paired_once(void) {
+    // The first segment fits beside the clip; the second's larger buffer doesn't: the yield taken there holds
+    // through the rest of the stream (the clip doesn't restart under it) and is paired once, at its end.
+    reset(200000);
+    g_psram_free = 300000;
+    g_avatar_held = 100000;
+    g_during_decode = note_yields;
+    expect_played(play("a.mp3"), 200000, false);
+    CHECK(g_decodes == 4 && !g_yields_at[0] && g_yields_at[1] == 1 && g_yields_at[2] == 1 && g_yields_at[3] == 1,
+          "yields at each decode: %d %d %d %d", g_yields_at[0], g_yields_at[1], g_yields_at[2], g_yields_at[3]);
+    CHECK(!g_avatar_yields, "%d yields left: the avatar can't restart", g_avatar_yields);
+    // Taken for the first segment, it holds through every later one too, then goes.
+    reset(200000);
+    g_psram_free = 200000;
+    g_avatar_held = 400000;
+    g_during_decode = note_yields;
+    expect_played(play("a.mp3"), 200000, false);
+    CHECK(g_yields_at[0] == 1 && g_yields_at[3] == 1 && !g_avatar_yields, "yields %d %d, %d left", g_yields_at[0],
+          g_yields_at[3], g_avatar_yields);
+    // A stream that stops after its answer (the session drops in the second segment) pairs it too.
+    reset(200000);
+    g_psram_free = 300000;
+    g_avatar_held = 100000;
+    g_drop_at = 40000;
+    expect_stopped(play("a.mp3"), 16384);
+    CHECK(!g_avatar_yields, "%d yields left", g_avatar_yields);
+}
+
+static cJSON *g_third;
+static char g_answered[4][16];
+static int g_nanswered;
+
+static void ask_a_third_while_it_decodes(void) {
+    g_during_decode = NULL;
+    cJSON *params = params_with_path("c.mp3");
+    g_third = sound_play_command(params, "req-c", GEN);
+    cJSON_Delete(params);
+}
+
+static void on_result_ask_again(const char *request_id, cJSON *result) {
+    CHECK(g_nanswered < 4, "too many results");
+    snprintf(g_answered[g_nanswered++], sizeof(g_answered[0]), "%s", request_id);
+    CHECK(cJSON_IsTrue(cJSON_GetObjectItem(result, "ok")), "%s: %s", request_id, cJSON_PrintUnformatted(result));
+    cJSON_Delete(result);
+    if (strcmp(request_id, "req-42")) return;
+    // The one-segment sound answered, its reservation already free: Muse asks for another, which waits for the
+    // worker, and while that one decodes, a third.
+    drop_clip();
+    g_hold_task = true;
+    cJSON *params = params_with_path("b.mp3");
+    cJSON *second = sound_play_command(params, "req-b", GEN);
+    cJSON_Delete(params);
+    CHECK(is_async(second), "the second refused: %s", cJSON_PrintUnformatted(second));
+    cJSON_Delete(second);
+    g_during_decode = ask_a_third_while_it_decodes;
+}
+
+static void test_a_one_segment_sound_frees_the_reservation_once(void) {
+    // Freed before its answer and never again: the second sound's reservation holds while it downloads.
+    reset(100);
+    g_on_result = on_result_ask_again;
+    g_nanswered = 0;
+    g_third = NULL;
+    cJSON *answer = command(params_with_path("a.mp3"));
+    CHECK(is_async(answer), "the first refused");
+    cJSON_Delete(answer);
+    CHECK(!g_in_worker && !g_notes, "the worker waits again");
+    CHECK(g_third, "no third asked");
+    expect_error(g_third, "busy", "a sound is still downloading: try again in a moment");
+    cJSON_Delete(g_third);
+    g_third = NULL;
+    CHECK(g_nanswered == 2 && !strcmp(g_answered[0], "req-42") && !strcmp(g_answered[1], "req-b") && g_jobs == 2,
+          "%d answers, %u jobs", g_nanswered, g_jobs);
+}
+
+static void test_each_allocation_of_a_download_failing(void) {
+    // Its URL, its decoder, its segment buffer (a realloc of NULL, which fails as a malloc would) and its sound:
+    // out of memory, nothing kept.
+    static const char *const messages[] = {
+        "the gadget couldn't allocate the download", "the gadget couldn't allocate the download",
+        "the gadget couldn't allocate the download", "the gadget couldn't allocate the sound",
+    };
+    for (unsigned k = 0; k < sizeof(messages) / sizeof(messages[0]); k++) {
+        reset(100);
+        g_fail_alloc = 2 + k;   // the job is the first
+        expect_error(play("a.mp3"), "out_of_memory", messages[k]);
+        CHECK(k < 3 ? !g_requests : g_requests == 1, "allocation %u: %d requests", 2 + k, g_requests);
+        expect_dropped();
+    }
+    reset(100);
+    g_stream_oom = true;
+    expect_error(play("a.mp3"), "out_of_memory", "the gadget couldn't allocate the download");
     expect_dropped();
 }
 
@@ -1394,6 +1671,15 @@ int main(void) {
     test_a_sound_is_queued_only_with_its_answer();
     test_an_error_answer_is_whole_or_none();
     test_an_avatar_clip_steps_aside_only_when_its_memory_helps();
+    test_a_segment_holding_more_than_a_decode_takes_loses_none();
+    test_frames_cut_by_a_segments_end_decode_whole();
+    test_32_bit_products_dont_wrap();
+    test_the_unsized_past_cap_probe();
+    test_a_large_id3v2_tag_is_skipped_not_fetched();
+    test_not_an_mp3_stops_after_32_kb_not_16_mb();
+    test_an_avatar_yield_holds_through_the_stream_and_is_paired_once();
+    test_a_one_segment_sound_frees_the_reservation_once();
+    test_each_allocation_of_a_download_failing();
     reset(0);
     puts("sound_play harness: ok");
     return 0;

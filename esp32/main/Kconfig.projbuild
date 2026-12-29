@@ -1181,8 +1181,9 @@ menu "ESP32 Device SDK"
             a phone's or Muse's reply, a mute, an owner change or the
             end of the session it came on stops it. Its PSRAM: one MP3
             segment (192 KB at most), two segment PCMs (about 128 KB
-            each) and the decoder workspace; about 384 KB typical,
-            one sound at a time.
+            each, 192 KB at most) and the decoder (about 16 KB, and
+            its task's 32 KB stack while it decodes); about 384 KB
+            typical, one sound at a time.
 
     config HOMEHUB_PRE_DVT_GPIO
         bool "Use pre-DVT GPIO assignments"

@@ -2487,9 +2487,10 @@ static char *build_register_json(void) {
         cJSON *sound_required = cJSON_CreateObject();
         cJSON_AddItemToObject(sound_required, "path", string_param("e.g. workspace/chime.mp3"));
         add_command(commands, "sound.play",
-                    "Plays an MP3 saved on this VM on the speaker (16 MB, 600 s max, streamed); use it for audio you send. Success means queued.",
+                    "Plays an MP3 saved on this VM on the speaker (16 MB, 600 s max). Chat audio doesn't play here: "
+                    "use it for audio you send. Success means queued.",
                     sound_required, nullptr);
-        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "sound.play"), "timeout_ms", 120000);
+        cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "sound.play"), "timeout_ms", 60000);
     }
 #endif
 #if CONFIG_MUSE_WASM_APPS
