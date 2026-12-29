@@ -12,22 +12,35 @@ local function place_food()
     if ok then food = {x, y}; return end
   end
 end
-local function draw()
-  g.cv_fill(canvas, 0x121214)
-  g.cv_rect(canvas, food[1] * CELL + 2, food[2] * CELL + 2, CELL - 4, CELL - 4, 6, 0xC05A50)
-  for i, s in ipairs(snake) do
-    g.cv_rect(canvas, s[1] * CELL + 1, s[2] * CELL + 1, CELL - 2, CELL - 2, 4,
-      i == 1 and 0x8FD0A8 or 0x5FA87D)
-  end
+-- Incremental redraw only: a step touches two cells (erase tail, draw new
+-- head; or draw head over food + draw new food). Full redraw happens once
+-- in reset(). Snake is one colour so the old head needs no repaint.
+local BG, BODY, FOOD = 0x121214, 0x5FA87D, 0xC05A50
+local function draw_cell(x, y, color)
+  g.cv_rect(canvas, x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2, 4, color)
+end
+local function erase_cell(x, y)
+  g.cv_rect(canvas, x * CELL, y * CELL, CELL, CELL, 0, BG)
+end
+local function draw_food()
+  g.cv_rect(canvas, food[1] * CELL + 2, food[2] * CELL + 2, CELL - 4, CELL - 4, 6, FOOD)
+end
+local function draw_score()
   g.ui_set_text(score_label, g.P_TEXT,
     alive and string.format("score %d   best %d", score, best)
       or string.format("game over  score %d  tap to retry", score))
+end
+local function draw_all()
+  g.cv_fill(canvas, BG)
+  draw_food()
+  for _, s in ipairs(snake) do draw_cell(s[1], s[2], BODY) end
+  draw_score()
 end
 local function reset()
   snake = {{12, 12}, {11, 12}, {10, 12}}
   dir, pending, score, alive = {1, 0}, {1, 0}, 0, true
   place_food()
-  draw()
+  draw_all()
 end
 local function beep(freq, ms)
   local parts, n = {}, ms * 16
@@ -62,7 +75,7 @@ local function step()
       if score > best then best = score; g.state_save("best", tostring(best)) end
       beep(160, 300)
       g.sys_log("snake: game over score=" .. score)
-      draw()
+      draw_score()
       return
     end
   end
@@ -71,11 +84,15 @@ local function step()
     score = score + 1
     beep(880, 70)
     place_food()
+    draw_cell(head[1], head[2], BODY)  -- over the eaten food
+    draw_food()
+    draw_score()
     g.sys_log(string.format("snake: eat score=%d head=%d,%d", score, head[1], head[2]))
   else
-    table.remove(snake)
+    local tail = table.remove(snake)
+    erase_cell(tail[1], tail[2])
+    draw_cell(head[1], head[2], BODY)
   end
-  draw()
 end
 local function steer(dx, dy)
   if dx == -dir[1] and dy == -dir[2] then return end

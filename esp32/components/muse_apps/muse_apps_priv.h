@@ -58,6 +58,7 @@ typedef struct {
     muse_apps_from_t from;
     uint64_t session_generation;  /* MUSE_APPS_FROM_MUSE */
     char request_id[64];
+    bool shared_launcher;  /* FROM_LAUNCHER, but the shared one (muse_app_launcher.h) */
 } muse_apps_origin_t;
 
 cJSON *muse_apps_api_command(cJSON *params);

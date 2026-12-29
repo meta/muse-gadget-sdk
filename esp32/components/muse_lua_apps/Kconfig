@@ -4,7 +4,6 @@ menu "Muse Lua apps"
         bool "Lua apps"
         depends on MUSE_ENABLED && SPIRAM && HOMEHUB_DAEMON_REQUESTS && !MUSE_UI_FREEINK
         depends on !HOMEHUB_BLE_COMMANDS
-        depends on !MUSE_WASM_APPS
         depends on !MUSE_BOARD_OSTB_ECHOEAR_2ST && !MUSE_BOARD_WAVESHARE_S3_LCD7 && !MUSE_BOARD_VIEWE_SMARTRING_PLUS
         select MUSE_APP_VIEW
         select CAPABILITIES_REGISTRY
@@ -17,7 +16,9 @@ menu "Muse Lua apps"
             of the face, until lua.stop, another app, the power key, the
             talk hold, a call or the video view. The bindings mirror the
             WebAssembly apps API groups (sys/ui/cv/muse/chat/file/state/
-            dev/snd) as a Lua `gadget` table. Not with the WebAssembly
-            apps: both own the one app view and the capability listener.
+            dev/snd) as a Lua `gadget` table. Installed Lua apps
+            (lua.install) show in the shared launcher beside any
+            WebAssembly apps; each engine lists only its own, and
+            starting one engine's app stops the other's.
 
 endmenu

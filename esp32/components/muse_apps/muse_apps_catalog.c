@@ -192,6 +192,15 @@ static bool delete_unnamed(void) {
     for (struct dirent *d; (d = readdir(dir));) {
         const char *name = d->d_name;
         if (!strcmp(name, ".") || !strcmp(name, "..") || !strcmp(name, CATALOG)) continue;
+        /* Another engine's store (the Lua apps' /apps/lua): not ours to delete. */
+        {
+            char dir_path[sizeof(s_dir) + sizeof(d->d_name) + 1];
+            struct stat st;
+            if (snprintf(dir_path, sizeof(dir_path), "%s/%s", s_dir, name) < (int)sizeof(dir_path) &&
+                stat(dir_path, &st) == 0 && S_ISDIR(st.st_mode)) {
+                continue;
+            }
+        }
         size_t n = strlen(name);
         char sha[MUSE_APPS_SHA_HEX + 1] = "";
         if (n == MUSE_APPS_SHA_HEX + 5 && !strcmp(name + MUSE_APPS_SHA_HEX, ".wasm")) {

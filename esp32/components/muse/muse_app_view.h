@@ -69,6 +69,11 @@ typedef struct {
  * before the UI is up), close deletes it and everything under it. */
 bool muse_app_view_open(const muse_app_view_cbs_t *cbs);
 void muse_app_view_close(void);
+/* Which opening of the view is current (it moves at each open), and closing
+ * only if that opening is still the current one: with two app engines in
+ * one firmware, the one being replaced mustn't close the other's screen. */
+uint32_t muse_app_view_generation(void);
+void muse_app_view_close_gen(uint32_t generation);
 bool muse_app_view_is_open(void);
 
 /* LVGL's lock, for building under the root from the app's task. */
