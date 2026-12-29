@@ -728,6 +728,7 @@ static bool s_caption_shown;
 #endif
 static lv_obj_t *s_state_lbl;
 static lv_obj_t *s_name_lbl;    /* this gadget's own name, to tell it from the next one */
+static char s_name[sizeof(((muse_ble_status_t *)0)->name)];   /* that name whole, before fit_name shortens it */
 static lv_obj_t *s_power_lbl;
 static lv_obj_t *s_caption_lbl;
 static lv_obj_t *s_reply_lbl;   /* full layout: the reply's page while answering */
@@ -4040,6 +4041,34 @@ static void update_card_wake(void)
 #endif
 }
 
+#if CONFIG_MUSE_SCREEN_ROTATION
+static int hint_line_w(int w, int y1, int y2);
+#endif
+
+/* The gadget's name (update_chrome) on its rows: whole where it fits across them, clear of a button hint turned onto
+ * them, else the hex tail on its own, which is the part that differs between two of them, rather than a head that
+ * ends in dots before it gets there. */
+static void fit_name(void)
+{
+    const lv_font_t *font = s_small ? &lv_font_unscii_8 : &lv_font_unscii_16;
+    int cw = lv_font_get_glyph_width(font, 'M', ' ');
+    int w = muse_board->rim_controls ? lv_obj_get_style_width(s_name_lbl, 0) : s_w;
+#if CONFIG_MUSE_SCREEN_ROTATION
+    lv_area_t rows = tile_coords(s_name_lbl);
+    w = hint_line_w(w, rows.y1, rows.y2);
+#endif
+    const char *shown = s_name;
+    if (cw > 0 && (int)strlen(shown) * cw > w) {
+        const char *tail = strrchr(shown, '-');
+        if (tail && tail[1]) {
+            shown = tail + 1;
+        }
+    }
+    if (strcmp(shown, lv_label_get_text(s_name_lbl)) != 0) {
+        lv_label_set_text(s_name_lbl, shown);
+    }
+}
+
 static void update_chrome(float now)
 {
     muse_options_ui_tick(face_shown() && !muse_voice_in_call() && !s_image_dsc.data &&
@@ -4183,11 +4212,7 @@ static void update_chrome(float now)
 #endif
 
     /* The gadget's name, until it's paired. Emptied rather than hidden: the
-     * read layout unhides it on the way out. A narrow screen gets the hex tail
-     * on its own, which is the part that differs between two of them, rather
-     * than a head that ends in dots before it gets there. */
-    const lv_font_t *name_font = s_small ? &lv_font_unscii_8 : &lv_font_unscii_16;
-    int name_cw = lv_font_get_glyph_width(name_font, 'M', ' ');
+     * read layout unhides it on the way out. */
     const char *shown = paired ? "" : b.name;
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     if (muse_call_active()) shown = "";   /* the call's pill has its place */
@@ -4195,16 +4220,8 @@ static void update_chrome(float now)
 #if LV_USE_SNAPSHOT
     if (!paired && s_bench_demo) shown = "MuseGadget-DEMO";
 #endif
-    int name_w = muse_board->rim_controls ? lv_obj_get_style_width(s_name_lbl, 0) : s_w;
-    if (name_cw > 0 && (int)strlen(shown) * name_cw > name_w) {
-        const char *tail = strrchr(shown, '-');
-        if (tail && tail[1]) {
-            shown = tail + 1;
-        }
-    }
-    if (strcmp(shown, lv_label_get_text(s_name_lbl)) != 0) {
-        lv_label_set_text(s_name_lbl, shown);
-    }
+    snprintf(s_name, sizeof s_name, "%s", shown);
+    fit_name();
 
     /* The same card asks for the talk button when the Muse app pairs. */
     bool confirm = !b.passkey && muse_link_state() == MUSE_LINK_CONFIRM;
@@ -5486,11 +5503,18 @@ static bool orient_held(void)
     return held;
 }
 
-static void orient_layout(unsigned turn)
+static void orient_screen(void)
 {
-    orient_hint(s_mic_icon, &muse_board->talk_hint, turn);
-    orient_hint(s_aux_icon, &muse_board->aux_hint, turn);
+    int next = muse_target_turn(muse_motion_edge(), muse_settings_upright(),
+                                muse_settings_orientation(), muse_board->round);
+    if (next < 0 || (unsigned)next == muse_display_turn() || orient_held()) return;
+    muse_display_set_turn(next);
+    orient_hint(s_mic_icon, &muse_board->talk_hint, next);
+    orient_hint(s_aux_icon, &muse_board->aux_hint, next);
     lv_obj_update_layout(lv_screen_active());
+    if (s_name_lbl) {
+        fit_name();   /* along the top of a round face, the hints come onto the name's rows */
+    }
     if (s_speaker) {
         orient_speaker();
     }
@@ -5503,15 +5527,6 @@ static void orient_layout(unsigned turn)
     hide_hints_under_replies();
     lv_obj_invalidate(lv_screen_active());
     lv_obj_invalidate(lv_layer_top());
-}
-
-static void orient_screen(void)
-{
-    int next = muse_target_turn(muse_motion_edge(), muse_settings_upright(),
-                                muse_settings_orientation(), muse_board->round);
-    if (next < 0 || (unsigned)next == muse_display_turn() || orient_held()) return;
-    muse_display_set_turn(next);
-    orient_layout(next);
 }
 #endif
 
@@ -5654,10 +5669,6 @@ esp_err_t muse_ui_start(void)
         muse_menu_build(lv_screen_active(), s_w, s_h);
     }
     build_overlays();
-#if CONFIG_MUSE_SCREEN_ROTATION
-    /* A flat panel can stay at its initial angle until the first lift. */
-    if (muse_display_turn()) orient_layout(muse_display_turn());
-#endif
     s_frame_timer = lv_timer_create(frame_tick, muse_board->frame_ms, NULL);
     lv_timer_create(mode_watch, MODE_WATCH_MS, NULL);
     muse_perf_start(disp, s_indev);

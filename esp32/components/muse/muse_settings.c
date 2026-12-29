@@ -594,9 +594,7 @@ void muse_settings_set_orientation(int mode)
 }
 void muse_settings_set_upright(int edge)
 {
-    if (edge < 0 || edge > 3) return;
-    edge = muse_upright_reference(edge);
-    if (atomic_exchange(&s_upright, edge) == edge) return;
+    if (edge < 0 || edge > 3 || atomic_exchange(&s_upright, edge) == edge) return;
     save_u8("upright", edge);
 }
 #endif

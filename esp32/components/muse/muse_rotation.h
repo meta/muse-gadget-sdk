@@ -7,18 +7,15 @@
  * allowed only on a square. Pixel rectangles have exclusive right/bottom. */
 enum { MUSE_ROTATE_AUTO = 4 };
 
-/* On the 1.75C the native panel is a quarter turn from the reading
- * position with PWR at the top left and BOOT at the top right. */
+/* The edge muse_up_edge() reads with the board upright until Set upright
+ * saves one. The 1.75C's QMI8658 points +X at the panel's top: upright as
+ * its guide holds it, both keys on the right, it reads edge 1. */
 #if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
-enum { MUSE_PANEL_UPRIGHT = 1, MUSE_DEFAULT_UPRIGHT = 1 };
+enum { MUSE_DEFAULT_UPRIGHT = 1 };
 #else
-enum { MUSE_PANEL_UPRIGHT = 0, MUSE_DEFAULT_UPRIGHT = 0 };
+enum { MUSE_DEFAULT_UPRIGHT = 0 };
 #endif
 
-static inline int muse_upright_reference(int edge)
-{
-    return (edge + 4 - MUSE_PANEL_UPRIGHT) % 4;
-}
 typedef struct { int x, y; } muse_xy_t;
 typedef struct { int x1, y1, x2, y2; } muse_rect_t;
 
@@ -93,7 +90,6 @@ static inline int muse_stable_edge(muse_tilt_t *s, int edge, uint32_t now)
 
 static inline int muse_target_turn(int edge, int upright, int mode, bool round_face)
 {
-    int q = mode == MUSE_ROTATE_AUTO ? (edge < 0 ? -1 : (edge - upright + 4) % 4)
-                                     : (mode + MUSE_PANEL_UPRIGHT) % 4;
+    int q = mode == MUSE_ROTATE_AUTO ? (edge < 0 ? -1 : (edge - upright + 4) % 4) : mode;
     return !round_face && (q & 1) ? -1 : q;
 }
