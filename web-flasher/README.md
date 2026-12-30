@@ -97,7 +97,10 @@ warnings. Keep USB connected. This may take several minutes. An unknown
 capacity, a failed read or a mismatch stops the install. A retry from the
 same dialog after a failed erase or write keeps that backup and takes no
 other. Keep your original backup if a later write fails. The file contains
-raw bytes, with no browser restore or portability guarantee. No backup data
+raw bytes, with no browser restore or portability guarantee. The installer also compares
+each block's 16-byte stub checksum across both reads. This detects a
+disagreement between passes. It cannot identify a consistently incorrect
+address mapping. No backup data
 is uploaded.
 
 ## Updates say what happened
