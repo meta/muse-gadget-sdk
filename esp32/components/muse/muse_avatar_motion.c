@@ -72,6 +72,7 @@ static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
 static atomic_uint s_yields;
 static atomic_size_t s_held;   /* what the worker holds that a yield frees: pack, scratch, decoder */
 static atomic_size_t s_pending;   /* a frame made and waiting for its time, not yet on show */
+static atomic_size_t s_returning;   /* a refresh's old frame being freed now (refresh_extra) */
 static atomic_int s_want=-1;
 static atomic_uint s_preview;
 static atomic_int_fast64_t s_preview_until;
@@ -129,6 +130,7 @@ static void release_frame(const muse_avatar_image_t *view) {
     portENTER_CRITICAL(&s_guard);bool last=--f->refs==0;portEXIT_CRITICAL(&s_guard);
     if(last) { heap_caps_free((void *)f->view.data.pixels);heap_caps_free(f); }
 }
+static size_t frame_bytes(const frame_t *f) { return sizeof(frame_t)+(size_t)f->view.data.width*f->view.data.height*2; }
 static void publish(frame_t *f) {
     portENTER_CRITICAL(&s_guard);frame_t *old=s_frame;s_frame=f;portEXIT_CRITICAL(&s_guard);
     if(old) release_frame(&old->view);
@@ -142,15 +144,20 @@ void muse_avatar_motion_refresh(bool begin) {
     s_refreshing=begin;
     s_refresh_frame=begin ? s_frame : NULL;
     if(s_refresh_frame) s_refresh_frame->refs++;
+    size_t returning=old && old!=s_frame?frame_bytes(old):0;
+    atomic_fetch_add(&s_returning,returning);
     portEXIT_CRITICAL(&s_guard);
     if(old) release_frame(&old->view);
+    atomic_fetch_sub(&s_returning,returning);
 }
-/* What a refresh holds beyond the published frame: the frame it began with,
- * since replaced or dropped. Its room comes back when the refresh ends. */
+/* What a refresh holds beyond the published frame, or is freeing now: the
+ * frame it began with, since replaced or dropped. Its room comes back when the
+ * refresh ends. The pin moves to s_returning under the lock and leaves it only
+ * once freed, so its bytes are always here or in free PSRAM. */
 static size_t refresh_extra(void) {
     portENTER_CRITICAL(&s_guard);
     frame_t *f=s_refresh_frame!=s_frame?s_refresh_frame:NULL;
-    size_t bytes=f?sizeof(frame_t)+(size_t)f->view.data.width*f->view.data.height*2:0;
+    size_t bytes=(f?frame_bytes(f):0)+atomic_load(&s_returning);
     portEXIT_CRITICAL(&s_guard);return bytes;
 }
 const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
@@ -197,8 +204,8 @@ bool muse_avatar_motion_drop_frame(void) {
     portENTER_CRITICAL(&s_guard);bool had=s_frame!=NULL;portEXIT_CRITICAL(&s_guard);
     if(had)publish(NULL);
     /* A refresh keeps its frame to its end, even a redraw without the
-     * avatar, and the caller allocates next: wait for that room, bounded in
-     * case a refresh never ends. */
+     * avatar, and the caller allocates next: wait for the refresh to let it
+     * go, bounded in case one never ends. */
     bool pinned=refresh_extra();
     for(int i=0;i<250 && refresh_extra();i++) vTaskDelay(pdMS_TO_TICKS(2));
     return had || pinned;
@@ -350,10 +357,13 @@ static void run(void *arg) {
                 if(!admission_since)admission_since=now;
                 if(now-admission_since>5000000) {admission_failed=true;break;}
                 /* A refresh begun before the last picture still holds the
-                 * one before it: when that is the shortfall, look again
-                 * as the refresh ends, not a second later. */
-                size_t back=sram?refresh_extra():0;
-                bool soon=back && free_psram+back>=RESERVE && need<=free_psram+back-RESERVE;
+                 * one before it, or is freeing it: when that, or room freed
+                 * since the first look, covers the need, look again as the
+                 * refresh ends, not a second later. Read in this order, a
+                 * frame freed in between counts twice, never not at all. */
+                size_t back=refresh_extra();
+                size_t free_now=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+                bool soon=sram && free_now+back>=RESERVE && need<=free_now+back-RESERVE;
                 vTaskDelay(pdMS_TO_TICKS(soon?2:1000));continue;
             }
             if(!scratch) scratch=heap_caps_malloc(MUSE_AVATAR_FRAME_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
