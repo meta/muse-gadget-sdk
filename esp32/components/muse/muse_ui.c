@@ -987,6 +987,9 @@ static uint16_t s_strip_background[STRIPS] PIXEL_UI_PSRAM;
 #if CONFIG_MUSE_AVATAR_SYNC
 static const muse_avatar_image_t *s_strip_images[STRIPS];
 static muse_avatar_transform_t s_strip_transform[STRIPS];
+#if CONFIG_MUSE_AVATAR_FULL_BLEED
+static muse_avatar_cover_plan_t s_strip_cover[STRIPS];
+#endif
 #if MUSE_RING_BACKDROP
 static bool ring_behind_avatar(const muse_avatar_image_t *image);
 static bool s_strip_behind[STRIPS];   /* once per open: the check walks the frame's edges */
@@ -1038,6 +1041,19 @@ static lv_result_t muse_dec_open(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
 #endif
             s_strip_images[i] = display_personal_avatar();
             s_strip_transform[i] = s_avatar_transform;
+#if CONFIG_MUSE_AVATAR_FULL_BLEED
+            if (s_strip_images[i]) {
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+                const uint8_t *alpha = muse_avatar_image_alpha(s_strip_images[i]);
+#else
+                const uint8_t *alpha = NULL;
+#endif
+                if (!muse_avatar_cover_fill_plan(&s_strip_images[i]->data, alpha,
+                                                 (int)s_muse_src.header.w, &s_strip_cover[i])) {
+                    s_strip_cover[i] = (muse_avatar_cover_plan_t){ 0 };
+                }
+            }
+#endif
 #if MUSE_RING_BACKDROP
             s_strip_behind[i] = s_strip_images[i] && ring_behind_avatar(s_strip_images[i]);
 #endif
@@ -1214,8 +1230,9 @@ static lv_result_t muse_dec_get_area(lv_image_decoder_t *dec, lv_image_decoder_d
 #else
             const uint8_t *alpha = NULL;
 #endif
-            personal = muse_avatar_blit_alpha_cover(&s_strip_images[i]->data,alpha,dsc->header.w,
-                                        s_strip_transform[i].filter,s_strip_background[i],(uint16_t *)buf->data,
+            personal = muse_avatar_blit_alpha_cover_plan(&s_strip_images[i]->data,alpha,dsc->header.w,
+                                        &s_strip_cover[i],s_strip_transform[i].filter,
+                                        s_strip_background[i],(uint16_t *)buf->data,
                                         buf->header.stride / sizeof(uint16_t),full->x1,full->x2,y1,y2);
 #else
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
@@ -2466,7 +2483,8 @@ static int read_top_under(int spk_y)
     int spk_bottom = spk_y + (SPEAKER_PX + SPEAKER_GROW_PX) / 2;
     int top = (s_read_art > spk_bottom ? s_read_art : spk_bottom) + 8;
 #if CONFIG_MUSE_AVATAR_FULL_BLEED && CONFIG_MUSE_AVATAR_CANVAS_PX > 0
-    int below_head = s_h / 2 - s_canvas_px + s_canvas_px * 3 / 5;
+    int below_head = s_h / 2 - s_canvas_px +
+                     (s_canvas_px >= 400 ? s_canvas_px * 2 / 3 : s_canvas_px * 3 / 5);
     if (top < below_head) top = below_head;
 #endif
     return top;

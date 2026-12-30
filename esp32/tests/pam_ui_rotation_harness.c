@@ -36,7 +36,7 @@ static void check_full_frame_bands_and_avatar_geometry(unsigned q)
         CHUNK_BYTES = W * 8 * 2,
         GAP_X = 6,
         GAP_Y = 0,
-        CANVAS_PX = 384,
+        CANVAS_PX = 416,
         BIG_Y = (H - CANVAS_PX) / 2,
         CX1 = (W - CANVAS_PX) / 2,
         CY1 = H / 2 + BIG_Y - CANVAS_PX / 2,
@@ -45,46 +45,64 @@ static void check_full_frame_bands_and_avatar_geometry(unsigned q)
         SENTINEL = 0x07E0u, /* bright green: fails loudly if any pixel is unwritten */
     };
 
-    assert(CX1 == 41 && CX2 == 425 && W - CX2 == CX1);
-    assert(CY1 == 82 && CY2 == 466 && H - CY2 == 0);
+    assert(CX1 == 25 && CX2 == 441 && W - CX2 == CX1);
+    assert(CY1 == 50 && CY2 == 466 && H - CY2 == 0);
 
-    /* Render a non-sentinel cover-blitted avatar frame (square + landscape + portrait). */
-    const int dims[3][2] = { { 240, 240 }, { 320, 240 }, { 240, 320 } };
+    /* Render non-sentinel cover-fill avatar frames:
+     *   0: 466x466 dark-top still with 48 trailing black rows
+     *   1: 240x240 animated clip with 24 trailing black rows
+     *   2: 320x240 landscape edge-to-edge
+     *   3: 240x320 portrait edge-to-edge */
+    const int dims[4][3] = {
+        { 466, 466, 48 },
+        { 240, 240, 24 },
+        { 320, 240, 0 },
+        { 240, 320, 0 },
+    };
     uint16_t *canvas = malloc((size_t)CANVAS_PX * CANVAS_PX * sizeof(uint16_t));
     assert(canvas);
 
-    for (int d = 0; d < 3; d++) {
-        int sw = dims[d][0], sh = dims[d][1];
-        uint16_t *src_img = malloc((size_t)sw * sh * sizeof(uint16_t));
+    for (int d = 0; d < 4; d++) {
+        int sw = dims[d][0], sh = dims[d][1], pad = dims[d][2];
+        uint16_t *src_img = calloc((size_t)sw * sh, sizeof(uint16_t));
         assert(src_img);
-        for (int y = 0; y < sh; y++) {
+        int top_pad = pad > 0 ? pad / 2 : 0;
+        for (int y = top_pad; y < sh - pad; y++) {
             for (int x = 0; x < sw; x++) {
-                uint16_t r = (uint16_t)((x * 31) / sw);
-                uint16_t b = (uint16_t)((y * 31) / sh);
+                uint16_t r = (uint16_t)(2 + (x * 29) / sw);
+                uint16_t b = (uint16_t)(2 + (y * 29) / sh);
                 /* Non-green, non-black pixel encoding source coords. */
-                src_img[(size_t)y * sw + x] = (uint16_t)((r << 11) | (1u << 5) | b);
+                src_img[(size_t)y * sw + x] = (uint16_t)((r << 11) | (4u << 5) | b);
             }
         }
         muse_avatar_pixels_t px_img = { src_img, sw, sh };
+        muse_avatar_filter_t filter = (d == 0) ? MUSE_AVATAR_BILINEAR : MUSE_AVATAR_FAST_SMOOTH;
+        muse_avatar_cover_plan_t plan;
+        assert(muse_avatar_cover_fill_plan(&px_img, NULL, CANVAS_PX, &plan));
         for (int y0 = 0; y0 < CANVAS_PX; y0 += 16) {
             int y1 = y0 + 15 < CANVAS_PX ? y0 + 15 : CANVAS_PX - 1;
-            bool ok = muse_avatar_blit_alpha_cover(
-                &px_img, NULL, CANVAS_PX, MUSE_AVATAR_FAST_SMOOTH,
+            bool ok = muse_avatar_blit_alpha_cover_plan(
+                &px_img, NULL, CANVAS_PX, &plan, filter,
                 SENTINEL, canvas + (size_t)y0 * CANVAS_PX, CANVAS_PX,
                 0, CANVAS_PX - 1, y0, y1);
             assert(ok);
         }
         free(src_img);
 
-        /* Verify every single canvas row (including bottom row y=383) is covered (no bg/green). */
-        for (int i = 0; i < CANVAS_PX * CANVAS_PX; i++) {
-            assert(canvas[i] != SENTINEL);
-            assert(canvas[i] != 0);
+        /* Verify the bottom row (y=415 in canvas -> screen y=465) is covered (no black gutter, no sentinel). */
+        for (int x = 0; x < CANVAS_PX; x++) {
+            uint16_t px = canvas[(size_t)(CANVAS_PX - 1) * CANVAS_PX + x];
+            assert(px != SENTINEL && px != 0);
+        }
+        if (pad == 0) {
+            for (int i = 0; i < CANVAS_PX * CANVAS_PX; i++) {
+                assert(canvas[i] != SENTINEL && canvas[i] != 0);
+            }
         }
 
-        if (d > 0) continue; /* Full band transfer check once using square cover frame. */
+        if (d > 1) continue; /* Full band transfer check for BOTH still (d=0) and clip (d=1). */
 
-        /* Build full logical screen initialized to black outside avatar canvas. */
+        /* Build full logical screen initialized to black (sentinel replaced with black outside canvas/subject). */
         uint16_t *logical = calloc((size_t)W * H, sizeof(uint16_t));
         uint16_t *gram = malloc((size_t)W * H * sizeof(uint16_t));
         uint8_t *writes = calloc((size_t)W * H, 1);
@@ -95,7 +113,8 @@ static void check_full_frame_bands_and_avatar_geometry(unsigned q)
             for (int x = 0; x < W; x++) {
                 gram[(size_t)y * W + x] = SENTINEL;
                 if (x >= CX1 && x < CX2 && y >= CY1 && y < CY2) {
-                    logical[(size_t)y * W + x] = canvas[(size_t)(y - CY1) * CANVAS_PX + (x - CX1)];
+                    uint16_t c = canvas[(size_t)(y - CY1) * CANVAS_PX + (x - CX1)];
+                    logical[(size_t)y * W + x] = (c == SENTINEL) ? 0 : c;
                 }
             }
         }
@@ -138,7 +157,7 @@ static void check_full_frame_bands_and_avatar_geometry(unsigned q)
         }
 
         /* Every pixel of the 466x466 active window written exactly once, no green streak. */
-        int av_min_x = W, av_max_x = -1, av_min_y = H, av_max_y = -1;
+        int av_min_x = W, av_max_x = -1, av_max_y = -1;
         for (int py = 0; py < H; py++) {
             for (int px = 0; px < W; px++) {
                 assert(writes[(size_t)py * W + px] == 1);
@@ -149,14 +168,13 @@ static void check_full_frame_bands_and_avatar_geometry(unsigned q)
                 if (got != 0) {
                     if (lp.x < av_min_x) av_min_x = lp.x;
                     if (lp.x > av_max_x) av_max_x = lp.x;
-                    if (lp.y < av_min_y) av_min_y = lp.y;
                     if (lp.y > av_max_y) av_max_y = lp.y;
                 }
             }
         }
-        /* Pin exact avatar logical bounding box: flush bottom (465), symmetric sides (41/41). */
-        assert(av_min_x == 41 && av_max_x == 424);
-        assert(av_min_y == 82 && av_max_y == 465);
+        /* Pin bottom-anchored flush bottom (y=465) and symmetric sides (25/25) for BOTH still and clip. */
+        assert(av_min_x == 25 && av_max_x == 440);
+        assert(av_max_y == 465);
 
         free(logical);
         free(gram);

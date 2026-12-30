@@ -43,6 +43,34 @@ bool muse_avatar_blit_alpha_cover(const muse_avatar_pixels_t *image, const uint8
                                   int canvas_px, muse_avatar_filter_t filter, uint16_t background,
                                   uint16_t *dst, int stride_px, int x0, int x1, int y0, int y1);
 
+/* Precomputed cover-fill placement (computed once per image/frame open). */
+typedef struct {
+    int w, h;
+    int left, top;
+} muse_avatar_cover_plan_t;
+
+/* Index (0..height-1) of the lowest row containing real non-black subject
+ * pixels. Ignores isolated codec noise; returns height-1 for blank images. */
+int muse_avatar_subject_bottom_row(const muse_avatar_pixels_t *image, const uint8_t *alpha);
+
+/* Compute symmetric horizontal cover placement that brings the subject bottom
+ * flush to canvas_px-1 with zero trailing black gutter. When the top edge is
+ * black, shifts down (no extra zoom, up to canvas_px/4); when the top edge
+ * is non-black, zooms just enough to fill both top and bottom (up to 4/3x). */
+bool muse_avatar_cover_fill_plan(const muse_avatar_pixels_t *image, const uint8_t *alpha,
+                                 int canvas_px, muse_avatar_cover_plan_t *out);
+
+bool muse_avatar_blit_alpha_cover_plan(const muse_avatar_pixels_t *image, const uint8_t *alpha,
+                                       int canvas_px, const muse_avatar_cover_plan_t *plan,
+                                       muse_avatar_filter_t filter, uint16_t background,
+                                       uint16_t *dst, int stride_px,
+                                       int x0, int x1, int y0, int y1);
+
+bool muse_avatar_blit_alpha_cover_fill(const muse_avatar_pixels_t *image, const uint8_t *alpha,
+                                       int canvas_px, muse_avatar_filter_t filter,
+                                       uint16_t background, uint16_t *dst, int stride_px,
+                                       int x0, int x1, int y0, int y1);
+
 /* Immutable RGB565 input; contain-fit into the current square canvas. zoom is
  * 950..1000, so pet/speech feedback never crops or moves outside the canvas.
  * Coordinates are inclusive, matching muse_pixel_scale. No allocation or I/O. */

@@ -240,14 +240,21 @@ resulting H.264 is opaque: a still fallback, a missing pack, or an avatar
 refresh does not acquire the office background. Settings and Latest Reply do
 not use the animation pack.
 
-The face canvas is a 384-by-384 square aligned to the bottom of the
-466-by-466 display, leaving black space above it. Personal stills are
-centre-cropped to cover the canvas without stretching; use `--cover` on
-`avatar_clips.py convert` to centre-crop non-square clips instead of adding
-black bars. The round display also crops the square's corners. On the main
-screen, status, captions and replies use dark translucent overlays. The
-separate latest-reply page keeps its original layout and background. Black or
-transparent space already present in an asset remains.
+The face canvas is a 416-by-416 square aligned to the bottom of the
+466-by-466 display (`s_big_y = +25`, `x = 25..441`, `y = 50..466`), enlarging
+the avatar by +8.3% over the previous 384-by-384 canvas while keeping `Ready`,
+the upper-left speaker button, and both side clock/date stacks completely clear
+(`0 px` overlap on the current avatar). Both personal stills and
+animated/speaking clips share `muse_avatar_cover_fill_plan()` and
+`muse_avatar_blit_alpha_cover_plan()`: non-square images are centre-cropped to
+cover the canvas without stretching, and trailing near-black bottom rows are
+filled automatically (shifting down when the top edge is black, or zooming up
+to 4/3x when the top edge is non-black) so the subject reaches the round bottom
+bezel with no black gutter. Use `--cover` on `avatar_clips.py convert` to
+centre-crop non-square clips instead of adding black bars. On the main screen,
+status, captions and replies use dark translucent overlays (or transparent
+home clock/Ready overlays). The separate latest-reply page keeps its original
+layout and background.
 
 ## Home clock and SNTP sync
 

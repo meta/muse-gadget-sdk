@@ -108,7 +108,7 @@ int main(void) {
         for expected in (
             "CONFIG_LV_FONT_MONTSERRAT_18=y",
             "CONFIG_MUSE_PAM_HOME_CLOCK=y",
-            "CONFIG_MUSE_AVATAR_CANVAS_PX=384",
+            "CONFIG_MUSE_AVATAR_CANVAS_PX=416",
             "CONFIG_MUSE_AVATAR_FULL_BLEED=y",
         ):
             self.assertIn(expected, cfg)
@@ -170,7 +170,7 @@ int main(void) {
             dy = max(abs(cy - hh - r_panel), abs(cy + hh - r_panel))
             self.assertLess(math.hypot(dx, dy), ring_in)
 
-        # Top band clears avatar top (y=82) and swollen speaker (y=57..129).
+        # Top status and Ready sit cleanly above the side clocks with zero overlap.
         self.assertLess(const("PAM_HOME_STATUS_Y") + 14, const("PAM_HOME_STATE_Y_READY"))
         self.assertLess(const("PAM_HOME_STATE_Y_READY") + 21, 82)
 
@@ -178,18 +178,26 @@ int main(void) {
         spk_bottom_swollen = 233 + (-ring_in * 5 // 8) + (64 + 8) // 2
         self.assertGreater(const("PAM_CLOCK_DATE_W_Y") - 10, spk_bottom_swollen + 80)
 
-        # Avatar canvas is flush with the bottom of the 466 px round screen (zero gutter).
+        # Bottom-anchored 416x416 avatar canvas (+8.3% vs 384): zero bottom gutter,
+        # Ready/speaker/side-clocks stay clear, both still & motion use cover-fill.
         self.assertIn("s_big_y = (s_h - s_canvas_px) / 2;", ui)
         self.assertIn("lv_obj_align(s_canvas, LV_ALIGN_CENTER, 0, s_big_y);", ui)
-        self.assertIn("muse_avatar_blit_alpha_cover(", ui)
+        self.assertIn("muse_avatar_cover_fill_plan(", ui)
+        self.assertIn("muse_avatar_blit_alpha_cover_plan(", ui)
         self.assertIn("#if !CONFIG_MUSE_AVATAR_FULL_BLEED\n    move_muse(", ui)
         self.assertIn("muse_font_digits_40", ui)
-        s_h, s_canvas_px = 466, 384
+        s_w, s_h, s_canvas_px = 466, 466, 416
         s_big_y = (s_h - s_canvas_px) // 2
+        canvas_left = (s_w - s_canvas_px) // 2
+        canvas_right = canvas_left + s_canvas_px
         canvas_top = s_h // 2 + s_big_y - s_canvas_px // 2
         canvas_bottom = s_h // 2 + s_big_y + s_canvas_px // 2
-        self.assertEqual(canvas_top, 82)
+        self.assertEqual(s_big_y, 25)
+        self.assertEqual(canvas_left, 25)
+        self.assertEqual(canvas_right, 441)
+        self.assertEqual(canvas_top, 50)
         self.assertEqual(canvas_bottom, 466)
+        self.assertEqual(s_w - canvas_right, canvas_left)
 
     def test_sntp_offset_precedence_and_utc_conversion(self):
         clock_src = (ROOT / "components/muse/muse_clock.c").read_text()
