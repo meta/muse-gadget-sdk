@@ -257,6 +257,17 @@ def test_edit_can_remove_a_leading_combining_mark(display):
     assert asyncio.run(display.readline(65536)) == b'a\n'
 
 
+@pytest.mark.parametrize('text', ['東京\u3000大阪', '1\u202f234', '20\u00a0kg'])
+def test_editor_preserves_unicode_spaces(display, text):
+    display.screen.keys.extend(text + '\n')
+    assert asyncio.run(display.readline(65536)) == (text + '\n').encode()
+
+
+def test_editor_ignores_control_and_line_separators(display):
+    display.screen.keys.extend('a\t\u2028\u2029\x1bb\n')
+    assert asyncio.run(display.readline(65536)) == b'ab\n'
+
+
 def test_editor_unicode_delete_and_exit(display):
     display.screen.keys.extend(['a', '界', 'b', curses.KEY_LEFT,
                                 curses.KEY_BACKSPACE, 'é', curses.KEY_HOME,
