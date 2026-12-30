@@ -151,18 +151,22 @@ if(NOT MUSE_SIM_FETCH_DEPS)
                 "was not found and MUSE_SIM_FETCH_DEPS is OFF")
     endif()
     # A system library is already compiled, so the build cannot apply the
-    # firmware's fixes for LVGL 9.6's image transform reads and draw buffer
-    # sizes to it (cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake);
-    # the simulator would then render differently from a board, and its
-    # sanitizer tests would fault.
+    # firmware's fixes for LVGL 9.6's image transform reads, draw buffer sizes
+    # and compressed-font decoder to it (cmake/lvgl_transform_fix.cmake,
+    # cmake/lvgl_draw_buf_fix.cmake, cmake/lvgl_font_fix.cmake); the simulator
+    # would then render differently from a board, and its sanitizer tests would
+    # fault.
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_transform_fix.cmake")
     include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_draw_buf_fix.cmake")
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_font_fix.cmake")
     if(MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_TRANSFORM_FIX_VERSION OR
-       MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_DRAW_BUF_FIX_VERSION)
+       MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_DRAW_BUF_FIX_VERSION OR
+       MUSE_SIM_LVGL_VERSION VERSION_EQUAL MUSE_LVGL_FONT_FIX_VERSION)
         message(FATAL_ERROR
-                "a system LVGL ${MUSE_SIM_LVGL_VERSION} cannot take the image transform and draw "
-                "buffer fixes: build with MUSE_SIM_FETCH_DEPS=ON until an LVGL release has them "
-                "(cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake)")
+                "a system LVGL ${MUSE_SIM_LVGL_VERSION} cannot take the image transform, draw "
+                "buffer and font decoder fixes: build with MUSE_SIM_FETCH_DEPS=ON until an LVGL "
+                "release has them (cmake/lvgl_transform_fix.cmake, cmake/lvgl_draw_buf_fix.cmake, "
+                "cmake/lvgl_font_fix.cmake)")
     endif()
 else()
     set(LV_BUILD_CONF_PATH "${CMAKE_CURRENT_SOURCE_DIR}/lv_conf.h" CACHE FILEPATH "" FORCE)
@@ -189,6 +193,11 @@ else()
     muse_lvgl_draw_buf_fix_file("${lvgl_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/lvgl_draw_buf_fix"
                                 MUSE_SIM_LVGL_DRAW_BUF_FIXED)
     muse_lvgl_draw_buf_fix_target(lvgl "${MUSE_SIM_LVGL_DRAW_BUF_FIXED}" "${lvgl_SOURCE_DIR}")
+    # And its fix for LVGL 9.6's compressed-font decoder state (cmake/lvgl_font_fix.cmake):
+    # the simulator's two draw threads decode the Noto Sans SC font at once too.
+    include("${CMAKE_CURRENT_SOURCE_DIR}/../cmake/lvgl_font_fix.cmake")
+    muse_lvgl_font_fix_file("${lvgl_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/lvgl_font_fix" MUSE_SIM_LVGL_FONT_FIXED)
+    muse_lvgl_font_fix_target(lvgl "${MUSE_SIM_LVGL_FONT_FIXED}" "${lvgl_SOURCE_DIR}")
 
     # Both LVGL's SDL display driver and its SDL2 OS abstraction include SDL
     # headers while LVGL itself is compiled.

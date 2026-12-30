@@ -679,7 +679,7 @@ menu "Muse"
             1-bit bitmaps, in the same 16 px cell. Covers the 5401 frequently
             used hanzi of Big5, bopomofo and kana, and no Hangul: rarer
             characters, most Simplified-only ones and Korean show as boxes.
-            Takes about 800 KB of flash, against about 1.2 MB. E-paper boards
+            Takes about 770 KB of flash, against about 1.2 MB. E-paper boards
             draw Unifont only.
 
     config MUSE_CJK_FONT_24
