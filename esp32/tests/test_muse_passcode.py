@@ -109,8 +109,8 @@ class Record(Base):
         rec = bytes.fromhex(self.h("rec"))
         fmt, on, lock, tries, level = rec[:5]
         salt, digest = rec[5:21], rec[21:53]
-        self.assertEqual((fmt, on, lock, tries, level), (2, 1, 0, 0, 0))
-        self.assertEqual((len(rec), rec[53]), (54, 0))   # format 2: its last byte reserved, 0
+        self.assertEqual((fmt, on, lock, tries, level), (3, 1, 0, 0, 0))
+        self.assertEqual((len(rec), rec[53]), (54, 0))   # format 3: byte 53 = locked flag (0 when unlocked)
         self.assertEqual(salt, bytes(range(0x10, 0x20)))
         self.assertEqual(digest, hashlib.sha256(salt + b"mg-passcode-v1" + b"2738").digest())
         self.assertNotIn(b"2738", rec)
@@ -118,24 +118,32 @@ class Record(Base):
         self.assertEqual(status, "on unlocked tries=0 wait=0")   # never the code, salt or hash
         self.assertNotIn("2738", status)
 
-    def test_format_1_records_read_and_stored_as_format_2(self):
-        # The earlier record (53 bytes, format 1): kept, stored again as format 2 (its reserved byte 0).
+    def test_format_1_records_read_and_stored_as_format_3(self):
+        # Format 1 (53 bytes): kept, stored again as format 3 (locked byte 0).
         self.h("set 2738 0")
         rec = bytearray(bytes.fromhex(self.h("rec")))
         rec[0] = 1
         d = self.h.kv("load %s 0" % rec[:53].hex())
-        self.assertEqual((d["dirty"], d["locked"]), ("1", "1"))   # a boot locks
+        self.assertEqual((d["dirty"], d["locked"]), ("1", "1"))   # BLE mode boot locks
         new = bytes.fromhex(self.h("rec"))
-        self.assertEqual((new[0], new[53], new[5:53]), (2, 0, bytes(rec[5:53])))
+        self.assertEqual((new[0], new[53], new[5:53]), (3, 0, bytes(rec[5:53])))
         self.assertEqual(self.h.kv("check 2738 0")["_"], "right")
-        rec[0] = 3   # an unknown format reads as no passcode
+        # Format 2 (54 bytes, BLE): migrated in RAM cleanly, BLE mode still locks on boot.
+        rec2 = bytearray(bytes.fromhex(self.h("rec")))
+        rec2[0] = 2
+        rec2[53] = 0
+        d2 = self.h.kv("load %s 0" % rec2.hex())
+        self.assertEqual((d2["dirty"], d2["locked"], d2["on"]), ("0", "1", "1"))
+        self.assertEqual(bytes.fromhex(self.h("rec"))[0], 3)
+        rec[0] = 4   # an unknown format reads as no passcode
         self.assertEqual(self.h.kv("load %s 0" % rec.hex())["on"], "0")
 
     def test_the_reserved_byte_reads_as_0(self):
-        # A format 2 record whose last byte isn't 0 loads as it is otherwise, unchanged in store until its next write,
+        # A format 2 BLE record whose reserved byte isn't 0 ignores it, unchanged in store until next write,
         # which writes 0; Turn off and the pairing's erase write 0 too.
         self.h("set 2738 0")
         rec = bytearray(bytes.fromhex(self.h("rec")))
+        rec[0] = 2
         rec[53] = 30
         d = self.h.kv("load %s 0" % rec.hex())
         self.assertEqual((d["dirty"], d["on"], d["locked"]), ("0", "1", "1"))

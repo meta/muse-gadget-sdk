@@ -50,7 +50,19 @@ typedef enum {
     MUSE_PASS_WHY_PHONE_CALL,  /* "Call from phone": the phone started a call */
 } muse_pass_why_t;
 
-#if MUSE_HOME_UI
+#if defined(ESP_PLATFORM)
+#include "sdkconfig.h"
+#if (defined(CONFIG_MUSE_GADGET_BLE_AUDIO) && CONFIG_MUSE_GADGET_BLE_AUDIO) || \
+    (defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK)
+#define MUSE_PASSCODE_ENABLED 1
+#else
+#define MUSE_PASSCODE_ENABLED 0
+#endif
+#else
+#define MUSE_PASSCODE_ENABLED 1
+#endif
+
+#if MUSE_PASSCODE_ENABLED
 /* Loads the record (a passcode that's on starts locked: a reboot locks).
  * Once, before the UI starts. */
 void muse_passcode_init(void);
@@ -89,6 +101,11 @@ void muse_passcode_set_lock_mode(muse_pass_lock_t mode);
 
 /* Any task: `pass lock` (bench). Nothing without a passcode. */
 void muse_passcode_lock_now(void);
+/* Any task: manual lock trigger (double-tap action button or Settings > Lock).
+ * Locks immediately if a PIN is set; otherwise queues the first-time Set PIN
+ * flow (which locks immediately after confirmation). */
+void muse_passcode_request_lock(void);
+bool muse_passcode_take_lock_request(void);
 /* Any task: the pairing's erase (Reset pairing, the app's Forget over a
  * proven link, a setup reset, a completed Link setup, a factory reset):
  * the passcode lives and dies with the pairing. */
@@ -140,6 +157,8 @@ static inline void muse_passcode_tick(uint32_t idle_ms, bool stays_on, bool busy
 static inline muse_pass_lock_t muse_passcode_lock_mode(void) { return MUSE_PASS_LOCK_SCREEN_OFF; }
 static inline void muse_passcode_set_lock_mode(muse_pass_lock_t mode) { (void)mode; }
 static inline void muse_passcode_lock_now(void) {}
+static inline void muse_passcode_request_lock(void) {}
+static inline bool muse_passcode_take_lock_request(void) { return false; }
 static inline void muse_passcode_forget(const char *why) { (void)why; }
 static inline bool muse_passcode_store_clean(void) { return true; }
 static inline void muse_passcode_clear(void) {}

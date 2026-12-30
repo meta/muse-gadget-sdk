@@ -48,8 +48,9 @@ extern "C" {
 #define MUSE_PASS_DIGITS 4
 #define MUSE_PASS_SALT_LEN 16
 #define MUSE_PASS_HASH_LEN 32
-#define MUSE_PASS_FORMAT 2               /* the record's layout (1: an earlier one); any other loads as unreadable: locked */
-#define MUSE_PASS_FORMAT_1_SIZE 53       /* format 1's blob: one byte shorter (no reserved byte) */
+#define MUSE_PASS_FORMAT 3               /* 1: 53B; 2: 54B (reserved=0); 3: 54B (locked flag); any other loads off */
+#define MUSE_PASS_FORMAT_1_SIZE 53       /* format 1's blob: one byte shorter (no locked/reserved byte) */
+#define MUSE_PASS_FORMAT_2 2             /* BLE format 2 (byte 53 reserved, reboot starts locked for non-manual) */
 #define MUSE_PASS_TAG "mg-passcode-v1"   /* hashed between the salt and the digits (the format tag) */
 #define MUSE_PASS_FREE_TRIES 5           /* wrong codes in a row before the first wait */
 #define MUSE_PASS_WAIT_LEVELS 5          /* 30 s, 1, 2, 4, 5 min */
@@ -60,6 +61,7 @@ extern "C" {
 typedef enum {
     MUSE_PASS_LOCK_SCREEN_OFF = 0,   /* default */
     MUSE_PASS_LOCK_AFTER_5_MIN = 1,
+    MUSE_PASS_LOCK_MANUAL = 2,       /* manual only: never auto-locks; locked state persists across reboot */
 } muse_pass_lock_t;
 
 /* The stored record (the settings store's "passcode" blob). Never sent,
@@ -72,8 +74,9 @@ typedef struct {
     uint8_t wait_level;   /* the wait level in force once tries >= 5: 0..4 */
     uint8_t salt[MUSE_PASS_SALT_LEN];
     uint8_t hash[MUSE_PASS_HASH_LEN];
-    /* Format 2's last byte: reserved, 0. */
-    uint8_t reserved;
+    /* Format 3's last byte: 1 if locked (persisted in MUSE_PASS_LOCK_MANUAL).
+     * Format 2's reserved byte (0, ignored on load for BLE modes). */
+    uint8_t locked;
 } muse_pass_rec_t;
 
 /* False if the hash failed: then nothing is set, and no code is right. */

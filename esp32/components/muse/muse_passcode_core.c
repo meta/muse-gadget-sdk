@@ -51,22 +51,33 @@ static void rec_default(muse_pass_rec_t *r)
 void muse_pass_init(muse_pass_t *p, const muse_pass_rec_t *rec, int64_t now_ms)
 {
     memset(p, 0, sizeof(*p));
-    if (rec && (rec->format == MUSE_PASS_FORMAT || rec->format == 1)) {
+    if (rec && (rec->format == MUSE_PASS_FORMAT || rec->format == MUSE_PASS_FORMAT_2 || rec->format == 1)) {
+        uint8_t orig_fmt = rec->format;
         p->rec = *rec;
-        if (rec->format == 1) {
+        if (orig_fmt == 1) {
             p->rec.format = MUSE_PASS_FORMAT;   /* the earlier layout, one byte shorter */
+            p->rec.locked = 0;
             p->dirty = true;
+        } else if (orig_fmt == MUSE_PASS_FORMAT_2) {
+            p->rec.format = MUSE_PASS_FORMAT;   /* migrate in RAM; persisted on next store */
+            p->rec.locked = 0;                  /* byte 53 was reserved in format 2 */
+        } else {
+            p->rec.locked = p->rec.locked ? 1 : 0;
         }
-        p->rec.reserved = 0;   /* unused: written as 0 from the next store on */
-        if (p->rec.lock > MUSE_PASS_LOCK_AFTER_5_MIN) p->rec.lock = MUSE_PASS_LOCK_SCREEN_OFF;
+        if (p->rec.lock > MUSE_PASS_LOCK_MANUAL) p->rec.lock = MUSE_PASS_LOCK_SCREEN_OFF;
         if (p->rec.wait_level >= MUSE_PASS_WAIT_LEVELS) p->rec.wait_level = MUSE_PASS_WAIT_LEVELS - 1;
         if (!p->rec.on) {
             p->rec.tries = p->rec.wait_level = 0;
+            p->rec.locked = 0;
         }
     } else {
         rec_default(&p->rec);
     }
-    p->locked = p->rec.on;   /* a reboot starts locked */
+    if (p->rec.lock == MUSE_PASS_LOCK_MANUAL) {
+        p->locked = p->rec.on && (p->rec.locked != 0);
+    } else {
+        p->locked = p->rec.on;   /* BLE modes: a reboot starts locked */
+    }
     if (p->rec.on && p->rec.tries >= MUSE_PASS_FREE_TRIES) {
         /* After a reboot the current level's wait starts again. */
         p->wait_until_ms = now_ms + (int64_t)muse_pass_wait_s(p->rec.wait_level) * 1000;
@@ -78,6 +89,7 @@ void muse_pass_init_unreadable(muse_pass_t *p)
     memset(p, 0, sizeof(*p));
     rec_default(&p->rec);
     p->rec.on = 1;   /* no salt or hash: muse_pass_check never takes a code (unreadable) */
+    p->rec.locked = 1;
     p->locked = true;
     p->unreadable = true;
 }
@@ -86,8 +98,8 @@ bool muse_pass_screen_off(muse_pass_t *p, int64_t now_ms, bool busy)
 {
     p->dark = true;
     p->after_due = false;
-    if (!p->rec.on || p->locked || busy) {
-        return false;   /* busy: the first screen-off after the call or turn locks */
+    if (!p->rec.on || p->locked || busy || p->rec.lock == MUSE_PASS_LOCK_MANUAL) {
+        return false;   /* busy: the first screen-off after the call or turn locks; manual never auto-locks */
     }
     if (p->rec.lock == MUSE_PASS_LOCK_SCREEN_OFF) {
         p->locked = true;
@@ -100,6 +112,10 @@ bool muse_pass_screen_off(muse_pass_t *p, int64_t now_ms, bool busy)
 
 static bool after_lapsed(muse_pass_t *p, int64_t now_ms)
 {
+    if (p->rec.lock == MUSE_PASS_LOCK_MANUAL) {
+        p->after_due = false;
+        return false;
+    }
     if (p->after_due && p->rec.on && now_ms - p->dark_since_ms >= MUSE_PASS_AFTER_MS) {
         p->after_due = false;
         if (!p->locked) {
@@ -120,7 +136,7 @@ bool muse_pass_screen_on(muse_pass_t *p, int64_t now_ms)
 
 bool muse_pass_tick(muse_pass_t *p, int64_t now_ms, uint32_t idle_ms, bool stays_on, bool busy)
 {
-    if (!p->rec.on || p->locked) {
+    if (!p->rec.on || p->locked || p->rec.lock == MUSE_PASS_LOCK_MANUAL) {
         return false;
     }
     if (p->dark) {
@@ -135,13 +151,17 @@ bool muse_pass_tick(muse_pass_t *p, int64_t now_ms, uint32_t idle_ms, bool stays
 
 bool muse_pass_press(muse_pass_t *p, int64_t now_ms)
 {
-    return p->dark && after_lapsed(p, now_ms);
+    return p->rec.lock != MUSE_PASS_LOCK_MANUAL && p->dark && after_lapsed(p, now_ms);
 }
 
 void muse_pass_lock_now(muse_pass_t *p)
 {
     if (p->rec.on) {
         p->locked = true;
+        if (p->rec.lock == MUSE_PASS_LOCK_MANUAL && !p->rec.locked) {
+            p->rec.locked = 1;
+            p->dirty = !p->unreadable;
+        }
     }
 }
 
@@ -190,8 +210,9 @@ muse_pass_result_t muse_pass_check(muse_pass_t *p, const char digits[MUSE_PASS_D
         right = diff == 0;
     }
     if (right) {
-        if (p->rec.tries || p->rec.wait_level) {
+        if (p->rec.tries || p->rec.wait_level || p->rec.locked) {
             p->rec.tries = p->rec.wait_level = 0;
+            p->rec.locked = 0;
             p->dirty = true;
         }
         p->locked = false;
@@ -220,6 +241,7 @@ bool muse_pass_set(muse_pass_t *p, const char digits[MUSE_PASS_DIGITS], const ui
     p->rec.format = MUSE_PASS_FORMAT;
     p->rec.on = 1;
     p->rec.tries = p->rec.wait_level = 0;
+    p->rec.locked = 0;
     memcpy(p->rec.salt, salt, MUSE_PASS_SALT_LEN);
     memcpy(p->rec.hash, h, MUSE_PASS_HASH_LEN);
     wipe(h, sizeof(h));
@@ -244,8 +266,14 @@ void muse_pass_turn_off(muse_pass_t *p)
 
 void muse_pass_set_lock(muse_pass_t *p, muse_pass_lock_t lock)
 {
-    if (lock > MUSE_PASS_LOCK_AFTER_5_MIN || p->rec.lock == (uint8_t)lock) return;
+    if (lock > MUSE_PASS_LOCK_MANUAL || p->rec.lock == (uint8_t)lock) return;
     p->rec.lock = (uint8_t)lock;
+    if (lock != MUSE_PASS_LOCK_MANUAL) {
+        p->rec.locked = 0;
+    } else {
+        p->after_due = false;
+        p->rec.locked = p->locked ? 1 : 0;
+    }
     p->dirty = !p->unreadable;
 }
 

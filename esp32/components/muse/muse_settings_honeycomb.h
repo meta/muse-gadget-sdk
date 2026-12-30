@@ -52,6 +52,7 @@
 #define MUSE_HC_COLOR_ABOUT        0x475569
 #define MUSE_HC_COLOR_POWER        0xef4444
 #define MUSE_HC_COLOR_RESTART      0xf97316
+#define MUSE_HC_COLOR_LOCK         0x6d28d9
 #define MUSE_HC_COLOR_DEVELOPER    0x334155
 /* Harmonious extras for conditional home items outside the 15-bubble mock. */
 #define MUSE_HC_COLOR_LIVE_CALL    0x10b981

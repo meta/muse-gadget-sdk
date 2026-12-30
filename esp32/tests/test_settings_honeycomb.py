@@ -294,6 +294,7 @@ int main(void) {
             "ABOUT": "0x475569",
             "POWER": "0xef4444",
             "RESTART": "0xf97316",
+            "LOCK": "0x6d28d9",
             "DEVELOPER": "0x334155",
             "CALCULATOR": "0x4f46e5",
             "CURRENCY": "0x047857",
@@ -370,7 +371,7 @@ int main(void) {
             "Bluetooth", "Talk", "Appearance",
             "Avatar", "Passcode",
             "Muse", "About", "Power off",
-            "Restart", "Developer",
+            "Restart", "Lock", "Developer",
             "Live call", "Chat", "Run apps", "Apps", "Phone camera", "Weather", "WeatherXM",
         ])
 

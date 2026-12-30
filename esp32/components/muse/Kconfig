@@ -240,6 +240,17 @@ menu "Muse"
             everywhere. Active calls, recording, pairing prompts, wake presses,
             and the passcode lock keep their existing behavior.
 
+    config MUSE_PAM_PIN_LOCK
+        bool "Manual 4-digit PIN lock with double-tap action button"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C && !MUSE_GADGET_BLE_AUDIO && !MUSE_UI_FREEINK
+        default n
+        help
+            Enables the passcode core on the Wi-Fi pam-puck build without
+            flipping MUSE_HOME_UI. Manual lock only (no screen-off or idle
+            auto-lock); locked state persists across reboots. Double-tapping
+            the action button or tapping Settings > Lock locks the device (or
+            runs first-time Set PIN flow before locking).
+
     config MUSE_HONEYCOMB_ICONS
         bool "54 px Material icon masks for the round Settings honeycomb"
         depends on MUSE_ENABLED && !MUSE_UI_FREEINK

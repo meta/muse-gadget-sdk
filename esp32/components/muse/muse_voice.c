@@ -47,6 +47,9 @@
 #include "muse_action_home.h"
 #include "muse_ui.h"
 #endif
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+#include "muse_double_tap_lock.h"
+#endif
 #include "muse_mem.h"
 #if CONFIG_MUSE_PHOTO_NOTES
 #include "muse_photo_note.h"
@@ -1323,6 +1326,9 @@ static void threshold_buzz(void)
  * (held through it: the release stays queued for the turn, which ends at once).
  * Anything else ahead of it goes as got_event drops it.
  */
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+static int64_t s_last_tap_release_us;
+#endif
 static int release_vs(int64_t until)
 {
     muse_input_event_t ev;
@@ -1337,6 +1343,9 @@ static int release_vs(int64_t until)
                 return 1;
             }
             xQueueReceive(s_queue, &ev, 0);
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+            s_last_tap_release_us = ev.at_us ? ev.at_us : esp_timer_get_time();
+#endif
             muse_state_poke();
             NOTE_REAL_EDGE(ev);
             return 0;
@@ -1400,7 +1409,9 @@ static bool hold_gate(bool buzz)
     if (!press_held()) {
         s_pre_fill = 0;
         muse_mic_ring_set(false);
+#if !(defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK)
         barge_resume();   /* a tap: the reply plays on from where it paused */
+#endif
         ESP_LOGI(TAG, "tap: under %d ms, nothing sent", HOLD_MS);
         return false;
     }
@@ -1409,6 +1420,87 @@ static bool hold_gate(bool buzz)
     }
     return true;   /* the turn keeps the ring on and sends the pre-roll first */
 }
+
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+static void go_idle(const char *caption);
+typedef enum {
+    DT_RES_SINGLE = 0,
+    DT_RES_LOCK,
+    DT_RES_HOLD_NOTE,
+} dt_result_t;
+
+static dt_result_t double_tap_wait(muse_dt_ctx_t ctx, int64_t release_us, bool show_connecting, bool buzz)
+{
+    if (!muse_passcode_supported() || muse_passcode_locked() || release_us <= 0) {
+        return DT_RES_SINGLE;
+    }
+    muse_dt_t dt;
+    muse_dt_except_t ex = { .already_locked = muse_passcode_locked() };
+    if (!muse_dt_on_first_tap_release(&dt, ctx, release_us / 1000, &ex)) {
+        return DT_RES_SINGLE;
+    }
+    if (show_connecting) {
+        muse_wifi_power(MUSE_WIFI_FULL);
+        muse_state_set_caption("Connecting to Muse...");
+    }
+    int64_t window_end_us = release_us + MUSE_DT_WINDOW_MS * 1000LL;
+    bool second_down = false;
+    while (esp_timer_get_time() <= window_end_us) {
+        muse_input_event_t ev;
+        if (xQueuePeek(s_queue, &ev, 0) == pdTRUE) {
+            if (ev_synthetic(&ev) && ev.type != MUSE_PTT_CALL) {
+                xQueueReceive(s_queue, &ev, 0);
+                if (ev.type == MUSE_PTT_DOWN) muse_wakeword_turn_ended();
+                continue;
+            }
+            if (ev.type == MUSE_PTT_DOWN) {
+                int64_t at = ev.at_us ? ev.at_us : esp_timer_get_time();
+                if (muse_dt_on_second_down(&dt, at / 1000) == MUSE_DT_ACT_WAIT) {
+                    xQueueReceive(s_queue, &ev, 0);
+                    s_press_input_epoch = ev.epoch;
+                    s_press_mark = ev.mark;
+                    note_press(&ev);
+                    second_down = true;
+                    break;
+                }
+                return DT_RES_SINGLE; /* late (> 300 ms): leave queued for next pass */
+            }
+            xQueueReceive(s_queue, &ev, 0);
+            muse_state_poke();
+#if CONFIG_MUSE_REALTIME_VOICE
+            if (keep_call(&ev)) continue;
+#endif
+            NOTE_REAL_EDGE(ev);
+            muse_input_clear_call_pending(ev.mark);
+            continue;
+        }
+        idle_capture(false);
+    }
+    if (!second_down) {
+        return DT_RES_SINGLE;
+    }
+    /* Second press arrived inside the 300 ms window: capture pre-roll immediately
+     * so a tap-hold voice note gains zero latency. */
+    s_settle = 0;
+    s_pre_fill = 0;
+    muse_mic_ring_set(true);
+    settle_clip_tail();
+    if (!press_held()) {
+        s_pre_fill = 0;
+        muse_mic_ring_set(false);
+        muse_input_clear_call_pending(s_press_mark);
+        if (show_connecting) {
+            go_idle("");
+        }
+        muse_passcode_request_lock();
+        return DT_RES_LOCK;
+    }
+    if (buzz) {
+        threshold_buzz();
+    }
+    return DT_RES_HOLD_NOTE;
+}
+#endif
 
 /* Level stats of a recording, gathered chunk by chunk for the log. */
 typedef struct {
@@ -1979,6 +2071,15 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
                 break;
             }
         }
+        if (muse_passcode_locked()) {
+            /* Locked mid-reply: stop speaking and drop silently. */
+            atomic_store(&s_reply_waiting, false);
+            muse_chat_turn_cancel();
+            muse_state_set_progress(0);
+            muse_state_set_level(0);
+            muse_wakeword_set_playback(false);
+            return false;
+        }
         if (got_event(MUSE_PTT_DOWN)) {
             ESP_LOGI(TAG, "reply interrupted");
             atomic_store(&s_reply_waiting, false);
@@ -2072,6 +2173,15 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
         /* Keep the final caption and full ring visible long enough to register.
          * A new press still interrupts immediately and starts the next note. */
         for (int elapsed = 0; elapsed < REPLY_COMPLETE_HOLD_MS; elapsed += REPLY_COMPLETE_POLL_MS) {
+            if (muse_passcode_locked()) {
+                /* Locked during completion hold: stop silently. */
+                atomic_store(&s_reply_waiting, false);
+                muse_chat_turn_cancel();
+                muse_state_set_progress(0);
+                muse_state_set_level(0);
+                muse_wakeword_set_playback(false);
+                return false;
+            }
             if (got_event(MUSE_PTT_DOWN)) {
                 ESP_LOGI(TAG, "reply interrupted after completion");
                 atomic_store(&s_reply_waiting, false);
@@ -3134,6 +3244,14 @@ typedef struct {
     muse_vc_gate_t gate;
     muse_vc_talk_t talk;   /* full duplex: a talker over Muse (muse_vc_talk_frame) */
     muse_input_event_t asked;   /* the ask (MUSE_PTT_CALL) this call answers; a press's: none (type MUSE_PTT_DOWN) */
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+    int64_t hangup_down_us;
+    int64_t hangup_up_us;
+    int64_t hangup_dt_down_us;
+    bool hangup_dt_pending;
+    bool hangup_dt_cancelled;
+    bool hangup_locked;
+#endif
 } call_ui_t;
 
 /* The ask the call the idle loop starts next answers (run_call() takes it): set just before it, none otherwise. */
@@ -3164,12 +3282,42 @@ static void call_input(call_ui_t *c)
             continue;
         }
         if (ev.epoch != c->input_epoch) continue;
-        if (c->hung_up) continue;
+        if (c->hung_up) {
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+            if (!c->ptt && !c->hangup_locked && !c->hangup_dt_cancelled) {
+                int64_t at = ev.at_us ? ev.at_us : esp_timer_get_time();
+                if (ev.type == MUSE_PTT_UP) {
+                    if (c->hangup_dt_pending) {
+                        c->hangup_dt_pending = false;
+                        if (at - c->hangup_dt_down_us < HOLD_MS * 1000LL) {
+                            muse_passcode_request_lock();
+                            c->hangup_locked = true;
+                        } else {
+                            c->hangup_dt_cancelled = true;
+                        }
+                    } else if (!c->hangup_up_us && c->hangup_down_us &&
+                               at - c->hangup_down_us < HOLD_MS * 1000LL) {
+                        c->hangup_up_us = at;
+                    }
+                } else if (ev.type == MUSE_PTT_DOWN && c->hangup_up_us && !c->hangup_dt_pending &&
+                           at - c->hangup_up_us <= MUSE_DT_WINDOW_MS * 1000LL) {
+                    c->hangup_dt_down_us = at;
+                    c->hangup_dt_pending = true;
+                }
+            }
+#endif
+            continue;
+        }
         if (ev.type == MUSE_PTT_DOWN) {
             sounds_drop_for_press();   /* a press in a call stops a sound waiting for it to end, as any does */
         }
         if (ev.type == MUSE_PTT_END_CALL || (!c->ptt && ev.type == MUSE_PTT_DOWN)) {
             c->hung_up = true;
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+            if (!c->ptt && ev.type == MUSE_PTT_DOWN) {
+                c->hangup_down_us = ev.at_us ? ev.at_us : esp_timer_get_time();
+            }
+#endif
         } else if (c->ptt && ev.type == MUSE_PTT_DOWN) {
             finish_release(c);   /* old press closes before the new one opens */
             ++c->press;
@@ -3206,6 +3354,13 @@ static void call_input(call_ui_t *c)
         call_view(MUSE_VOICE_VIEW_ENDING);
         muse_state_set_caption("Hanging up...");
     }
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+    if (c->hangup_dt_pending && !c->hangup_locked && !c->hangup_dt_cancelled &&
+        esp_timer_get_time() - c->hangup_dt_down_us >= HOLD_MS * 1000LL) {
+        c->hangup_dt_pending = false;
+        c->hangup_dt_cancelled = true;
+    }
+#endif
 }
 
 static void call_view(muse_voice_view_t view)
@@ -3648,6 +3803,50 @@ static void run_call(bool ptt, size_t waking_chunks)
         bool transient = ended ? local_hangup : c.hung_up;
         go_idle_for(caption, transient ? CALL_ENDED_HINT_MS : 0);
     }
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+    if (!c.ptt && !c.hangup_locked && !c.hangup_dt_cancelled && c.hangup_up_us > 0 &&
+        !muse_passcode_locked() && muse_passcode_supported()) {
+        int64_t end_us = c.hangup_up_us + MUSE_DT_WINDOW_MS * 1000LL;
+        bool second_down = c.hangup_dt_pending;
+        int64_t second_down_us = c.hangup_dt_down_us;
+        while (!second_down && esp_timer_get_time() <= end_us) {
+            muse_input_event_t ev;
+            if (xQueuePeek(s_queue, &ev, 0) == pdTRUE) {
+                if (ev_synthetic(&ev)) {
+                    xQueueReceive(s_queue, &ev, 0);
+                    if (ev.type == MUSE_PTT_DOWN) muse_wakeword_turn_ended();
+                    continue;
+                }
+                int64_t at = ev.at_us ? ev.at_us : esp_timer_get_time();
+                if (ev.type == MUSE_PTT_DOWN) {
+                    if (at <= end_us) {
+                        xQueueReceive(s_queue, &ev, 0);
+                        muse_input_clear_call_pending(ev.mark);
+                        second_down = true;
+                        second_down_us = at;
+                        break;
+                    }
+                    break;
+                }
+                xQueueReceive(s_queue, &ev, 0);
+                muse_input_clear_call_pending(ev.mark);
+                continue;
+            }
+            idle_capture(false);
+        }
+        if (second_down) {
+            int64_t until = second_down_us + HOLD_MS * 1000LL;
+            int r = -1;
+            while (r < 0 && esp_timer_get_time() < until) {
+                r = release_vs(until);
+                if (r < 0) idle_capture(false);
+            }
+            if (r == 0) {
+                muse_passcode_request_lock();
+            }
+        }
+    }
+#endif
     atomic_store(&s_call_view, MUSE_VOICE_VIEW_NONE);
     atomic_store(&s_ptt_call, false);
 }
@@ -4539,9 +4738,11 @@ static void voice_task(void *arg)
             bool capture_first = false;
 #endif
 #if CONFIG_MUSE_REALTIME_VOICE
-            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && !capture_first && !s_call_kept && muse_chat_incoming()) {
+            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && !capture_first && !s_call_kept &&
+                muse_chat_incoming() && !muse_passcode_locked()) {
 #else
-            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && !capture_first && muse_chat_incoming()) {
+            if (xQueuePeek(s_queue, &next, 0) != pdTRUE && !capture_first &&
+                muse_chat_incoming() && !muse_passcode_locked()) {
 #endif
                 /* Muse took long and has the answer now (#268): light the screen, say it. */
                 bool delivered;
@@ -4674,6 +4875,16 @@ static void voice_task(void *arg)
         if (wake && !synthetic && !(ptt ? ptt_held_on_waking() : held_on_waking())) {
             /* A tap: it only woke Muse. A press posted since keeps its own mark. */
             muse_input_clear_call_pending(s_press_mark);
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+            {
+                dt_result_t dt = double_tap_wait(MUSE_DT_CTX_ASLEEP, s_last_tap_release_us, false, true);
+                if (dt == DT_RES_HOLD_NOTE) {
+                    wake = false;
+                    pending_down = false;
+                    goto dt_hold_note;
+                }
+            }
+#endif
             continue;
         }
         /* The hold contract for a press on an awake screen: a tap only
@@ -4700,41 +4911,70 @@ static void voice_task(void *arg)
             if (!hold_gate(buzz)) {
                 muse_input_clear_call_pending(s_press_mark);
                 if (muse_input_take_touch_tap()) {
+                    barge_resume();
                     /* A tap on the home's hold region (Screen or Both): the
                      * happy bounce, no hint. */
                     muse_state_make_happy();
                     go_idle("");
+                } else {
+#if CONFIG_MUSE_PAM_ACTION_HOME || (defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK)
+                    bool dt_go_home = false;
 #if CONFIG_MUSE_PAM_ACTION_HOME
-                } else if (muse_action_home_should_go_home(&(const muse_action_home_in_t){
-                               .off_home = s_press_off_home,
-                               .is_tap = true,
-                               .in_call = false,
-                               .recording = false,
-                               .locked = muse_passcode_locked(),
-                               .asleep = muse_state_asleep(),
-                               .wake_press = wake,
-                               .touch_tap = false,
-                           })) {
-                    muse_state_set_progress(0);
-                    set_mode(MUSE_MODE_IDLE);
-                    muse_ui_request_home();
+                    dt_go_home = muse_action_home_should_go_home(&(const muse_action_home_in_t){
+                        .off_home = s_press_off_home,
+                        .is_tap = true,
+                        .in_call = false,
+                        .recording = false,
+                        .locked = muse_passcode_locked(),
+                        .asleep = muse_state_asleep(),
+                        .wake_press = wake,
+                        .touch_tap = false,
+                    });
+#endif
+#endif
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+                    bool dt_call = !dt_go_home && wifi_route &&
+                                   s_press_input_epoch == muse_input_call_epoch() &&
+                                   muse_voice_call_ready();
+                    dt_result_t dt = double_tap_wait(MUSE_DT_CTX_NORMAL, s_last_tap_release_us, dt_call, buzz);
+                    if (dt == DT_RES_LOCK) {
+                        continue;
+                    }
+                    if (dt == DT_RES_HOLD_NOTE) {
+                        pending_down = false;
+                        goto dt_hold_note;
+                    }
+                    barge_resume();
+#endif
+#if CONFIG_MUSE_PAM_ACTION_HOME
+                    if (dt_go_home) {
+                        muse_state_set_progress(0);
+                        set_mode(MUSE_MODE_IDLE);
+                        muse_ui_request_home();
+                    } else
 #endif
 #if CONFIG_MUSE_REALTIME_VOICE && !CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY
-                /* Other boards retain tap-to-call beside holding for a note,
-                 * for a press still of this input epoch (#311), over Wi-Fi. */
-                } else if (wifi_route && s_press_input_epoch == muse_input_call_epoch() &&
-                           muse_voice_call_ready()) {
-                    muse_wifi_power(MUSE_WIFI_FULL);
-                    run_call(false, 0);
-                    pre_reset();
+                    /* Other boards retain tap-to-call beside holding for a note,
+                     * for a press still of this input epoch (#311), over Wi-Fi. */
+                    if (wifi_route && s_press_input_epoch == muse_input_call_epoch() &&
+                               muse_voice_call_ready()) {
+                        muse_wifi_power(MUSE_WIFI_FULL);
+                        run_call(false, 0);
+                        pre_reset();
+                    } else
 #endif
-                } else {
-                    too_short("Hold to talk");   /* a tap of the talk key: a hint (#283) */
+                    {
+                        too_short("Hold to talk");   /* a tap of the talk key: a hint (#283) */
+                    }
                 }
                 continue;
             }
             gated = true;
         }
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+        dt_hold_note:
+        gated = true;
+#endif
         if (wake) {
             /* The waking hold's capture is over; the turn (if any) turns the
              * ring on again as it starts capturing. */
@@ -4872,17 +5112,39 @@ static void voice_task(void *arg)
                 go_idle("Microphone error, try again");   /* never a tap (#311) */
                 continue;
             }
+#if CONFIG_MUSE_PAM_ACTION_HOME || (defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK)
+            bool dt_go_home = false;
 #if CONFIG_MUSE_PAM_ACTION_HOME
-            if (muse_action_home_should_go_home(&(const muse_action_home_in_t){
-                    .off_home = s_press_off_home,
-                    .is_tap = true,
-                    .in_call = false,
-                    .recording = false,
-                    .locked = muse_passcode_locked(),
-                    .asleep = muse_state_asleep(),
-                    .wake_press = s_press_wake_home,
-                    .touch_tap = false,
-                })) {
+            dt_go_home = muse_action_home_should_go_home(&(const muse_action_home_in_t){
+                .off_home = s_press_off_home,
+                .is_tap = true,
+                .in_call = false,
+                .recording = false,
+                .locked = muse_passcode_locked(),
+                .asleep = muse_state_asleep(),
+                .wake_press = s_press_wake_home,
+                .touch_tap = false,
+            });
+#endif
+#endif
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+            {
+                bool dt_call = !dt_go_home &&
+                               s_press_input_epoch == muse_input_call_epoch() &&
+                               muse_voice_call_ready();
+                dt_result_t dt = double_tap_wait(MUSE_DT_CTX_REPLY, esp_timer_get_time(), dt_call, true);
+                if (dt == DT_RES_LOCK) {
+                    continue;
+                }
+                if (dt == DT_RES_HOLD_NOTE) {
+                    pending_down = false;
+                    goto dt_hold_note;
+                }
+                barge_resume();
+            }
+#endif
+#if CONFIG_MUSE_PAM_ACTION_HOME
+            if (dt_go_home) {
                 muse_state_set_progress(0);
                 set_mode(MUSE_MODE_IDLE);
                 muse_ui_request_home();

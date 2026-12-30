@@ -32,6 +32,7 @@ static muse_pass_t s_p;
 static SemaphoreHandle_t s_mu;
 static atomic_bool s_on, s_locked, s_supported;
 static atomic_int s_keypad_req;
+static atomic_bool s_lock_setup_req;
 static bool s_inited;
 
 static int64_t s_store_failed_ms = -1;   /* the last failed store (-1: none), retried every few seconds */
@@ -90,6 +91,16 @@ void muse_passcode_init(void)
     } else {
         muse_pass_init(&s_p, got == MUSE_PASS_LOAD_OK ? &rec : NULL, now_ms());
     }
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+    if (!s_p.unreadable && s_p.rec.lock != MUSE_PASS_LOCK_MANUAL) {
+        /* Wave Charm is manual-only: never auto-lock at screen-off or idle. */
+        bool had_on = s_p.rec.on != 0;
+        muse_pass_set_lock(&s_p, MUSE_PASS_LOCK_MANUAL);
+        if (!had_on) {
+            s_p.dirty = false;
+        }
+    }
+#endif
     s_inited = true;
     mbedtls_platform_zeroize(&rec, sizeof(rec));
     ESP_LOGI(TAG, "passcode %s", s_p.unreadable ? "unreadable: locked at boot until a reset"
@@ -162,6 +173,8 @@ muse_pass_result_t muse_passcode_check(const char digits[MUSE_PASS_DIGITS])
     if (r == MUSE_PASS_WRONG || r == MUSE_PASS_WAIT) {
         ESP_LOGI(TAG, "wrong passcode (%u in a row)%s", (unsigned)s_p.rec.tries, r == MUSE_PASS_WAIT ? ": waiting" : "");
         store();   /* tried now, even within a failed store's retry delay */
+    } else if (r == MUSE_PASS_RIGHT && s_p.dirty) {
+        store();   /* persist cleared locked flag / tries immediately */
     }
     give();
     return r;
@@ -224,7 +237,33 @@ void muse_passcode_lock_now(void)
 {
     take();
     muse_pass_lock_now(&s_p);
+    if (s_p.dirty) {
+        store();   /* persist locked state immediately for reboot survival */
+    }
     give();
+}
+
+void muse_passcode_request_lock(void)
+{
+    if (!atomic_load(&s_supported)) {
+        return;
+    }
+    take();
+    if (s_p.rec.on) {
+        muse_pass_lock_now(&s_p);
+        if (s_p.dirty) {
+            store();
+        }
+        atomic_store(&s_lock_setup_req, false);
+    } else {
+        atomic_store(&s_lock_setup_req, true);
+    }
+    give();
+}
+
+bool muse_passcode_take_lock_request(void)
+{
+    return atomic_exchange(&s_lock_setup_req, false);
 }
 
 void muse_passcode_forget(const char *why)

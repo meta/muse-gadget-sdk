@@ -30,6 +30,7 @@
 #include <stdint.h>
 
 #include "muse_home_ui.h"
+#include "muse_passcode.h"
 #include "muse_touch.h"
 
 #ifdef __cplusplus
@@ -37,12 +38,13 @@ extern "C" {
 #endif
 
 typedef enum {
-    MUSE_PASS_FLOW_SETUP,    /* Choose, Confirm: "Passcode on" */
-    MUSE_PASS_FLOW_CHANGE,   /* the current code, then Choose, Confirm */
-    MUSE_PASS_FLOW_OFF,      /* the current code: "Passcode off" */
+    MUSE_PASS_FLOW_SETUP,      /* Choose, Confirm: "Passcode on" (unlocked) */
+    MUSE_PASS_FLOW_CHANGE,     /* the current code, then Choose, Confirm */
+    MUSE_PASS_FLOW_OFF,        /* the current code: "Passcode off" */
+    MUSE_PASS_FLOW_LOCK_SETUP, /* Choose, Confirm, then immediately lock */
 } muse_pass_flow_t;
 
-#if MUSE_HOME_UI
+#if MUSE_PASSCODE_ENABLED
 /* Once, from muse_ui.c's overlays, under the Link setup prompt and the
  * sleep cover (both stay over the lock). */
 void muse_passcode_ui_build(void);

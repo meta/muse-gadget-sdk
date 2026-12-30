@@ -53,8 +53,8 @@ if(CONFIG_MUSE_ENABLED)
         "muse_settings.c"
         "muse_text.c"
         "muse_lang.c")
-    if(CONFIG_MUSE_GADGET_BLE_AUDIO)
-        # The passcode lock, with the v1.0 home (muse_home_ui.h): without them, the headers' stubs.
+    if(CONFIG_MUSE_GADGET_BLE_AUDIO OR CONFIG_MUSE_PAM_PIN_LOCK)
+        # The passcode lock: BLE gadget audio (v1.0 home) or Wave Charm manual PIN lock.
         list(APPEND srcs
             "muse_passcode_core.c"  # its rules, pure C
             "muse_passcode.c"
@@ -95,6 +95,9 @@ if(CONFIG_MUSE_ENABLED)
     if(CONFIG_MUSE_PAM_WORK_STATUS)
         list(APPEND srcs "muse_work_status.c")
     endif()
+    if((CONFIG_MUSE_PAM_BUILTIN_APPS OR CONFIG_MUSE_PAM_PIN_LOCK) AND NOT CONFIG_MUSE_UI_FREEINK)
+        list(APPEND srcs "muse_pam_keypad.c")
+    endif()
     if(CONFIG_MUSE_PAM_BUILTIN_APPS AND NOT CONFIG_MUSE_UI_FREEINK)
         list(APPEND srcs "muse_pam_apps_core.c" "muse_pam_apps_ui.c")
     endif()
@@ -117,6 +120,8 @@ if(CONFIG_MUSE_ENABLED)
                          "muse_options_ui.c" "muse_menu.c" "muse_settings_ui.c" "muse_keypad.c")
         if(CONFIG_MUSE_GADGET_BLE_AUDIO)
             list(APPEND srcs "muse_passcode_ui.c")
+        elseif(CONFIG_MUSE_PAM_PIN_LOCK)
+            list(APPEND srcs "muse_pam_pin_ui.c")
         endif()
         list(APPEND srcs "muse_lv_mem.c")
     endif()

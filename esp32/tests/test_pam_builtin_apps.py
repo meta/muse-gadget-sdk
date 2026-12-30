@@ -63,7 +63,9 @@ class PamBuiltinAppsTest(unittest.TestCase):
         self.assertNotIn("lv_roller_class", ui)
         self.assertIn("esp_crt_bundle_attach", ui)
         self.assertIn("disable_auto_redirect = true", ui)
-        self.assertIn("lv_buttonmatrix_create", ui)
+        self.assertIn("muse_pam_keypad_create", ui)
+        kp = (MUSE / "muse_pam_keypad.c").read_text()
+        self.assertIn("lv_buttonmatrix_create", kp)
         self.assertIn("LV_EVENT_LONG_PRESSED", ui)
         self.assertIn(
             "lv_buttonmatrix_set_button_ctrl(bm, CURR_BTN_0, LV_BUTTONMATRIX_CTRL_CLICK_TRIG);",

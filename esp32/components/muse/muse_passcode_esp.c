@@ -76,8 +76,9 @@ muse_pass_load_t muse_passcode_platform_load(muse_pass_rec_t *rec)
         uint8_t v = 0;
         marked = nvs_get_u8(h, SET_KEY, &v) != ESP_ERR_NVS_NOT_FOUND;
         nvs_close(h);
-        /* Format 1 (an earlier layout) is one byte shorter: the core migrates it. */
-        bool known = (n == sizeof(*rec) && (rec->format == MUSE_PASS_FORMAT || rec->format == 1)) ||
+        /* Format 1 is one byte shorter; format 2 has a reserved byte 53: core migrates both. */
+        bool known = (n == sizeof(*rec) && (rec->format == MUSE_PASS_FORMAT || rec->format == MUSE_PASS_FORMAT_2 ||
+                                            rec->format == 1)) ||
                      (n == MUSE_PASS_FORMAT_1_SIZE && rec->format == 1);
         if (err == ESP_OK && known) {
             if (rec->on && !marked) mark(true);         /* a passcode stored before the marker */
@@ -101,7 +102,8 @@ muse_pass_load_t muse_passcode_platform_load(muse_pass_rec_t *rec)
 static bool is_default(const muse_pass_rec_t *rec)
 {
     muse_pass_rec_t d = { .format = MUSE_PASS_FORMAT, .lock = MUSE_PASS_LOCK_SCREEN_OFF };
-    return memcmp(rec, &d, sizeof(d)) == 0;
+    muse_pass_rec_t dm = { .format = MUSE_PASS_FORMAT, .lock = MUSE_PASS_LOCK_MANUAL };
+    return memcmp(rec, &d, sizeof(d)) == 0 || memcmp(rec, &dm, sizeof(dm)) == 0;
 }
 
 bool muse_passcode_platform_save(const muse_pass_rec_t *rec)

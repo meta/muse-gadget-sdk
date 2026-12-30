@@ -851,7 +851,9 @@ static void aux_button(bool pressed, bool edge)
         } else if (sleep_in) {
             sleep_in = 0;
             swallow = true;
-            toggle_phone_setup();
+            if (!muse_passcode_locked()) {
+                toggle_phone_setup();
+            }
         }
         return;
     }
@@ -1038,7 +1040,7 @@ static void capacitive_input_event(muse_capacitive_event_t event)
         s_capacitive_talk_edges++;
     } else if ((event == MUSE_CAPACITIVE_SWIPE_A_TO_B || event == MUSE_CAPACITIVE_SWIPE_B_TO_A) &&
                !muse_state_asleep() && muse_link_state() != MUSE_LINK_CONFIRM && !muse_menu_is_open() &&
-               !muse_passcode_ui_covering() && !muse_ui_card_shown()) {
+               !muse_passcode_locked() && !muse_passcode_ui_covering() && !muse_ui_card_shown()) {
         capacitive_volume(event == MUSE_CAPACITIVE_SWIPE_A_TO_B ? 1 : -1);
     }
 }

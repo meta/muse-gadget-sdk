@@ -295,6 +295,14 @@ static bool s_home;
 #else
 static const bool s_home = false;   /* the v1.0 home: builds with BLE gadget audio (muse_home_ui.h) */
 #endif
+static inline bool passcode_ui_enabled(void)
+{
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+    return s_home || (muse_board->touch && !s_small && !muse_board->epaper);
+#else
+    return s_home;
+#endif
+}
 static muse_home_geom_t s_hg;
 static lv_obj_t *s_wifi_icon;
 static lv_obj_t *s_ble_icon;
@@ -2878,6 +2886,7 @@ static bool volume_swipe_allowed(void)
 {
     if (!muse_board->audio_init || !s_face_active || !s_swipe_enabled ||
         s_touch_talk_down || muse_state_asleep() || muse_menu_is_open() ||
+        muse_passcode_locked() || muse_passcode_ui_covering() ||
         s_image_dsc.data || !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN) ||
         !lv_obj_has_flag(s_cover, LV_OBJ_FLAG_HIDDEN) ||
         (s_tv && lv_obj_get_scroll_x(s_tv) != lv_obj_get_x(s_face))) return false;
@@ -2952,7 +2961,7 @@ void muse_ui_show_volume_hint(int volume)
 static void volume_hint_sync(void)
 {
     int next = atomic_exchange(&s_volume_hint_next, 0);
-    if (!next || !s_volume_hint) {
+    if (!next || !s_volume_hint || muse_passcode_locked() || muse_passcode_ui_covering()) {
         return;
     }
     show_volume_hint(next - 1);
@@ -4133,10 +4142,9 @@ static void build_overlays(void)
         muse_options_ui_start(s_w, s_h, muse_board->round, caption_font());
 #endif
 
-    /* The passcode lock's screens on the v1.0 home: on the top layer
-     * under the pairing card (the Link setup prompt shows over the lock) and
-     * the sleep cover. */
-    if (s_home) {
+/* The passcode lock's screens on the v1.0 home (or pam-puck manual PIN lock):
+ * on the top layer under the pairing card and the sleep cover. */
+    if (passcode_ui_enabled()) {
         muse_passcode_ui_build();
     }
 
@@ -4273,7 +4281,7 @@ static bool update_sleep(void)
 {
     bool asleep = muse_state_asleep();
     if (asleep && !s_dark) {
-        if (s_home) {
+        if (passcode_ui_enabled()) {
             muse_passcode_screen_off(passcode_busy());   /* the lock at screen-off */
             muse_passcode_ui_screen_off();               /* an open keypad goes: a wake shows the locked face */
         }
@@ -4292,7 +4300,7 @@ static bool update_sleep(void)
         prompt_hidden();   /* a setup prompt on a dark screen isn't on show: it arms again once lit */
     } else if (!asleep && s_dark) {
         s_dark = false;
-        if (s_home) {
+        if (passcode_ui_enabled()) {
             muse_passcode_screen_on();   /* "After 5 min": locks here once they passed, before a frame shows */
         }
         if (muse_board->panel_sleep) {
@@ -4386,6 +4394,7 @@ static void work_status_sync_active(lv_obj_t *active)
 static void update_chrome(float now)
 {
     muse_options_ui_tick(face_shown() && !muse_voice_in_call() && !s_image_dsc.data &&
+                         !muse_passcode_ui_locked_face() && !muse_passcode_ui_covering() &&
                          muse_state_mode(NULL) != MUSE_MODE_LISTENING &&
                          lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN));
     if (now < s_next_settings_tick) {
@@ -5454,7 +5463,7 @@ void muse_ui_page_name(char *buf, size_t n)
  * or Sleep when charged: Never holding it on USB). */
 static void passcode_rules_tick(void)
 {
-    if (s_home) {
+    if (passcode_ui_enabled()) {
         bool stays_on = muse_input_charged_hold() || muse_settings_sleep_s() == 0;
         muse_passcode_tick((uint32_t)(muse_state_idle_secs() * 1000.0f), stays_on, passcode_busy());
     }
@@ -5463,7 +5472,7 @@ static void passcode_rules_tick(void)
 /* ...and its screens, every lit frame before anything is drawn. */
 static void passcode_screens_tick(void)
 {
-    if (s_home) {
+    if (passcode_ui_enabled()) {
         muse_passcode_ui_tick(!s_tv || lv_tileview_get_tile_active(s_tv) == s_face);
     }
 }
@@ -6032,7 +6041,7 @@ esp_err_t muse_ui_start(void)
 #if MUSE_HOME_UI
     s_home = muse_board->touch && !s_small && !muse_board->epaper;
 #endif
-    muse_passcode_set_supported(s_home);   /* the passcode lock on the v1.0 home's panels (Settings > Passcode) */
+    muse_passcode_set_supported(passcode_ui_enabled());   /* the passcode lock on touch panels (Settings > Passcode) */
     if (s_home) {
         muse_home_geom(s_w, s_h, muse_board->round, muse_board->corner_px, &s_hg);
         s_canvas_px = s_hg.muse_px;

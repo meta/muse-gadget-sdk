@@ -2915,7 +2915,19 @@ static void build_pass_page(lv_obj_t *tile)
         return;
     }
     lv_obj_t *c = card(list, false);
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+    const lv_image_dsc_t *lk = muse_icon(MUSE_ICON_LOCK, 54);
+    if (lk) {
+        lv_obj_t *img = lv_image_create(c);
+        lv_image_set_src(img, lk);
+        lv_obj_set_style_image_recolor(img, lv_color_hex(COLOR_ACCENT), 0);
+        lv_obj_set_style_image_recolor_opa(img, LV_OPA_COVER, 0);
+        lv_image_set_scale(img, (uint32_t)((256 * s_icon_px) / 54));
+        lv_obj_set_size(img, s_icon_px, s_icon_px);
+    }
+#else
     muse_icon_create(c, MUSE_ICON_LOCK, s_icon_px, COLOR_ACCENT);
+#endif
     lv_obj_t *t = label(c, stacked_rows() ? &lv_font_montserrat_16 : s_font_label, COLOR_TEXT, "Passcode");
     lv_obj_set_flex_grow(t, 1);
     if (!stacked_rows()) {
@@ -2934,13 +2946,18 @@ static void build_pass_page(lv_obj_t *tile)
     } else {
         muse_settings_ui_card_fit(c, s_list_w, 60 + s_icon_gap);
     }
+#if !(defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK)
     s_pass_lock = icon_row(list, MUSE_ICON_DISPLAY, "Lock", &s_pass_lock_val, on_nav, (void *)&PASS_LOCK);
     set_text(s_pass_lock_val, pass_lock_name(muse_passcode_lock_mode()));
+#endif
     s_pass_change = icon_row(list, MUSE_ICON_TOUCH, fit_label("Change passcode", "Change code"), NULL, on_pass_change,
                              NULL);
     if (!stacked_rows()) {
         muse_settings_ui_card_fit(s_pass_change, s_list_w, 0);
     }
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+    note(list, "Manual lock only. Double-tap button or tap Lock in Settings.");
+#endif
 }
 
 static void tick_pass(void)
@@ -3262,6 +3279,14 @@ static void on_restart_row(lv_event_t *e)
     s_restart_armed_us = now;
     set_text(s_home_restart, "Tap again");
 }
+
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+static void on_lock_bubble(lv_event_t *e)
+{
+    (void)e;
+    muse_passcode_request_lock();
+}
+#endif
 
 /* ---------- Developer (only in developer mode) ---------- */
 
@@ -4580,6 +4605,12 @@ static void build_home_honeycomb(lv_obj_t *tile)
         hc_bubble(MUSE_ICON_REFRESH, LV_SYMBOL_REFRESH, MUSE_HC_COLOR_RESTART, "Restart",
                   &s_home_restart, on_restart_row, NULL);
     }
+#if defined(CONFIG_MUSE_PAM_PIN_LOCK) && CONFIG_MUSE_PAM_PIN_LOCK
+    if (muse_passcode_supported()) {
+        hc_bubble(MUSE_ICON_LOCK, "", MUSE_HC_COLOR_LOCK, "Lock",
+                  NULL, on_lock_bubble, NULL);
+    }
+#endif
     s_home_dev = hc_bubble(MUSE_ICON_DEVELOPER, LV_SYMBOL_SETTINGS, MUSE_HC_COLOR_DEVELOPER, "Developer",
                            NULL, on_nav, (void *)&DEV);
     lv_obj_set_flag(s_home_dev, LV_OBJ_FLAG_HIDDEN, !muse_settings_developer());
