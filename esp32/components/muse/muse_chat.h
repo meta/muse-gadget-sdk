@@ -206,6 +206,13 @@ bool muse_chat_turn_caption(size_t played, char *out, size_t cap);
  * Link-only builds return 0 and -1 (their paging is unchanged). */
 float muse_turn_progress(size_t played, int *message);
 
+#if CONFIG_MUSE_LATEST_REPLY
+/* Voice task. Only a reply actually paced as text has a review key.
+ * Use the message index from muse_turn_progress, even after decoding ends. */
+uint32_t muse_chat_reader_key(int message);
+bool muse_chat_has_tts(void);
+#endif
+
 /*
  * For a caption font whose letters differ in width: pages also wrap each line
  * to width_px, measuring it with glyph_px (a glyph's advance in pixels,

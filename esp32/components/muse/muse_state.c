@@ -100,6 +100,25 @@ bool muse_state_own_turn(void)
     return s_own_turn;
 }
 
+#if CONFIG_MUSE_LATEST_REPLY
+static muse_reader_t s_reader;
+
+void muse_state_set_reader(muse_reader_t reader)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_reader = reader;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+muse_reader_t muse_state_reader(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    muse_reader_t reader = s_reader;
+    portEXIT_CRITICAL(&s_lock);
+    return reader;
+}
+#endif
+
 void muse_state_set_mode(muse_mode_t mode)
 {
     if (mode == MUSE_MODE_IDLE || mode == MUSE_MODE_BOOT || mode == MUSE_MODE_OFF) {
@@ -112,6 +131,9 @@ void muse_state_set_mode(muse_mode_t mode)
     if (s_mode == MUSE_MODE_OFF && mode != MUSE_MODE_IDLE) {
         return;
     }
+#if CONFIG_MUSE_LATEST_REPLY
+    muse_state_set_reader((muse_reader_t){0});
+#endif
     s_mode_since_us = esp_timer_get_time();
     s_mode = mode;
     muse_perf_mode(mode);

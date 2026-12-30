@@ -385,6 +385,9 @@ static void invalidate_ring(void)
  * then shows over it too).
  */
 static bool s_avatar_up;
+#if CONFIG_MUSE_LATEST_REPLY
+static bool s_reading;
+#endif
 static bool s_avatar_std = true;
 
 static void invalidate_dot(void)
@@ -4762,6 +4765,12 @@ static void update_status(muse_mode_t mode, float now)
         }
 #endif
     }
+#if CONFIG_MUSE_LATEST_REPLY
+    if (s_reading) {
+        answer = ANSWER_READ;
+        shown = "";
+    }
+#endif
     if (answer != s_answer || relaid) {
         set_answer(answer);
         fresh = true;   /* the caption moves between labels */
@@ -5247,6 +5256,18 @@ static void frame_tick_body(void)
         ((mode == MUSE_MODE_LISTENING) != (muse_voice_call_view() == MUSE_VOICE_VIEW_LISTENING))) level = 0;
     s_level += (level - s_level) * (level > s_level ? 0.6f : 0.2f);
 
+#if CONFIG_MUSE_LATEST_REPLY
+    /* Keep the voice pipeline's timing, progress and interruption semantics.
+     * Only the local face changes. A live call always owns its captions. */
+    static lv_font_t reader_fonts[2];
+    const lv_font_t *reader_font = muse_settings_text_size() == MUSE_TEXT_XLARGE
+        ? reply_font(&lv_font_montserrat_28, reader_fonts) : s_answers[ANSWER_READ].font;
+    bool was_reading = s_reading;
+    s_reading = muse_reader_tick(s_face, reader_font, mode,
+                                 s_reply_lbl && s_w == 466 && s_h == 466 && !muse_voice_in_call() &&
+                                 !muse_passcode_ui_locked_face() && !muse_options_ui_open());
+    if (was_reading != s_reading) s_caption_version = UINT32_MAX;
+#endif
     if (face_bg_up()) {
         /* The avatar face: no Pixel Muse to draw, so the turn shows
          * on the turn dot (s_avatar_up stays false). */
@@ -5263,6 +5284,9 @@ static void frame_tick_body(void)
         .happy = muse_state_happiness(),
         .working = muse_voice_call_view() == MUSE_VOICE_VIEW_WORKING ? 1.0f : 0,
     };
+#if CONFIG_MUSE_LATEST_REPLY
+    if (s_reading) pose.mode = MUSE_MODE_IDLE;
+#endif
     bool render_builtin = true;
 #if MUSE_RING_BACKDROP
     bool behind = false;

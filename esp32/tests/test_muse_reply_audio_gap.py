@@ -54,6 +54,13 @@ static atomic_bool s_reply_waiting;
 static bool s_fail_caption, s_fail_away;
 static bool muse_voice_reply_waiting(void) { return atomic_load(&s_reply_waiting); }
 static int step, scenario, captions, silence_writes;
+#if CONFIG_MUSE_LATEST_REPLY
+static muse_reader_t reader;
+void muse_state_set_reader(muse_reader_t r) { reader=r; }
+bool muse_chat_has_tts(void) { return false; }
+uint32_t muse_chat_reader_key(int message) { return message==0 ? 42 : 0; }
+static bool sent;
+#endif
 static bool emptied;          /* scenario 3: the reply taken back while it's being said */
 static char last_caption[64];
 static int64_t now;
@@ -81,6 +88,9 @@ static bool got_event(int event) {
 void muse_chat_turn_cancel(void) {}
 muse_chat_ev_t muse_chat_turn_event(char *text,size_t cap) {
     (void)cap; text[0]=0;
+#if CONFIG_MUSE_LATEST_REPLY
+    if (!sent) { sent=true; return MUSE_CHAT_EV_SENT; }
+#endif
     if (step==3 && scenario==2) return MUSE_CHAT_EV_ERROR;
     if (step==2 && scenario==3 && !emptied) { emptied=true; return MUSE_CHAT_EV_REPLY; }
     if (step==5) { step++; return MUSE_CHAT_EV_DONE; }
@@ -89,6 +99,12 @@ muse_chat_ev_t muse_chat_turn_event(char *text,size_t cap) {
 size_t muse_chat_turn_read(int16_t *buf,size_t frames,int wait_ms) {
     (void)wait_ms;
     assert(step<7);
+#if CONFIG_MUSE_LATEST_REPLY
+    if (step==0) assert(reader.waiting);
+    if (step==1) assert(!reader.waiting && reader.key==42 && reader.progress==1);
+    /* Identical zero samples, but the second message has speech. */
+    if (step==4) assert(!reader.waiting && !reader.key && reader.progress==.2f);
+#endif
     if (step==1) {
         assert(mode==MUSE_MODE_SPEAKING && !atomic_load(&s_reply_waiting));
         now+=100000; /* a brief underflow must not flicker the avatar */
@@ -135,6 +151,9 @@ int main(void) {
     assert(pose_mode(MUSE_MODE_SPEAKING)==MUSE_MODE_SPEAKING);
     for (scenario=0;scenario<4;scenario++) {
         step=0; now=1000000; progress=0; captions=0; silence_writes=0; emptied=false;
+#if CONFIG_MUSE_LATEST_REPLY
+        sent=false;
+#endif
         bool delivered=false;
         bool interrupted=chat_reply(&delivered,"SENDING VOICE NOTE",true);
         assert(interrupted==(scenario==1));
@@ -150,12 +169,15 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'reply.c').write_text(code)
-            subprocess.run([
-                os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
-                '-I', str(ROOT / 'components/muse'), str(path / 'reply.c'),
-                '-o', str(path / 'reply'),
-            ], check=True)
-            subprocess.run([str(path / 'reply')], check=True)
+            for latest in (0, 1):
+                with self.subTest(latest=latest):
+                    subprocess.run([
+                        os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
+                        f'-DCONFIG_MUSE_LATEST_REPLY={latest}',
+                        '-I', str(ROOT / 'components/muse'), str(path / 'reply.c'),
+                        '-o', str(path / 'reply'),
+                    ], check=True)
+                    subprocess.run([str(path / 'reply')], check=True)
 
 
 if __name__ == '__main__':

@@ -66,6 +66,18 @@ typedef struct {
 
 void muse_state_init(void);
 
+#if CONFIG_MUSE_LATEST_REPLY
+/* A voice note's presentation is separate from the audio pipeline's mode.
+ * A zero key without waiting leaves the existing captions in charge. */
+typedef struct {
+    uint32_t key;
+    float progress;
+    bool waiting;
+} muse_reader_t;
+void muse_state_set_reader(muse_reader_t reader);
+muse_reader_t muse_state_reader(void);
+#endif
+
 void muse_state_set_mode(muse_mode_t mode);
 muse_mode_t muse_state_mode(float *secs_in_mode);
 

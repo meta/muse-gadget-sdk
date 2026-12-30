@@ -314,6 +314,9 @@ struct msg_t {
     uint32_t pcm_start;      /* where its speech starts in the reply audio */
     uint32_t pcm_frames;     /* estimated duration, refined as MP3 completes */
     uint32_t pcm_end;        /* final queued cursor, including the caption hold */
+#if CONFIG_MUSE_LATEST_REPLY
+    uint32_t reader_key;     /* specific to this message, independent of decoder lookahead */
+#endif
 };
 
 struct resampler_t {
@@ -2739,6 +2742,9 @@ static void message_done(int i, const char *final_text, bool row = false)
                 /* Still in its old pacing slot: a fresh one for this text, from now. */
                 size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
                 m.pcm_start = s_turn.pcm_out;
+#if CONFIG_MUSE_LATEST_REPLY
+                m.reader_key = muse_review_key(s_turn.review, m.id);
+#endif
                 m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
             }
         }
@@ -3437,6 +3443,15 @@ static bool has_reply_text(void)
 
 static std::atomic<const muse_tts_provider_t *> s_tts{nullptr};
 
+#if CONFIG_MUSE_LATEST_REPLY
+extern "C" bool muse_chat_has_tts(void) { return s_tts.load() != nullptr; }
+
+extern "C" uint32_t muse_chat_reader_key(int message)
+{
+    return message >= 0 && message < s_turn.nmsgs ? s_turn.msgs[message].reader_key : 0;
+}
+#endif
+
 extern "C" void muse_tts_set_provider(const muse_tts_provider_t *provider)
 {
     if (provider && (!provider->start || !provider->read || !provider->state || !provider->cancel)) {
@@ -3486,6 +3501,9 @@ static void pace_shown(msg_t &m, int i)
     size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
     m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
     s_turn.silent = true;
+#if CONFIG_MUSE_LATEST_REPLY
+    m.reader_key = muse_review_key(s_turn.review, m.id);
+#endif
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     s_turn.pace_us = now_us();
 #endif
@@ -3562,6 +3580,9 @@ static void start_tts(void)
          * paces the captions and ends the turn.
          */
         m.pcm_start = s_turn.pcm_out;
+#if CONFIG_MUSE_LATEST_REPLY
+        m.reader_key = 0;
+#endif
         m.tts = TTS_ACTIVE;
         s_turn.tts_msg = i;
         /* Speech is the voice session's: a typed (or on-screen) turn's reply has no

@@ -104,6 +104,115 @@ static void *writer(void *unused)
     return NULL;
 }
 
+static void inline_reply(void)
+{
+    static const char text[] = "Let's meet at three by the old clock in the train station. "
+                               "If you get there early, look for the bookshop opposite the ticket office. "
+                               "I will be waiting by the window with the green sign.";
+    muse_ui_show_face();
+    lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
+    lv_obj_update_layout(lv_screen_active());
+    muse_state_set_mode(MUSE_MODE_THINKING);
+    muse_state_set_reader((muse_reader_t){ .waiting = true });
+    advance_reply(440);
+    assert(s_reading && s_answer == ANSWER_READ);
+    assert(!lv_obj_has_flag(s_dots_wait[0], LV_OBJ_FLAG_HIDDEN));
+
+    uint32_t turn = muse_review_turn();
+    muse_review_store_reply(turn, "first", text, false);
+    uint32_t key = muse_review_key(turn, "first");
+    assert(key && !muse_review_key(turn, "unknown"));
+    muse_review_store_reply(turn, "second", "Next message", false);
+    muse_state_set_mode(MUSE_MODE_SPEAKING);
+    muse_state_set_caption("Ordinary caption");
+    muse_state_set_reader((muse_reader_t){ .key = key });
+    fail_display_alloc = true;
+    advance_reply(100);
+    assert(!s_reading);
+    fail_display_alloc = false;
+    advance_reply(160);
+    assert(s_reading && !strcmp(s_preview, text));
+    assert(lv_obj_has_flag(s_dots_wait[1], LV_OBJ_FLAG_HIDDEN));
+    assert(!strlen(lv_label_get_text(s_lines)) && strlen(lv_label_get_text(s_phrase)));
+    assert(lv_obj_get_style_text_opa(s_phrase, 0) < LV_OPA_COVER);
+    advance_reply(500);
+    assert(lv_obj_get_style_text_opa(s_phrase, 0) == LV_OPA_COVER);
+
+    muse_state_set_reader((muse_reader_t){ .key = key, .progress = .8f });
+    advance_reply(800);
+    assert(lv_obj_get_scroll_y(s_reader_box) > 0 && lv_obj_get_scroll_bottom(s_reader_box) == 0);
+    swipe(230, 185, 230, 338);
+    int y = lv_obj_get_scroll_y(s_reader_box);
+    assert(!s_follow && lv_obj_get_scroll_bottom(s_reader_box) > 0);
+    muse_state_set_reader((muse_reader_t){ .key = key, .progress = 1 });
+    advance_reply(600);
+    assert(lv_obj_get_scroll_y(s_reader_box) == y && s_next == strlen(text));
+    swipe(230, 306, 230, 171);
+    assert(lv_obj_get_scroll_bottom(s_reader_box) == 0 && s_follow);
+    muse_state_set_mode(MUSE_MODE_IDLE);
+    muse_state_set_caption("");
+    advance_reply(500);
+    assert(s_reading);
+    swipe(230, 181, 230, 310);
+    assert(lv_obj_get_scroll_bottom(s_reader_box) > 0 && s_reading);
+    advance_reply(READER_HOLD_MS);
+    assert(!s_reading);
+
+    muse_state_set_mode(MUSE_MODE_SPEAKING);
+    muse_state_set_reader((muse_reader_t){ .key = key, .progress = .5f });
+    advance_reply(100);
+    assert(s_reading);
+    muse_review_drop("first");
+    advance_reply(100);
+    assert(!s_reading && !s_preview[0]);
+    muse_state_set_reader((muse_reader_t){ .key = muse_review_key(turn, "second") });
+    advance_reply(100);
+    assert(s_reading && !strcmp(s_preview, "Next message"));
+    muse_state_set_mode(MUSE_MODE_LISTENING);
+    advance_reply(100);
+    assert(!s_reading);
+    /* A spoken reply at zero volume still uses its normal caption. */
+    muse_state_set_mode(MUSE_MODE_SPEAKING);
+    muse_state_set_caption("Spoken reply");
+    advance_reply(400);
+    assert(!s_reading && s_answer == ANSWER_HEARD);
+
+    uint32_t second = muse_review_key(turn, "second");
+    muse_state_set_reader((muse_reader_t){ .key = second, .progress = 1 });
+    advance_reply(100);
+    muse_state_set_mode(MUSE_MODE_IDLE);
+    muse_state_set_caption("Reply incomplete");
+    advance_reply(100);
+    assert(!s_reading);
+    muse_state_set_mode(MUSE_MODE_SPEAKING);
+    muse_state_set_reader((muse_reader_t){ .key = second });
+    advance_reply(100);
+    assert(s_reading);
+    muse_review_forget();
+    advance_reply(100);
+    assert(!s_reading && !s_preview[0]);
+
+    /* Leave space for the ellipsis without splitting a UTF-8 character. */
+    char long_line[READER_CAP + 10];
+    memset(long_line, 'a', READER_CAP - 2);
+    strcpy(long_line + READER_CAP - 2, "\xc3\xa9" "more");
+    turn = muse_review_turn();
+    muse_review_store_reply(turn, "long", long_line, false);
+    uint32_t long_key = muse_review_key(turn, "long");
+    bool shortened;
+    char copy[READER_CAP];
+    assert(muse_review_copy(long_key, copy, sizeof(copy), &shortened));
+    assert(shortened && strlen(copy) == READER_CAP - 2);
+    muse_state_set_reader((muse_reader_t){ .key = long_key, .progress = 1 });
+    advance_reply(500);
+    assert(s_reading && !strcmp(s_preview + READER_CAP - 4, "..."));
+    muse_state_set_mode(MUSE_MODE_IDLE);
+    muse_state_set_caption("");
+    advance_reply(100);
+    swipe(230, 210, 230, 210);
+    assert(!s_reading);
+}
+
 int main(int argc, char **argv)
 {
     sim_time_reset();
@@ -294,5 +403,6 @@ int main(int argc, char **argv)
         for (size_t j = 0; j < strlen(copy); j++) assert(copy[j] == copy[0]);
     }
     assert(!pthread_join(thread, NULL));
+    inline_reply();
     return 0;
 }

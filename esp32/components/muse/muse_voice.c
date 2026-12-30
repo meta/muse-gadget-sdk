@@ -1461,6 +1461,9 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
                 *delivered = true;
                 if (!speaking && !replied) {
                     muse_state_set_caption("Note sent, waiting for Muse");
+#if CONFIG_MUSE_LATEST_REPLY
+                    muse_state_set_reader((muse_reader_t){ .waiting = !muse_chat_has_tts() });
+#endif
                 }
                 break;
             case MUSE_CHAT_EV_REPLY:
@@ -1550,6 +1553,11 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
             /* The reply's progress ring (#334). */
             int message;
             float next = muse_turn_progress(played, &message);
+#if CONFIG_MUSE_LATEST_REPLY
+            /* The decoder can already be several messages ahead. A real
+             * voice can also start with silence, so never infer this from level. */
+            muse_state_set_reader((muse_reader_t){ .key = muse_chat_reader_key(message), .progress = next });
+#endif
             if (message != progress_message) {
                 progress_message = message;
                 progress_logged = -1;
@@ -1588,6 +1596,9 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
     }
     if (!played) {
         /* No speech (TTS unavailable): leave the reply text up for a moment. */
+#if CONFIG_MUSE_LATEST_REPLY
+        muse_state_set_reader((muse_reader_t){0});   /* no pacing frames to end the wait */
+#endif
         vTaskDelay(pdMS_TO_TICKS(2500));
     } else {
         /* Keep the final caption and full ring visible long enough to register.
