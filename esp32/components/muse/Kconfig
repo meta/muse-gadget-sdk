@@ -545,9 +545,11 @@ menu "Muse"
         range 0 3
         default 0
         help
-            Rotates the entire UI once at the central display/touch layer
-            (CO5300 MADCTL hardware rotation plus a single indev coordinate
-            transform in muse_touch.c). Individual screens and widgets are
+            Rotates the entire UI once at the central display/touch layer:
+            in-place DMA-chunk band rotation in muse_lcd_bands.c (keeping the
+            CO5300 panel in its native BSP-verified MADCTL 0x00, gap (6, 0)
+            mode with TE sync enabled) plus a single indev coordinate
+            transform in muse_touch.c. Individual screens and widgets are
             unchanged. 0 keeps the normal upright orientation (buttons right).
             1 rotates the UI 90 degrees clockwise (turn the puck 90 degrees
             counterclockwise so both buttons sit on top). 2 is upside down.

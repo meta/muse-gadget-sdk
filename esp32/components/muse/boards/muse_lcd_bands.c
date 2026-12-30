@@ -40,14 +40,21 @@
 #if CONFIG_MUSE_SCREEN_ROTATION
 #include "muse_motion.h"
 #include "muse_rotation.h"
+#define LCD_BANDS_ROTATE 1
 static int s_cols;
+#elif defined(CONFIG_MUSE_PAM_UI_ROTATION) && CONFIG_MUSE_PAM_UI_ROTATION != 0
+#include "muse_rotation.h"
+#define LCD_BANDS_ROTATE 1
+static int s_cols;
+#else
+#define LCD_BANDS_ROTATE 0
 #endif
 
 typedef struct {
     const uint8_t *data;   /* NULL: run s_call instead */
     int x1, y1, x2, y2;
     uint32_t gen;          /* LVGL's band count when queued (s_band_gen) */
-#if CONFIG_MUSE_SCREEN_ROTATION
+#if LCD_BANDS_ROTATE
     unsigned turn;
 #endif
 } band_t;
@@ -300,9 +307,13 @@ static esp_err_t queue_band(lv_display_t *disp, esp_lcd_panel_handle_t panel, in
     (void)panel;
     (void)ctx;
     band_t b = { .data = data, .x1 = x1, .y1 = y1, .x2 = x2, .y2 = y2, .gen = s_band_gen + 1 };
-#if CONFIG_MUSE_SCREEN_ROTATION
+#if LCD_BANDS_ROTATE
     /* A redraw can start while the previous band is still on the wire. */
+#if CONFIG_MUSE_SCREEN_ROTATION
     b.turn = muse_display_turn();
+#else
+    b.turn = CONFIG_MUSE_PAM_UI_ROTATION;
+#endif
     muse_rect_t p = muse_panel_window((muse_rect_t){x1,y1,x2,y2}, s_cols, s_rows, b.turn);
     b.x1 = p.x1;
     b.x2 = p.x2;
@@ -782,7 +793,7 @@ static void send_band_pieces(const band_t *b, int *k)
             xSemaphoreGive(s_chunk_free);
             return;
         }
-#if CONFIG_MUSE_SCREEN_ROTATION
+#if LCD_BANDS_ROTATE
         if (b->turn) {
             int width = b->x2 - b->x1, height = b->y2 - b->y1;
             bool sideways = b->turn & 1;
@@ -890,7 +901,7 @@ lv_display_t *muse_lcd_bands_register(esp_lv_adapter_display_config_t cfg, int l
         return NULL;
     }
     s_rows = cfg.profile.ver_res;
-#if CONFIG_MUSE_SCREEN_ROTATION
+#if LCD_BANDS_ROTATE
     s_cols = cfg.profile.hor_res;
 #endif
     lv_display_set_flush_wait_cb(s_disp, flush_wait);   /* never LVGL's busy loop */

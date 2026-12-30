@@ -33,6 +33,7 @@ class PamUiRotationTest(unittest.TestCase):
                     *sanitizer_flags(),
                     "-I",
                     ROOT / "components/muse",
+                    ROOT / "components/muse/muse_avatar_render.c",
                     ROOT / "tests/pam_ui_rotation_harness.c",
                     "-o",
                     exe,
@@ -55,22 +56,30 @@ class PamUiRotationTest(unittest.TestCase):
         self.assertEqual(matches, ["1"])
 
     def test_board_and_touch_central_wiring(self):
+        # Waveshare 1.75C must stay in native BSP-verified upright mode (MADCTL 0x00,
+        # gap 6,0, TE sync enabled) so CO5300 MV/MX window quirks cannot shift rows
+        # or leave unwritten green edge lines.
         board = (ROOT / "components/muse/boards/board_waveshare_s3_175c.c").read_text()
+        board_code = re.sub(r"/\*.*?\*/|//[^\n]*", "", board, flags=re.S)
+        self.assertIn("muse_lcd_bands_set_gap(6, 0);", board_code)
+        self.assertIn("muse_lcd_bands_set_te(LCD_TE);", board_code)
+        for forbidden in (
+            "esp_lcd_panel_swap_xy(",
+            "esp_lcd_panel_mirror(",
+            "esp_lcd_panel_set_gap(",
+            "muse_co5300_rotation(",
+            "CONFIG_MUSE_PAM_UI_ROTATION",
+        ):
+            self.assertNotIn(forbidden, board_code)
+
+        bands = (ROOT / "components/muse/boards/muse_lcd_bands.c").read_text()
         for token in (
             "CONFIG_MUSE_PAM_UI_ROTATION",
-            "muse_co5300_rotation(",
-            "esp_lcd_panel_swap_xy(panel, rot.swap_xy)",
-            "esp_lcd_panel_mirror(panel, rot.mirror_x, rot.mirror_y)",
-            "esp_lcd_panel_set_gap(panel, rot.gap_x, rot.gap_y)",
-            "muse_lcd_bands_set_gap(rot.gap_x, rot.gap_y)",
+            "LCD_BANDS_ROTATE",
+            "muse_panel_window(",
+            "muse_rotate_piece(",
         ):
-            self.assertIn(token, board)
-        # TE hold must be disabled when MADCTL rotates writes relative to native scan.
-        self.assertRegex(
-            board,
-            r"#if !defined\(CONFIG_MUSE_PAM_UI_ROTATION\) \|\| CONFIG_MUSE_PAM_UI_ROTATION == 0\s+"
-            r"[^\n]*\n?\s*muse_lcd_bands_set_te\(LCD_TE\);\s+#endif",
-        )
+            self.assertIn(token, bands)
 
         touch = (ROOT / "components/muse/muse_touch.c").read_text()
         self.assertEqual(touch.count("muse_touch_position_clamped("), 2)
