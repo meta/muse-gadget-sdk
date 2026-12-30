@@ -20,12 +20,16 @@ showing the built-in character. A previously saved Built-in selection is
 preserved and can still be changed in Settings. Pairing, Wi-Fi and other
 settings remain in NVS.
 
-Voice notes can record up to 30 seconds, including pre-roll. The avatar worker
-yields without blocking microphone capture; its clips resume afterward.
-The PCM buffer grows only with 512 KiB of PSRAM left free. Under memory
-pressure a note may stop at 15 seconds, or fail with a memory message if no
-larger buffer can be allocated. A buffered note is retained for retry when it
-cannot be sent.
+Voice notes can record up to 3 minutes (180 seconds), including pre-roll,
+while keeping avatar animations enabled. With `CONFIG_MUSE_PAM_OFFLINE_NOTES`
+and `CONFIG_MUSE_LONG_VOICE_NOTE` both enabled, capture encodes 12 kb/s Opus
+into up to six 30-second (45 KB) PSRAM segments (270 KB total instead of
+5.76 MB PCM), keeping at least 512 KiB of PSRAM reserved. Online notes still
+stream live PCM to `/chat/stream` (capped at 185 s); if the link drops,
+stalls, or rejects a long upload, the full Opus recording is retained and
+saved to `mg_queue` flash (which fits up to 7 full 3-minute notes) for retry.
+The recording caption shows elapsed/cap (`n/180s`). Under severe memory
+pressure a note caps cleanly at the allocated segments rather than losing audio.
 
 With `CONFIG_MUSE_PAM_OFFLINE_NOTES`, notes recorded offline or not acknowledged
 are saved in the existing `mg_queue` partition as 12 kb/s Opus, then decoded

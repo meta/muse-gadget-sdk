@@ -14,7 +14,7 @@
 #include "../muse_gadget_ble/mg_queue.h"
 
 #define NOTE_CODEC 0xe7
-#define PACKET_BYTES 30
+#define PACKET_BYTES MUSE_OFFLINE_PACKET_BYTES
 #define HEADER_BYTES 8
 
 static const char *TAG = "muse_offline";
@@ -41,15 +41,43 @@ static uint32_t crc_time(uint32_t crc, uint64_t unix_ms)
     return crc_update(crc, b, sizeof(b));
 }
 
-typedef enum { APPEND, POP, CLEAR } action_t;
+typedef enum { APPEND, APPEND_OPUS, POP, CLEAR } action_t;
+typedef struct {
+    const uint8_t *const *segs;
+    size_t seg_packets;
+    size_t packet_count;
+    uint8_t header[HEADER_BYTES];
+} opus_write_t;
 typedef struct {
     action_t action;
     const uint8_t *data;
+    opus_write_t opus;
     uint32_t bytes;
     uint64_t unix_ms;
     bool (*wanted)(void);
     bool ok;
 } request_t;
+
+static bool opus_feed(void *ctx, uint32_t off,
+                      bool (*write)(void *wctx, uint32_t off, const void *buf, size_t n),
+                      void *wctx)
+{
+    const opus_write_t *o = ctx;
+    if (!write(wctx, off, o->header, HEADER_BYTES)) return false;
+    off += HEADER_BYTES;
+    size_t left = o->packet_count;
+    size_t seg = 0;
+    while (left) {
+        size_t take = left < o->seg_packets ? left : o->seg_packets;
+        if (!o->segs[seg]) return false;
+        size_t n = take * PACKET_BYTES;
+        if (!write(wctx, off, o->segs[seg], n)) return false;
+        off += (uint32_t)n;
+        left -= take;
+        seg++;
+    }
+    return true;
+}
 
 static bool st_read(void *ctx, uint32_t off, void *buf, size_t n)
 {
@@ -74,6 +102,8 @@ static void flash_worker(void *arg)
         if (xQueueReceive(s_work, &r, portMAX_DELAY) != pdTRUE) continue;
         if (r->action == APPEND) {
             r->ok = mg_queue_append_at(&s_queue, NOTE_CODEC, 0, r->unix_ms, r->data, r->bytes);
+        } else if (r->action == APPEND_OPUS) {
+            r->ok = mg_queue_append_at_cb(&s_queue, NOTE_CODEC, 0, r->unix_ms, r->bytes, opus_feed, &r->opus);
         } else if (r->action == POP) {
             r->ok = mg_queue_pop(&s_queue);
         } else {
@@ -187,6 +217,87 @@ bool muse_offline_save(const int16_t *pcm, const int16_t *extra, size_t split, s
     return ok;
 }
 
+bool muse_offline_save_opus(const uint8_t *const *segs, size_t seg_packets, size_t packet_count, size_t frames,
+                            uint64_t unix_ms, bool (*wanted)(void))
+{
+    if (!segs || !seg_packets || !packet_count || !frames || frames > MUSE_OFFLINE_MAX_FRAMES) return false;
+    size_t expected_packets = (frames + MG_OPUS_FRAME_SAMPLES - 1) / MG_OPUS_FRAME_SAMPLES;
+    if (expected_packets != packet_count) return false;
+    size_t bytes = HEADER_BYTES + packet_count * PACKET_BYTES;
+    if (bytes > UINT32_MAX || !muse_offline_fits(frames)) return false;
+    request_t r = {
+        .action = APPEND_OPUS,
+        .opus = { .segs = segs, .seg_packets = seg_packets, .packet_count = packet_count },
+        .bytes = (uint32_t)bytes,
+        .unix_ms = unix_ms,
+        .wanted = wanted,
+    };
+    uint32_t n = (uint32_t)frames;
+    for (int i = 0; i < 4; i++) r.opus.header[i] = (uint8_t)(n >> (8 * i));
+    uint32_t crc = crc_time(crc_update(UINT32_MAX, r.opus.header, 4), unix_ms);
+    size_t left = packet_count;
+    size_t seg = 0;
+    while (left) {
+        size_t take = left < seg_packets ? left : seg_packets;
+        if (!segs[seg]) return false;
+        crc = crc_update(crc, segs[seg], take * PACKET_BYTES);
+        left -= take;
+        seg++;
+    }
+    crc = ~crc;
+    for (int i = 0; i < 4; i++) r.opus.header[4 + i] = (uint8_t)(crc >> (8 * i));
+    return run(&r);
+}
+
+bool muse_offline_load_opus(uint8_t **opus, size_t *packet_count, size_t *frames, uint64_t *unix_ms)
+{
+    if (!opus || !packet_count || !frames || !unix_ms) return false;
+    if (!s_ready || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) return false;
+    const mg_clip_t *clip = mg_queue_clip(&s_queue, 0);
+    uint8_t hdr[HEADER_BYTES];
+    if (!clip || clip->bytes < HEADER_BYTES || !mg_queue_read(&s_queue, 0, 0, hdr, sizeof(hdr))) {
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+    uint32_t count = (uint32_t)hdr[0] | (uint32_t)hdr[1] << 8 | (uint32_t)hdr[2] << 16 | (uint32_t)hdr[3] << 24;
+    uint32_t expected = (uint32_t)hdr[4] | (uint32_t)hdr[5] << 8 | (uint32_t)hdr[6] << 16 | (uint32_t)hdr[7] << 24;
+    uint64_t recorded = mg_queue_clip_unix_ms(&s_queue, 0);
+    uint32_t crc = crc_time(crc_update(UINT32_MAX, hdr, 4), recorded);
+    size_t packets = ((size_t)count + MG_OPUS_FRAME_SAMPLES - 1) / MG_OPUS_FRAME_SAMPLES;
+    if (!count || count > MUSE_OFFLINE_MAX_FRAMES || HEADER_BYTES + packets * PACKET_BYTES != clip->bytes) {
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+    size_t payload_bytes = packets * PACKET_BYTES;
+    uint8_t *buf = heap_caps_malloc(payload_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) {
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+    bool ok = true;
+    const size_t chunk_packets = 64;
+    for (size_t p = 0; p < packets && ok; p += chunk_packets) {
+        size_t take = packets - p < chunk_packets ? packets - p : chunk_packets;
+        size_t off = p * PACKET_BYTES;
+        size_t n = take * PACKET_BYTES;
+        ok = mg_queue_read(&s_queue, 0, HEADER_BYTES + (uint32_t)off, buf + off, n);
+        if (ok) crc = crc_update(crc, buf + off, n);
+        if (s_feed) s_feed();
+    }
+    if (!ok || ~crc != expected) {
+        ESP_LOGE(TAG, "saved note failed integrity check");
+        free(buf);
+        xSemaphoreGive(s_lock);
+        return false;
+    }
+    *opus = buf;
+    *packet_count = packets;
+    *frames = count;
+    *unix_ms = recorded;
+    xSemaphoreGive(s_lock);
+    return true;
+}
+
 bool muse_offline_load(int16_t **pcm, size_t *frames, uint64_t *unix_ms)
 {
     if (!s_ready || xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) return false;
@@ -201,7 +312,7 @@ bool muse_offline_load(int16_t **pcm, size_t *frames, uint64_t *unix_ms)
     uint64_t recorded = mg_queue_clip_unix_ms(&s_queue, 0);
     uint32_t crc = crc_time(crc_update(UINT32_MAX, hdr, 4), recorded);
     size_t packets = ((size_t)count + MG_OPUS_FRAME_SAMPLES - 1) / MG_OPUS_FRAME_SAMPLES;
-    if (!count || count > 480000 || HEADER_BYTES + packets * PACKET_BYTES != clip->bytes) {
+    if (!count || count > MUSE_OFFLINE_MAX_FRAMES || HEADER_BYTES + packets * PACKET_BYTES != clip->bytes) {
         xSemaphoreGive(s_lock);
         return false;
     }

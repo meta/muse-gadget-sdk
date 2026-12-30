@@ -283,7 +283,15 @@ const char *muse_voice_where(uint32_t *ms)
     return at;
 }
 
-#if CONFIG_MUSE_LONG_VOICE_NOTE
+#if CONFIG_MUSE_LONG_VOICE_NOTE && CONFIG_MUSE_PAM_OFFLINE_NOTES
+#define OPUS_NOTE 1
+#else
+#define OPUS_NOTE 0
+#endif
+
+#if OPUS_NOTE
+#define MAX_SECS 180
+#elif CONFIG_MUSE_LONG_VOICE_NOTE
 #define MAX_SECS 30
 #else
 #define MAX_SECS 15
@@ -688,6 +696,7 @@ static volatile size_t s_seed_frames;
  */
 static int16_t *s_rec;   /* MAX_FRAMES */
 static size_t s_rec_n, s_sent;
+static bool s_live = true;
 #if CONFIG_MUSE_LONG_VOICE_NOTE
 #define REC_INITIAL_FRAMES (MUSE_AUDIO_RATE * 2)
 #define REC_FALLBACK_FRAMES (MUSE_AUDIO_RATE * 15)
@@ -698,7 +707,187 @@ static int16_t *s_growing_rec;
 static size_t s_growing_capacity, s_copied_frames;
 static int16_t *s_rec_extra;
 static bool s_extra_reported;
+static bool s_note_yielded;
 
+static void note_yield_begin(bool wait)
+{
+    if (!s_note_yielded) {
+        s_note_yielded = true;
+        if (wait) muse_avatar_motion_yield(true);
+        else muse_avatar_motion_yield_start();
+    } else if (wait && muse_avatar_motion_playing()) {
+        for (int i = 0; i < 300 && muse_avatar_motion_playing(); i++) vTaskDelay(pdMS_TO_TICKS(10));
+    }
+}
+
+static void note_yield_end(void)
+{
+    if (s_note_yielded) {
+        s_note_yielded = false;
+        muse_avatar_motion_yield(false);
+    }
+}
+
+#if OPUS_NOTE
+#define OPUS_PACKET_BYTES MUSE_OFFLINE_PACKET_BYTES
+#define OPUS_SEG_SECS 30
+#define OPUS_SEG_PACKETS ((OPUS_SEG_SECS * MUSE_AUDIO_RATE) / MG_OPUS_FRAME_SAMPLES)
+#define OPUS_SEG_BYTES (OPUS_SEG_PACKETS * OPUS_PACKET_BYTES)
+#define OPUS_SEG_COUNT ((MAX_SECS + OPUS_SEG_SECS - 1) / OPUS_SEG_SECS)
+#define OPUS_NOTE_MAX_PACKETS ((MAX_SECS * MUSE_AUDIO_RATE) / MG_OPUS_FRAME_SAMPLES)
+_Static_assert(MUSE_AUDIO_CHUNK == MG_OPUS_FRAME_SAMPLES, "Opus note expects 20 ms chunks");
+_Static_assert((OPUS_SEG_SECS * MUSE_AUDIO_RATE) % MG_OPUS_FRAME_SAMPLES == 0, "Opus segment must align to frame");
+_Static_assert(OPUS_SEG_COUNT * OPUS_SEG_PACKETS == OPUS_NOTE_MAX_PACKETS, "Opus segments must cover MAX_SECS");
+static uint8_t *s_opus_segs[OPUS_SEG_COUNT];
+static size_t s_opus_alloc_segs;
+static size_t s_opus_packets;
+static mg_opus_enc_t *s_opus_enc;
+static mg_opus_dec_t *s_opus_dec;
+static int16_t s_opus_dec_buf[MG_OPUS_FRAME_SAMPLES];
+static size_t s_opus_dec_pkt, s_opus_dec_off, s_opus_dec_len;
+static bool s_opus_live_synced;
+static bool s_opus_capped;
+static bool s_opus_reported;
+static bool s_opus_enc_failed;
+
+static size_t opus_capacity_frames(void)
+{
+    size_t frames = s_opus_alloc_segs * OPUS_SEG_PACKETS * MG_OPUS_FRAME_SAMPLES;
+    return frames > MAX_FRAMES ? MAX_FRAMES : frames;
+}
+
+static const uint8_t *opus_pkt_at(const uint8_t *const *segs, size_t seg_packets, size_t pkt)
+{
+    if (seg_packets == SIZE_MAX) return segs[0] + pkt * OPUS_PACKET_BYTES;
+    return segs[pkt / seg_packets] + (pkt % seg_packets) * OPUS_PACKET_BYTES;
+}
+
+static void opus_dec_reset(void)
+{
+    free(s_opus_dec);
+    s_opus_dec = NULL;
+    s_opus_dec_pkt = 0;
+    s_opus_dec_off = 0;
+    s_opus_dec_len = 0;
+}
+
+static void opus_rec_free(void)
+{
+    for (size_t i = 0; i < OPUS_SEG_COUNT; i++) {
+        free(s_opus_segs[i]);
+        s_opus_segs[i] = NULL;
+    }
+    free(s_opus_enc);
+    s_opus_enc = NULL;
+    opus_dec_reset();
+    s_opus_alloc_segs = 0;
+    s_opus_packets = 0;
+    s_opus_live_synced = true;
+    s_opus_capped = false;
+    s_opus_reported = false;
+    s_opus_enc_failed = false;
+}
+
+static bool opus_alloc_next_seg(void)
+{
+    if (s_opus_alloc_segs >= OPUS_SEG_COUNT) return false;
+    size_t bytes = OPUS_SEG_BYTES;
+    size_t free_bytes = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    size_t largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    if (free_bytes < bytes + REC_PSRAM_RESERVE || largest < bytes) {
+        if (muse_avatar_motion_drop_frame()) {
+            free_bytes = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+            largest = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+        }
+    }
+    if (free_bytes < bytes + REC_PSRAM_RESERVE || largest < bytes) {
+        if (!s_opus_reported) {
+            ESP_LOGW(TAG, "opus note seg %u waiting: need %u + %u reserve, %u free, largest %u",
+                     (unsigned)s_opus_alloc_segs, (unsigned)bytes, (unsigned)REC_PSRAM_RESERVE,
+                     (unsigned)free_bytes, (unsigned)largest);
+            s_opus_reported = true;
+        }
+        return false;
+    }
+    int64_t started = esp_timer_get_time();
+    uint8_t *seg = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!seg) return false;
+    size_t free_after = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    if (free_after < REC_PSRAM_RESERVE) {
+        free(seg);
+        ESP_LOGW(TAG, "opus note seg %u rolled back: free PSRAM %u < reserve %u",
+                 (unsigned)s_opus_alloc_segs, (unsigned)free_after, (unsigned)REC_PSRAM_RESERVE);
+        return false;
+    }
+    s_opus_segs[s_opus_alloc_segs++] = seg;
+    s_opus_reported = false;
+    s_rec_capacity = opus_capacity_frames();
+    ESP_LOGI(TAG, "opus note seg %u/%u: %u B in %lld us, free PSRAM %u, largest %u",
+             (unsigned)s_opus_alloc_segs, (unsigned)OPUS_SEG_COUNT, (unsigned)bytes,
+             (long long)(esp_timer_get_time() - started), (unsigned)free_after,
+             (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    return true;
+}
+
+static bool opus_store_chunk(const int16_t *pcm)
+{
+    if (!s_opus_enc || s_opus_packets >= OPUS_NOTE_MAX_PACKETS) return false;
+    size_t seg = s_opus_packets / OPUS_SEG_PACKETS;
+    if (seg >= s_opus_alloc_segs) return false;
+    uint8_t *dst = s_opus_segs[seg] + (s_opus_packets % OPUS_SEG_PACKETS) * OPUS_PACKET_BYTES;
+    if (mg_opus_encode_bytes(s_opus_enc, pcm, dst, OPUS_PACKET_BYTES) != OPUS_PACKET_BYTES) {
+        s_opus_enc_failed = true;
+        return false;
+    }
+    s_opus_packets++;
+    s_rec_n = s_opus_packets * MG_OPUS_FRAME_SAMPLES;
+    return true;
+}
+
+/* Decode up to `max_pkts` from the Opus note segments into s_opus_dec_buf and
+ * push what Muse accepts right now (non-blocking, wait_ms=0). */
+static void opus_feed_step(size_t max_pkts)
+{
+    if (!s_live || s_opus_live_synced || s_sent >= s_rec_n) return;
+    if (!s_opus_dec) {
+        s_opus_dec = heap_caps_malloc(sizeof(*s_opus_dec), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_opus_dec || !mg_opus_dec_init(s_opus_dec)) {
+            free(s_opus_dec);
+            s_opus_dec = NULL;
+            return;
+        }
+        s_opus_dec_pkt = s_sent / MG_OPUS_FRAME_SAMPLES;
+        s_opus_dec_off = s_sent % MG_OPUS_FRAME_SAMPLES;
+        s_opus_dec_len = 0;
+    }
+    while (s_sent < s_rec_n) {
+        if (s_opus_dec_off >= s_opus_dec_len) {
+            if (!max_pkts-- || s_opus_dec_pkt >= s_opus_packets) break;
+            const uint8_t *pkt = opus_pkt_at((const uint8_t *const *)s_opus_segs, OPUS_SEG_PACKETS, s_opus_dec_pkt);
+            int got = mg_opus_decode(s_opus_dec, pkt, OPUS_PACKET_BYTES, s_opus_dec_buf, MG_OPUS_FRAME_SAMPLES);
+            if (got != MG_OPUS_FRAME_SAMPLES) {
+                memset(s_opus_dec_buf, 0, sizeof(s_opus_dec_buf));
+            }
+            s_opus_dec_pkt++;
+            s_opus_dec_len = MG_OPUS_FRAME_SAMPLES;
+            if (s_opus_dec_off > MG_OPUS_FRAME_SAMPLES) s_opus_dec_off = MG_OPUS_FRAME_SAMPLES;
+            if (s_opus_dec_pkt * MG_OPUS_FRAME_SAMPLES - MG_OPUS_FRAME_SAMPLES < s_sent) {
+                s_opus_dec_off = s_sent % MG_OPUS_FRAME_SAMPLES;
+            } else {
+                s_opus_dec_off = 0;
+            }
+        }
+        size_t avail = s_opus_dec_len - s_opus_dec_off;
+        if (s_sent + avail > s_rec_n) avail = s_rec_n - s_sent;
+        size_t pushed = muse_chat_turn_audio_wait(s_opus_dec_buf + s_opus_dec_off, avail, 0);
+        s_opus_dec_off += pushed;
+        s_sent += pushed;
+        if (pushed < avail) break;
+    }
+}
+#endif
+
+#if !OPUS_NOTE
 static bool grow_rec(size_t frames)
 {
     if (!s_rec || frames <= s_rec_capacity) return false;
@@ -771,7 +960,13 @@ static bool reserve_rec_extra(void)
     return true;
 }
 #endif
-static bool s_live = true;
+#endif
+#if OPUS_NOTE
+#define HAVE_REC (s_opus_alloc_segs > 0)
+#else
+#define HAVE_REC (s_rec != NULL)
+#endif
+
 static bool s_fail_caption;   /* the idle caption is a failed turn's */
 static bool s_fail_away;      /* and Muse has been out of reach since */
 static bool s_tried;     /* it went to Muse */
@@ -1288,6 +1483,11 @@ static void feed_live(void)
         muse_chat_turn_cancel();   /* begun before the account changed: none of it goes to the next */
         s_live = false;
     }
+#if OPUS_NOTE
+    if (s_live && !s_opus_live_synced && s_sent < s_rec_n) {
+        opus_feed_step(1);
+    }
+#else
     if (s_live && s_sent < s_rec_n) {
         const int16_t *pcm;
         size_t frames = s_rec_n - s_sent;
@@ -1303,6 +1503,7 @@ static void feed_live(void)
 #endif
         s_sent += muse_chat_turn_audio_wait(pcm, frames, 0);
     }
+#endif
 #endif
 }
 
@@ -1323,6 +1524,10 @@ static void go_live(void)
 #endif
     s_live = s_tried = true;
     s_sent = 0;
+#if OPUS_NOTE
+    opus_dec_reset();
+    s_opus_live_synced = (s_rec_n == 0);
+#endif
     feed_live();
 }
 
@@ -1331,6 +1536,31 @@ static void take(rec_stats_t *st, const int16_t *pcm)
 {
     if (hands_free_off()) return;
     keep(st, pcm, MUSE_AUDIO_CHUNK);
+#if OPUS_NOTE
+    if (!HAVE_REC) {
+        if (s_live) {
+            muse_chat_turn_audio(pcm, MUSE_AUDIO_CHUNK);
+        }
+        return;
+    }
+    if (!opus_store_chunk(pcm)) {
+        return;
+    }
+    if (s_live) {
+        if (!rec_owner_current()) {
+            muse_chat_turn_cancel();
+            s_live = false;
+        } else if (s_opus_live_synced && s_sent + MUSE_AUDIO_CHUNK == s_rec_n) {
+            size_t got = muse_chat_turn_audio_wait(pcm, MUSE_AUDIO_CHUNK, 0);
+            s_sent += got;
+            if (got < MUSE_AUDIO_CHUNK) {
+                s_opus_live_synced = false;
+            }
+        } else {
+            opus_feed_step(1);
+        }
+    }
+#else
     if (!s_rec) {
         if (s_live) {
             muse_chat_turn_audio(pcm, MUSE_AUDIO_CHUNK);
@@ -1350,6 +1580,7 @@ static void take(rec_stats_t *st, const int16_t *pcm)
     memcpy(dest, pcm, MUSE_AUDIO_CHUNK * sizeof(int16_t));
     s_rec_n += MUSE_AUDIO_CHUNK;
     feed_live();
+#endif
 }
 
 /* Up to `chunks` of the pre-roll, oldest first, taken out of the ring (#311):
@@ -1411,7 +1642,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
 #endif
     s_rec_n = s_sent = 0;
     s_live = s_tried = false;
-    if (!s_rec || (muse_chat_ready() && !s_held_count)) {
+    if (!HAVE_REC || (muse_chat_ready() && !s_held_count)) {
         go_live();
     }
 #if CONFIG_MUSE_PHOTO_NOTES
@@ -1467,13 +1698,27 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
     bool released = false;
     size_t at_release = 0;
     size_t stop_at = MAX_FRAMES;
-#if CONFIG_MUSE_LONG_VOICE_NOTE
+#if OPUS_NOTE
+    stop_at = HAVE_REC ? s_rec_capacity : REC_FALLBACK_FRAMES;
+    size_t caption_cap = MAX_FRAMES;
+    int64_t next_grow = 0;
+#elif CONFIG_MUSE_LONG_VOICE_NOTE
     stop_at = s_rec ? s_rec_capacity : REC_FALLBACK_FRAMES;
     int64_t next_grow = 0;
 #endif
     uint32_t note = note_now();   /* a toggled note: muse_voice_note_stop() stops this one */
     while (n + MUSE_AUDIO_CHUNK <= stop_at && !hands_free_off()) {
-#if CONFIG_MUSE_LONG_VOICE_NOTE
+#if OPUS_NOTE
+        if (HAVE_REC && !released && s_rec_capacity < MAX_FRAMES && !s_opus_capped &&
+            (esp_timer_get_time() >= next_grow || n + (MUSE_AUDIO_RATE * 2) >= s_rec_capacity)) {
+            if (!opus_alloc_next_seg() && n + MUSE_AUDIO_CHUNK >= s_rec_capacity) {
+                s_opus_capped = true;
+                caption_cap = s_rec_capacity;
+            }
+            next_grow = esp_timer_get_time() + 200000;
+            stop_at = s_rec_capacity;
+        }
+#elif CONFIG_MUSE_LONG_VOICE_NOTE
         if (s_rec && !released && s_rec_capacity < MAX_FRAMES &&
             (s_growing_rec || esp_timer_get_time() >= next_grow ||
              (s_rec_capacity == REC_INITIAL_FRAMES && n >= MUSE_AUDIO_RATE))) {
@@ -1501,6 +1746,16 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
         {
             take(&st, s_chunk);
         }
+#if OPUS_NOTE
+        if (s_opus_enc_failed) {
+            ESP_LOGE(TAG, "opus encode failed at %.1fs", (double)n / MUSE_AUDIO_RATE);
+            if (!HAVE_REC || !s_rec_n) {
+                ok = false;
+                strlcpy(why, "Couldn't encode note", cap);
+            }
+            break;
+        }
+#endif
         /* Live transcript as the caption. A failure stops the streaming; the
          * kept note goes later, or without one the failure is the caption. */
         muse_chat_ev_t ev;
@@ -1513,7 +1768,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
                 muse_chat_turn_cancel();
                 s_live = false;
                 gave_up = true;
-                if (!s_rec) {
+                if (!HAVE_REC) {
                     ok = false;
                     strlcpy(why, text, cap);
                     muse_state_set_caption("%s", text);
@@ -1522,10 +1777,23 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
         }
         n += MUSE_AUDIO_CHUNK;
         bool tick = n % (MUSE_AUDIO_CHUNK * 5) == 0;
-        if (tick && s_rec && !s_live && !gave_up && !s_held_count && muse_chat_ready() && rec_owner_current()) {
+        if (tick && HAVE_REC && !s_live && !gave_up && !s_held_count && muse_chat_ready() && rec_owner_current()) {
             ESP_LOGI(TAG, "Muse in reach: streaming the note so far");
             go_live();
         }
+#if OPUS_NOTE
+        muse_state_set_progress(caption_cap ? (float)n / caption_cap : 0);
+        if (!heard && ok && tick) {
+#if CONFIG_MUSE_PHOTO_NOTES
+            if ((photo = muse_photo_note_label())) {
+                muse_state_set_caption("%s • %u/%us", photo, (unsigned)(n / MUSE_AUDIO_RATE),
+                                       (unsigned)(caption_cap / MUSE_AUDIO_RATE));
+            } else
+#endif
+            muse_state_set_caption(s_live ? " %u/%us" : "Recording %u/%us",
+                                   (unsigned)(n / MUSE_AUDIO_RATE), (unsigned)(caption_cap / MUSE_AUDIO_RATE));
+        }
+#else
         muse_state_set_progress((float)n / MAX_FRAMES);
         if (!heard && ok && tick) {
 #if CONFIG_MUSE_PHOTO_NOTES
@@ -1536,6 +1804,7 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
             /* The format is the caption's own text, for its translation (muse_lang.c). */
             muse_state_set_caption(s_live ? " %.1fs" : "Recording %.1fs", (double)n / MUSE_AUDIO_RATE);
         }
+#endif
         /*
          * Capture runs 60-80 ms behind real time and people let go on their
          * last syllable, so keep going briefly after release.
@@ -1562,6 +1831,9 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
         free(s_rec_extra);
         s_rec_extra = NULL;
 #endif
+#if OPUS_NOTE
+        opus_rec_free();
+#endif
         muse_state_set_level(0);
         muse_mic_ring_set(false);
         if (!released) muse_wakeword_turn_ended();
@@ -1569,7 +1841,11 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
         *held = 0;
         return false;
     }
-#if CONFIG_MUSE_LONG_VOICE_NOTE
+#if OPUS_NOTE
+    if (!released && HAVE_REC && s_rec_capacity < MAX_FRAMES && n + MUSE_AUDIO_CHUNK > stop_at) {
+        ESP_LOGW(TAG, "opus note capped at %.1fs: PSRAM segment could not allocate", (double)n / MUSE_AUDIO_RATE);
+    }
+#elif CONFIG_MUSE_LONG_VOICE_NOTE
     if (!released && s_rec && s_rec_capacity < MAX_FRAMES && n + MUSE_AUDIO_CHUNK > stop_at) {
         ESP_LOGW(TAG, "note stopped at %.1fs: PSRAM buffer could not grow", (double)n / MUSE_AUDIO_RATE);
         if (s_rec_capacity < REC_FALLBACK_FRAMES) {
@@ -2087,6 +2363,9 @@ static void drop_rec(void)
     free(s_rec_extra);
     s_rec_extra = NULL;
 #endif
+#if OPUS_NOTE
+    opus_rec_free();
+#endif
 }
 
 #if HOLD_NOTES
@@ -2191,7 +2470,13 @@ static void hold_rec(bool tried)
         s_flash_pending = false;
         return;
     }
-    if (!muse_offline_save(s_rec, NOTE_REC_EXTRA, NOTE_SPLIT, s_rec_n, s_rec_unix_ms, rec_owner_current)) {
+#if OPUS_NOTE
+    bool saved = muse_offline_save_opus((const uint8_t *const *)s_opus_segs, OPUS_SEG_PACKETS, s_opus_packets,
+                                        s_rec_n, s_rec_unix_ms, rec_owner_current);
+#else
+    bool saved = muse_offline_save(s_rec, NOTE_REC_EXTRA, NOTE_SPLIT, s_rec_n, s_rec_unix_ms, rec_owner_current);
+#endif
+    if (!saved) {
         if (!rec_owner_current()) {
             drop_rec();
             s_flash_pending = false;
@@ -2274,6 +2559,7 @@ typedef enum {
  * since the note began (`owner`, muse_voice_notes_forget()): none of it goes
  * to the next account.
  */
+#if !OPUS_NOTE
 static feed_t feed_rest(const int16_t *pcm, const int16_t *extra, size_t split, size_t frames, size_t *sent,
                         bool yield, bool wake_owned, unsigned owner)
 {
@@ -2315,6 +2601,7 @@ static feed_t feed_rest(const int16_t *pcm, const int16_t *extra, size_t split, 
     muse_chat_turn_end();
     return FED;
 }
+#endif
 
 /* Waits for the VM to have the note just sent; returns the event that says so, or NONE. */
 static muse_chat_ev_t wait_landed(void)
@@ -2340,14 +2627,108 @@ static muse_chat_ev_t wait_landed(void)
 
 static void drop_earlier_owners(void);
 
+#if OPUS_NOTE
+static feed_t feed_rest_opus(const uint8_t *const *segs, size_t seg_packets, size_t pkt_count, size_t frames,
+                             size_t *sent, bool yield, bool wake_owned, unsigned owner)
+{
+    char text[96];
+    int64_t moved = esp_timer_get_time();
+    mg_opus_dec_t *dec = heap_caps_malloc(sizeof(*dec), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!dec || !mg_opus_dec_init(dec)) {
+        free(dec);
+        ESP_LOGE(TAG, "no memory for opus decoder");
+        return FEED_FAILED;
+    }
+    int16_t buf[MG_OPUS_FRAME_SAMPLES];
+    size_t pkt = *sent / MG_OPUS_FRAME_SAMPLES;
+    size_t off = *sent % MG_OPUS_FRAME_SAMPLES;
+    size_t len = 0;
+    feed_t res = FED;
+    for (;;) {
+        muse_chat_ev_t ev;
+        while ((ev = muse_chat_turn_event(text, sizeof(text))) != MUSE_CHAT_EV_NONE) {
+            if (ev == MUSE_CHAT_EV_ERROR) {
+                ESP_LOGW(TAG, "muse: %s", text);
+                res = FEED_FAILED;
+                goto done;
+            }
+        }
+        if (wake_owned && hands_free_off()) {
+            res = FEED_FAILED;
+            goto done;
+        }
+        if (atomic_load(&s_notes_owner) != owner) {
+            res = FEED_FAILED;
+            goto done;
+        }
+        if (*sent >= frames) break;
+        if (yield && press_waiting()) {
+            res = FEED_PRESSED;
+            goto done;
+        }
+        if (off >= len) {
+            if (pkt >= pkt_count) break;
+            const uint8_t *p = opus_pkt_at(segs, seg_packets, pkt);
+            int got = mg_opus_decode(dec, p, OPUS_PACKET_BYTES, buf, MG_OPUS_FRAME_SAMPLES);
+            if (got != MG_OPUS_FRAME_SAMPLES) {
+                memset(buf, 0, sizeof(buf));
+            }
+            pkt++;
+            len = MG_OPUS_FRAME_SAMPLES;
+            size_t base = (pkt - 1) * MG_OPUS_FRAME_SAMPLES;
+            off = (*sent > base) ? (*sent - base) : 0;
+        }
+        size_t avail = len - off;
+        if (*sent + avail > frames) avail = frames - *sent;
+        size_t n = muse_chat_turn_audio_wait(buf + off, avail, 100);
+        off += n;
+        *sent += n;
+        int64_t now = esp_timer_get_time();
+        if (n) {
+            moved = now;
+        } else if (now - moved > STALL_US) {
+            ESP_LOGW(TAG, "Muse stopped taking the note");
+            res = FEED_FAILED;
+            goto done;
+        }
+    }
+    muse_chat_turn_end();
+done:
+    free(dec);
+    return res;
+}
+#endif
+
 #if CONFIG_MUSE_PAM_OFFLINE_NOTES
 static bool send_held(bool quiet)
 {
-    int16_t *pcm = NULL;
-    size_t frames = 0;
     uint64_t unix_ms = 0;
+    size_t frames = 0;
     unsigned owner = atomic_load(&s_notes_owner);
     if (owner != s_flash_owner) return false;
+#if OPUS_NOTE
+    uint8_t *opus = NULL;
+    size_t pkt_count = 0;
+    if (!muse_offline_load_opus(&opus, &pkt_count, &frames, &unix_ms)) {
+        ESP_LOGE(TAG, "cannot read oldest saved note");
+        back_off();
+        return false;
+    }
+    if (!quiet) {
+        muse_state_set_mode(MUSE_MODE_THINKING);
+        muse_state_set_caption("Sending saved note");
+    }
+    if (!muse_chat_turn_begin_offline(unix_ms)) {
+        free(opus);
+        back_off();
+        return false;
+    }
+    size_t sent = 0;
+    const uint8_t *flat = opus;
+    feed_t fed = feed_rest_opus(&flat, SIZE_MAX, pkt_count, frames, &sent, true, false, owner);
+    free(opus);
+#else
+    int16_t *pcm = NULL;
     if (!muse_offline_load(&pcm, &frames, &unix_ms)) {
         ESP_LOGE(TAG, "cannot read oldest saved note");
         back_off();
@@ -2365,6 +2746,7 @@ static bool send_held(bool quiet)
     size_t sent = 0;
     feed_t fed = feed_rest(pcm, NULL, SIZE_MAX, frames, &sent, true, false, owner);
     free(pcm);
+#endif
     muse_chat_ev_t landed = fed == FED ? wait_landed() : MUSE_CHAT_EV_NONE;
     if (landed == MUSE_CHAT_EV_NONE || owner != atomic_load(&s_notes_owner)) {
         muse_chat_turn_cancel();
@@ -2591,7 +2973,7 @@ static bool finish_note(void)
     }
 #endif
 #if HOLD_NOTES
-    if (s_rec) {
+    if (HAVE_REC) {
         bool fed = false, interrupted = false;
         delivered = false;
         if (s_live && s_sent == s_rec_n && !hands_free_off()) {
@@ -2603,7 +2985,13 @@ static bool finish_note(void)
             /* Muse is behind (still connecting, say): the rest from the kept note. */
             muse_state_set_mode(MUSE_MODE_THINKING);
             muse_state_set_caption("Sending voice note");
+#if OPUS_NOTE
+            opus_dec_reset();
+            fed = feed_rest_opus((const uint8_t *const *)s_opus_segs, OPUS_SEG_PACKETS, s_opus_packets,
+                                 s_rec_n, &s_sent, false, true, s_rec_owner) == FED;
+#else
             fed = feed_rest(s_rec, NOTE_REC_EXTRA, NOTE_SPLIT, s_rec_n, &s_sent, false, true, s_rec_owner) == FED;
+#endif
             if (!fed) {
                 muse_chat_turn_cancel();
             }
@@ -2650,7 +3038,7 @@ static bool can_record(void)
 #if HOLD_NOTES
     drop_earlier_owners();   /* a press right after an owner change goes live, not behind the last owner's notes */
 #if CONFIG_MUSE_PAM_OFFLINE_NOTES
-    if (s_rec || s_flash_owner != atomic_load(&s_notes_owner)) {
+    if (HAVE_REC || s_flash_owner != atomic_load(&s_notes_owner)) {
         go_idle("Couldn't save note");
         return false;
     }
@@ -2678,18 +3066,39 @@ static bool can_record(void)
         s_next_send_us = 0;   /* the saved ones go first, right after */
     }
     s_rec_owner = atomic_load(&s_notes_owner);   /* the owner this recording is for */
-#if CONFIG_MUSE_LONG_VOICE_NOTE
+#if OPUS_NOTE
+    size_t free0 = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    size_t largest0 = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM);
+    ESP_LOGI(TAG, "note start PSRAM (before yield): %u free, largest %u",
+             (unsigned)free0, (unsigned)largest0);
+    bool need_wait = (free0 < OPUS_SEG_BYTES + REC_PSRAM_RESERVE || largest0 < OPUS_SEG_BYTES);
+    note_yield_begin(need_wait);
+    if (need_wait) {
+        ESP_LOGI(TAG, "note start PSRAM (after yield): %u free, largest %u",
+                 (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+                 (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM));
+    }
+    s_opus_enc = heap_caps_malloc(sizeof(*s_opus_enc), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_opus_enc || !mg_opus_enc_init(s_opus_enc) || !opus_alloc_next_seg()) {
+        opus_rec_free();
+        note_yield_end();
+        ESP_LOGE(TAG, "no memory to keep an opus note");
+    }
+#elif CONFIG_MUSE_LONG_VOICE_NOTE
     s_rec_capacity = REC_INITIAL_FRAMES;
     s_extra_reported = false;
     s_rec = heap_caps_malloc(s_rec_capacity * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #else
     s_rec = heap_caps_malloc(MAX_FRAMES * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 #endif
-    if (!s_rec) {
+    if (!HAVE_REC) {
         ESP_LOGE(TAG, "no memory to keep a note");
     }
 #endif
-    if (!ready && !s_rec) {
+    if (!ready && !HAVE_REC) {
+#if CONFIG_MUSE_LONG_VOICE_NOTE
+        note_yield_end();
+#endif
         go_idle(not_ready_reason());
         return false;
     }
@@ -4317,6 +4726,9 @@ static void voice_task(void *arg)
                 note_toggled(false);
                 pending_down = false;
                 drop_rec();
+#if CONFIG_MUSE_LONG_VOICE_NOTE
+                note_yield_end();
+#endif
                 pre_reset();
                 if (atomic_load(&s_shutdown) || muse_state_mode(NULL) == MUSE_MODE_OFF) continue;
                 if (t == TOGGLE_MIC_ERROR) go_idle("Microphone error, try again");
@@ -4333,14 +4745,13 @@ static void voice_task(void *arg)
         /* A toggled note's opening is in the ring already (a reply's tail skipped). */
         muse_wakeword_set_ptt_turn(!synthetic);   /* a real turn pauses the runner */
 #if CONFIG_MUSE_LONG_VOICE_NOTE
-        bool note_yielded = s_rec != NULL;
-        if (note_yielded) muse_avatar_motion_yield_start();
+        if (HAVE_REC) note_yield_begin(false);
 #endif
         bool ok = record(synthetic, pending_down && !toggle, &held, why, sizeof(why));
 #if CONFIG_MUSE_LONG_VOICE_NOTE
         free(s_growing_rec);
         s_growing_rec = NULL;
-        if (note_yielded) muse_avatar_motion_yield(false);
+        note_yield_end();
 #endif
         muse_wakeword_set_ptt_turn(false);
         note_toggled(false);

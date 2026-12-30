@@ -199,10 +199,23 @@ bool mg_queue_append(mg_queue_t *q, uint8_t codec, uint32_t start_ms, const uint
     return mg_queue_append_at(q, codec, start_ms, 0, data, bytes);
 }
 
-bool mg_queue_append_at(mg_queue_t *q, uint8_t codec, uint32_t start_ms, uint64_t start_unix_ms, const uint8_t *data,
-                        uint32_t bytes)
+typedef struct {
+    const uint8_t *data;
+    uint32_t bytes;
+} mg_flat_write_t;
+
+static bool flat_feed(void *ctx, uint32_t off,
+                      bool (*write)(void *wctx, uint32_t off, const void *buf, size_t n),
+                      void *wctx)
 {
-    if (!bytes || !mg_queue_fits(q, bytes)) {
+    const mg_flat_write_t *f = ctx;
+    return write(wctx, off, f->data, f->bytes);
+}
+
+bool mg_queue_append_at_cb(mg_queue_t *q, uint8_t codec, uint32_t start_ms, uint64_t start_unix_ms,
+                           uint32_t bytes, mg_queue_write_fn feed, void *ctx)
+{
+    if (!bytes || !feed || !mg_queue_fits(q, bytes)) {
         return false;
     }
     uint32_t hs = start_unix_ms ? MG_QUEUE_HEADER2_SIZE : MG_QUEUE_HEADER_SIZE;
@@ -222,7 +235,7 @@ bool mg_queue_append_at(mg_queue_t *q, uint8_t codec, uint32_t start_ms, uint64_
     put32(h + 20, (uint32_t)(start_unix_ms >> 32));
     uint8_t committed = 0x00;
     if (!q->store.write(q->store.ctx, off, h, hs)
-        || !q->store.write(q->store.ctx, off + hs, data, bytes)) {
+        || !feed(ctx, off + hs, q->store.write, q->store.ctx)) {
         q->dirty = true;   /* don't write over it; full until cleared */
         return false;
     }
@@ -234,6 +247,13 @@ bool mg_queue_append_at(mg_queue_t *q, uint8_t codec, uint32_t start_ms, uint64_
     q->clips[q->count++] = (mg_clip_t){ .offset = off, .bytes = bytes, .start_ms = start_ms, .codec = codec,
                                         .header = (uint8_t)hs };
     return true;
+}
+
+bool mg_queue_append_at(mg_queue_t *q, uint8_t codec, uint32_t start_ms, uint64_t start_unix_ms, const uint8_t *data,
+                        uint32_t bytes)
+{
+    mg_flat_write_t f = { .data = data, .bytes = bytes };
+    return mg_queue_append_at_cb(q, codec, start_ms, start_unix_ms, bytes, flat_feed, &f);
 }
 
 uint64_t mg_queue_clip_unix_ms(const mg_queue_t *q, uint16_t index)

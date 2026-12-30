@@ -89,8 +89,15 @@ void mg_queue_prepare_done(mg_queue_t *q, uint32_t sector_off, uint32_t gen);
 bool mg_queue_append(mg_queue_t *q, uint8_t codec, uint32_t start_ms, const uint8_t *data, uint32_t bytes);
 /* The same with the clip's wall-clock start (ms since the epoch; 0: unknown,
  * stored as before, in the 16-byte header). */
+typedef bool (*mg_queue_write_fn)(void *ctx, uint32_t off,
+                                  bool (*write)(void *wctx, uint32_t off, const void *buf, size_t n),
+                                  void *wctx);
 bool mg_queue_append_at(mg_queue_t *q, uint8_t codec, uint32_t start_ms, uint64_t start_unix_ms, const uint8_t *data,
                         uint32_t bytes);
+/* Streaming variant of mg_queue_append_at: writes `bytes` starting at `off`
+ * through `feed` without requiring a single contiguous RAM buffer. */
+bool mg_queue_append_at_cb(mg_queue_t *q, uint8_t codec, uint32_t start_ms, uint64_t start_unix_ms,
+                           uint32_t bytes, mg_queue_write_fn feed, void *ctx);
 /* Clip `index`'s wall-clock start (ms since the epoch), read from its header
  * in the store; 0 when it has none (the clock wasn't set) or the read fails. */
 uint64_t mg_queue_clip_unix_ms(const mg_queue_t *q, uint16_t index);

@@ -238,9 +238,9 @@ static size_t xStreamBufferReceive(StreamBufferHandle_t, void *dst, size_t want,
     return n;
 }
 
-static char sent[1 << 21];
-static size_t sent_len, part_len[256], nparts;
-static bool part_end[256];
+static char sent[1 << 24];
+static size_t sent_len, part_len[2048], nparts;
+static bool part_end[2048];
 /* A cancel: the generation moves once cancel_after parts have gone (-1 never), as a press or
  * listening turned off does while the note goes up. */
 static std::atomic<uint32_t> s_gen{0};
@@ -248,7 +248,7 @@ static long cancel_after = -1;
 __attribute__((unused)) static void turn_finish(void) { s_turn.phase = P_IDLE; }
 static bool send_body(int64_t id, const uint8_t *data, size_t len, bool end_body)
 {
-    CHECK(id == 7 && nparts < 256 && sent_len + len <= sizeof(sent));
+    CHECK(id == 7 && nparts < 2048 && sent_len + len <= sizeof(sent));
     CHECK(!nparts || !part_end[nparts - 1]);
     memcpy(sent + sent_len, data, len);
     sent_len += len;
@@ -278,7 +278,7 @@ CHAT_MAIN = r'''
 int main(int argc, char **argv)
 {
     CHECK(argc >= 4 && argc <= 6);
-    size_t step = strtoul(argv[1], nullptr, 10), cap = 1 << 21;
+    size_t step = strtoul(argv[1], nullptr, 10), cap = 1 << 24;
     bool release = argv[2][0] == '1';
     if (argc >= 5) cancel_after = strtol(argv[4], nullptr, 10);
     if (argc == 6) {
@@ -383,12 +383,21 @@ typedef struct fake_stream *StreamBufferHandle_t;
         if result.returncode:
             raise AssertionError(result.stdout + result.stderr)
         cls.long_binary = out / 'long-note'
+        (out / 'opus-long-note.cpp').write_text(
+            '#define CONFIG_MUSE_LONG_VOICE_NOTE 1\n#define CONFIG_MUSE_PAM_OFFLINE_NOTES 1\n' + code)
+        command = [*cxx, '-std=gnu++17', *flags, str(out / 'opus-long-note.cpp'),
+                   str(out / 'text.o'), str(out / 'muse_text.o'), '-o', str(out / 'opus-long-note')]
+        result = subprocess.run(command, capture_output=True, text=True)
+        if result.returncode:
+            raise AssertionError(result.stdout + result.stderr)
+        cls.opus_long_binary = out / 'opus-long-note'
 
-    def record(self, pcm, step, release=True, sched=(), cancel_after=None, guard_no_after=None, long=False):
+    def record(self, pcm, step, release=True, sched=(), cancel_after=None, guard_no_after=None, long=False, opus_long=False):
         extra = [] if cancel_after is None and guard_no_after is None else [str(-1 if cancel_after is None else cancel_after)]
         if guard_no_after is not None:
             extra.append(str(guard_no_after))
-        ran = run_child([str(self.long_binary if long else self.binary), str(step), '1' if release else '0',
+        binary = self.opus_long_binary if opus_long else (self.long_binary if long else self.binary)
+        ran = run_child([str(binary), str(step), '1' if release else '0',
                          ','.join(map(str, sched)) or '-', *extra],
                         input=pcm, capture_output=True, env=ENV)
         self.assertEqual(ran.returncode, 0, ran.stderr.decode(errors='replace'))
@@ -468,6 +477,11 @@ typedef struct fake_stream *StreamBufferHandle_t;
         pcm = pcm_bytes(35 * self.MIC + 3200, 9)
         self.assert_sent(self.record(pcm[:30 * self.MIC], 30000, long=True), pcm[:30 * self.MIC])
         self.assert_sent(self.record(pcm, 30000, release=False, long=True), pcm[:35 * self.MIC])
+
+    def test_opus_long_note_streams_three_minutes_and_caps_at_185(self):
+        pcm = pcm_bytes(185 * self.MIC + 3200, 11)
+        self.assert_sent(self.record(pcm[:180 * self.MIC], 120000, opus_long=True), pcm[:180 * self.MIC])
+        self.assert_sent(self.record(pcm, 120000, release=False, opus_long=True), pcm[:185 * self.MIC])
 
 
 

@@ -191,7 +191,9 @@ static_assert(MP3_BUF > MP3_POLL_ROOM + MP3_HOLD, "reads would stall with the MP
  * server transcribes it. Set to 0 to stream to /api/voice/dictation instead.
  */
 #define VOICE_NOTE 1
-#if CONFIG_MUSE_LONG_VOICE_NOTE
+#if CONFIG_MUSE_LONG_VOICE_NOTE && CONFIG_MUSE_PAM_OFFLINE_NOTES
+#define NOTE_MAX_BYTES (MIC_RATE * 2 * 185) /* 185 s: covers 3-minute Opus note + release tail */
+#elif CONFIG_MUSE_LONG_VOICE_NOTE
 #define NOTE_MAX_BYTES (MIC_RATE * 2 * 35)
 #else
 #define NOTE_MAX_BYTES (MIC_RATE * 2 * 20) /* 20 s of 16 kHz PCM; Muse stops at 15 */

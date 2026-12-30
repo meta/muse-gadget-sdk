@@ -112,14 +112,16 @@ menu "Muse"
             Off by default: listening and speaking pause decoding, as before.
 
     config MUSE_LONG_VOICE_NOTE
-        bool "Grow buffered voice notes to 30 seconds"
+        bool "Grow voice notes beyond 15 seconds (3 min with offline Opus)"
         depends on MUSE_VOICE_SESSION && MUSE_AVATAR_ANIMATIONS && MUSE_BOARD_WAVESHARE_S3_175C
         depends on !MUSE_VOICE_NOTE_TOGGLE && !MUSE_WAKEWORD_ENABLE
         default n
         help
-            Capture into a small initial buffer while yielding avatar playback,
-            then grow the buffer only when PSRAM headroom permits. Notes may
-            stop earlier under memory pressure.
+            With CONFIG_MUSE_PAM_OFFLINE_NOTES enabled, records up to 180 s
+            as six 45 KB 12 kb/s Opus segments (270 KB total, vs 5.76 MB PCM)
+            while yielding avatar playback and streaming live when online.
+            Without offline Opus, grows buffered PCM up to 30 s when PSRAM
+            headroom permits. Notes may cap earlier under memory pressure.
 
     config MUSE_AVATAR_ANIMATIONS_PACK
         string "Clip pack built into the app (development)"
