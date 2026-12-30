@@ -43,6 +43,10 @@
 #include "muse_chat.h"
 #include "muse_input.h"
 #include "muse_passcode.h"
+#if CONFIG_MUSE_PAM_ACTION_HOME
+#include "muse_action_home.h"
+#include "muse_ui.h"
+#endif
 #include "muse_mem.h"
 #if CONFIG_MUSE_PHOTO_NOTES
 #include "muse_photo_note.h"
@@ -974,12 +978,20 @@ static int64_t s_press_at_us;
 static bool s_press_wake;    /* a press got_event() took woke the screen: its hold isn't measured there */
 static bool s_press_touch;   /* the press came from the screen or a touch pad (muse_input_event_t.touch) */
 #endif
+#if CONFIG_MUSE_PAM_ACTION_HOME
+static bool s_press_off_home; /* the press began off the home avatar screen */
+static bool s_press_wake_home;
+#endif
 static void note_press(const muse_input_event_t *ev)
 {
     s_press_at_us = ev->at_us ? ev->at_us : esp_timer_get_time();
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
     s_press_wake = ev->wake;
     s_press_touch = ev->touch;
+#endif
+#if CONFIG_MUSE_PAM_ACTION_HOME
+    s_press_off_home = ev->off_home;
+    s_press_wake_home = ev->wake;
 #endif
 }
 
@@ -4178,6 +4190,21 @@ static void voice_task(void *arg)
                      * happy bounce, no hint. */
                     muse_state_make_happy();
                     go_idle("");
+#if CONFIG_MUSE_PAM_ACTION_HOME
+                } else if (muse_action_home_should_go_home(&(const muse_action_home_in_t){
+                               .off_home = s_press_off_home,
+                               .is_tap = true,
+                               .in_call = false,
+                               .recording = false,
+                               .locked = muse_passcode_locked(),
+                               .asleep = muse_state_asleep(),
+                               .wake_press = wake,
+                               .touch_tap = false,
+                           })) {
+                    muse_state_set_progress(0);
+                    set_mode(MUSE_MODE_IDLE);
+                    muse_ui_request_home();
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE && !CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY
                 /* Other boards retain tap-to-call beside holding for a note,
                  * for a press still of this input epoch (#311), over Wi-Fi. */
@@ -4329,6 +4356,23 @@ static void voice_task(void *arg)
                 go_idle("Microphone error, try again");   /* never a tap (#311) */
                 continue;
             }
+#if CONFIG_MUSE_PAM_ACTION_HOME
+            if (muse_action_home_should_go_home(&(const muse_action_home_in_t){
+                    .off_home = s_press_off_home,
+                    .is_tap = true,
+                    .in_call = false,
+                    .recording = false,
+                    .locked = muse_passcode_locked(),
+                    .asleep = muse_state_asleep(),
+                    .wake_press = s_press_wake_home,
+                    .touch_tap = false,
+                })) {
+                muse_state_set_progress(0);
+                set_mode(MUSE_MODE_IDLE);
+                muse_ui_request_home();
+                continue;
+            }
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE && !CONFIG_MUSE_BOARD_M5STACK_STOPWATCH_FAMILY
             /* Other boards retain tap-to-call beside holding for a note, for
              * a press still of this input epoch (#311). */

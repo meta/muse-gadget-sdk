@@ -30,3 +30,4 @@ CONFIG_MUSE_PAM_BUILTIN_APPS=y
 # 1 = UI 90 deg CW (turn puck 90 deg CCW so both buttons sit on top);
 # flip to 3 for UI 90 deg CCW (puck 90 deg CW, buttons on bottom).
 CONFIG_MUSE_PAM_UI_ROTATION=1
+CONFIG_MUSE_PAM_ACTION_HOME=y

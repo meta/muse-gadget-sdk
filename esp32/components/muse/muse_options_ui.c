@@ -35,6 +35,17 @@ bool muse_options_ui_open(void)
     return s_shown;
 }
 
+#if CONFIG_MUSE_PAM_ACTION_HOME
+void muse_options_ui_close(void)
+{
+    s_expanded = false;
+    s_shown = false;
+    if (s_overlay) {
+        lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+#endif
+
 static void open_options(lv_event_t *e)
 {
     (void)e;

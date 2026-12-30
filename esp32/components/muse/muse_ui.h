@@ -41,6 +41,14 @@ void muse_ui_app_brightness(int pct);
 
 /* From any task: the face tile is the currently visible tile. */
 bool muse_ui_face_active(void);
+#if CONFIG_MUSE_PAM_ACTION_HOME
+/* From any task: true when resting on the home avatar screen with no overlay
+ * covering it (options picker, drawn image, or menu). */
+bool muse_ui_on_home(void);
+/* From any task: ask the LVGL task to navigate home through the existing
+ * go-home path (closes overlays, drops Settings sub-pages, returns to face). */
+void muse_ui_request_home(void);
+#endif
 /* From any task: a vertical volume drag owns the current touch (no hold PTT). */
 bool muse_ui_volume_swiping(void);
 /* From any task, without waiting: the next frame shows the vertical volume

@@ -539,6 +539,9 @@ static void post(muse_ptt_t type, bool wake)
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_HOOKS
     ev.touch = type == MUSE_PTT_DOWN && s_post_touch;
 #endif
+#if CONFIG_MUSE_PAM_ACTION_HOME
+    ev.off_home = type == MUSE_PTT_DOWN && !wake && !muse_ui_on_home();
+#endif
     if (type == MUSE_PTT_DOWN) {
         /* The reply goes quiet at touch-down (its audio kept), so the press's
          * pre-roll doesn't record it: the barge-in echo rule. */

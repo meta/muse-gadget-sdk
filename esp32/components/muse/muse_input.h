@@ -59,6 +59,9 @@ typedef struct {
     bool touch;   /* DOWN: from the screen or a touch pad, where a press may turn out a swipe (never a hands-free
                    * start, muse_voice_call_handsfree()) */
 #endif
+#if CONFIG_MUSE_PAM_ACTION_HOME
+    bool off_home; /* DOWN: awake press began off the home avatar screen (tap returns home, no call) */
+#endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
     bool synthetic;   /* posted by the wake word glue, not a finger: an
                        * intentional hold, ended by endpointing, and a real

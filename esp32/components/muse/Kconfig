@@ -224,6 +224,20 @@ menu "Muse"
             Hidden automatically if CONFIG_MUSE_APP_VIEW is enabled so the
             two Apps entries never collide.
 
+    config MUSE_PAM_ACTION_HOME
+        bool "Action-button single-press returns home when off-home"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C && MUSE_REALTIME_VOICE
+        depends on !MUSE_GADGET_BLE_AUDIO && !MUSE_UI_FREEINK
+        default n
+        help
+            When enabled, a single short press of the action (talk) button
+            while off the home avatar screen (Latest Reply, Work Status,
+            Settings, built-in apps, or face overlays) navigates back to home
+            without starting a call. On the home screen, single-press still
+            starts a call. Long-press continues to record a voice note
+            everywhere. Active calls, recording, pairing prompts, wake presses,
+            and the passcode lock keep their existing behavior.
+
     config MUSE_HONEYCOMB_ICONS
         bool "54 px Material icon masks for the round Settings honeycomb"
         depends on MUSE_ENABLED && !MUSE_UI_FREEINK

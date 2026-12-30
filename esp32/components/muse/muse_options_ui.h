@@ -17,7 +17,12 @@
 #pragma once
 #include <stdbool.h>
 #include "lvgl.h"
+#include "sdkconfig.h"
 void muse_options_ui_start(int width, int height, bool round, const lv_font_t *font);
 void muse_options_ui_tick(bool available);
 /* The picker covers the screen: its touches are not the face's push-to-talk. */
 bool muse_options_ui_open(void);
+#if CONFIG_MUSE_PAM_ACTION_HOME
+/* Fold an open picker back to its Options pill (e.g. action-button home). */
+void muse_options_ui_close(void);
+#endif

@@ -87,6 +87,9 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #endif
 #include "muse_passcode.h"
 #include "muse_passcode_ui.h"
+#if CONFIG_MUSE_PAM_ACTION_HOME
+#include "muse_action_home.h"
+#endif
 #if CONFIG_MUSE_AVATAR_SYNC
 #include "muse_avatar.h"
 #if CONFIG_MUSE_UI_THEME
@@ -217,6 +220,10 @@ static bool s_note_listening;   /* a toggled note is recording: keep its face up
  * read from any task (single word, benign if briefly stale). */
 static volatile bool s_face_active = true;
 static lv_obj_t *s_face;
+#if CONFIG_MUSE_PAM_ACTION_HOME
+static atomic_bool s_image_shown;
+static atomic_bool s_home_requested;
+#endif
 
 static void update_tileview_swipe(void)
 {
@@ -3430,6 +3437,9 @@ static void image_hide_locked(void)
         s_image_buf = NULL;
         s_image_dsc.data = NULL;
         s_image_dirty = false;
+#if CONFIG_MUSE_PAM_ACTION_HOME
+        atomic_store(&s_image_shown, false);
+#endif
     }
     xSemaphoreGive(s_image_mutex);
 }
@@ -3471,6 +3481,9 @@ static void image_sync(void)
     if (s_image_dsc.data && lv_obj_has_flag(s_image, LV_OBJ_FLAG_HIDDEN) != muse_passcode_ui_locked_face()) {
         lv_obj_set_flag(s_image, LV_OBJ_FLAG_HIDDEN, muse_passcode_ui_locked_face());
     }
+#if CONFIG_MUSE_PAM_ACTION_HOME
+    atomic_store(&s_image_shown, s_image_dsc.data && !lv_obj_has_flag(s_image, LV_OBJ_FLAG_HIDDEN));
+#endif
     if (s_image_dirty) {
         lv_obj_invalidate_area(s_image, &s_image_area);
         s_image_dirty = false;
@@ -5341,6 +5354,47 @@ done:
 #endif
 }
 
+#if CONFIG_MUSE_PAM_ACTION_HOME
+static void handle_home_request(void)
+{
+    if (!atomic_exchange(&s_home_requested, false)) {
+        return;
+    }
+    if (muse_passcode_ui_covering() || muse_passcode_ui_locked_face()) {
+        return;
+    }
+    /* Reuse the existing home navigation path (update_chrome / passcode):
+     * dismiss face overlays, drop Settings sub-pages (including built-in
+     * Calculator/Currency), re-enable tileview swipe, and return to Home. */
+    image_hide_locked();
+    muse_options_ui_close();
+    muse_settings_ui_go_home();
+    muse_ui_show_face();
+#if CONFIG_MUSE_PAM_WORK_STATUS
+    work_status_sync_active(NULL);
+#endif
+    s_shown_page = -1;
+    s_next_settings_tick = 0;
+}
+
+bool muse_ui_on_home(void)
+{
+    muse_home_view_t v = {
+        .tile_is_face = s_face_active,
+        .options_open = muse_options_ui_open(),
+        .image_shown = atomic_load(&s_image_shown),
+        .menu_open = muse_menu_is_open(),
+        .app_covering = false,
+    };
+    return muse_action_home_is_home(&v);
+}
+
+void muse_ui_request_home(void)
+{
+    atomic_store(&s_home_requested, true);
+}
+#endif
+
 void muse_ui_request_snapshot(void)
 {
     s_snapshot = true;
@@ -5463,6 +5517,9 @@ static void frame_tick_body(void)
     }
 #endif
     run_posted();   /* a bench press that reads LVGL's objects (muse_ui_run_in_lvgl) */
+#if CONFIG_MUSE_PAM_ACTION_HOME
+    handle_home_request();
+#endif
 #if LV_USE_SNAPSHOT
     if (s_bench_page >= 0) {
         bool settings = s_bench_page != 0;
