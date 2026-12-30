@@ -50,8 +50,26 @@ int main(int argc,char **argv)
     g=link_pairing_confirm_session(g);assert(g && link_pairing_session_confirmed());
     /* Exercise the real encrypted envelope printer with a large JSON record. */
     char large[2801]; memset(large,' ',2800); memcpy(large,"{}",2); large[2800]=0;
-    uint32_t record=0;
-    char *encoded=link_pairing_encrypt_json(large,g,&record); assert(encoded && record);
+    /* Fill a scan result with SSIDs at the maximum escaped size. The MTU
+     * budget must reject it without consuming the next record counter. */
+    const size_t scan_capacity = (23 - 3 - 3) * 255;
+    cJSON *scan = cJSON_CreateArray();
+    assert(scan);
+    char ssid[33];
+    memset(ssid, '\x01', 32);
+    ssid[32] = 0;
+    for (unsigned i = 0; i < 24; ++i)
+        assert(cJSON_AddItemToArray(scan, cJSON_CreateString(ssid)));
+    char *escaped = muse_json_print(scan);
+    assert(escaped && strstr(escaped, "\\u0001"));
+    assert(strlen(escaped) > scan_capacity && strlen(escaped) * 4 / 3 + 160 < MUSE_JSON_PRINT_MAX);
+    uint32_t record = 0;
+    assert(!link_pairing_encrypt_json(escaped, g, scan_capacity, &record));
+    assert(!record && s_tx_counter == 0);
+    free(escaped);
+    cJSON_Delete(scan);
+    char *encoded = link_pairing_encrypt_json(large, g, scan_capacity, &record);
+    assert(encoded && record && strlen(encoded) <= scan_capacity);
     cJSON *envelope=muse_json_parse(encoded); assert(envelope); free(encoded);
     uint8_t cipher[2800], opened[2800], record_tag[GCM_TAG_BYTES];
     size_t cipher_len=0;

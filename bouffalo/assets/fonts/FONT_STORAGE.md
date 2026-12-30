@@ -1,7 +1,7 @@
 # Font storage and generation
 
-The 16x16 monochrome font covers GB2312 plus U+2013 and U+2014, totaling 7447
-glyphs. Each unpacked glyph uses 32 bytes. font_provenance.json records the
+The 16x19 monochrome font covers GB2312 plus U+2013 and U+2014, totaling 7447
+glyphs. Each unpacked glyph uses 38 bytes. font_provenance.json records the
 original Noto font hash, face index, generation parameters and license.
 
 The decoder also provides original hand-drawn 16x16 check marks for U+2713
@@ -15,10 +15,10 @@ bit first: 1 is a literal byte; 0 is a little-endian two-byte reference with a
 12-bit distance-minus-one and a 4-bit length-minus-three. References may overlap
 but do not cross blocks. The offset table includes the final end offset.
 
-Raw pixels occupy 238304 bytes; packed pixels occupy 177745 bytes, with a
+Raw pixels occupy 282986 bytes; packed pixels occupy 199495 bytes, with a
 472-byte offset table and a 14894-byte code-point table. The decoder uses a
 caller-owned buffer without allocation or shared mutable state. The renderer
-uses a 2048-byte PSRAM block cache under its display lock; glyph pointers remain
+uses a 2432-byte PSRAM block cache under its display lock; glyph pointers remain
 valid only until the next lookup. Compression preserves the reference pixels.
 
 ```sh

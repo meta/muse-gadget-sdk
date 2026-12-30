@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate horizontal 16x16 GB2312+CJK punctuation with a shared baseline."""
+"""Generate horizontal 16x19 GB2312+CJK punctuation with a shared baseline."""
 import argparse
 import collections
 import hashlib
@@ -7,6 +7,9 @@ import json
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, __version__ as pillow_version
+
+CELL_HEIGHT = 19
+GLYPH_BYTES = CELL_HEIGHT * 2
 
 
 def coverage():
@@ -19,31 +22,20 @@ def coverage():
 
 
 def raster(font, code):
-    # Fixed source cell, NOT each glyph's bounding box. At 16px the font's
-    # visible GB2312 pixels range from -15 to +3 relative to the baseline.
-    # Preserve all source dots when fitting these 19 rows into 16 output rows.
+    # Use the same 19-row cell for every glyph. At 16 px, visible GB2312
+    # pixels range from -15 to +3 relative to the baseline.
     image = Image.new('L', (40, 64))
     ImageDraw.Draw(image).text((8, 32), chr(code), font=font, anchor='ls', fill=255)
-    out = bytearray(32)
+    out = bytearray(GLYPH_BYTES)
+    # Preserve the two faint rows of the full stop's right arc.
+    threshold = 111 if code == 0x3002 else 128
     for y in range(64):
         for x in range(40):
-            if image.getpixel((x, y)) < 128: continue
+            if image.getpixel((x, y)) < threshold: continue
             sx, sy = x - 8, y - 32 + 15
-            if not (0 <= sx < 16 and 0 <= sy < 19):
+            if not (0 <= sx < 16 and 0 <= sy < CELL_HEIGHT):
                 raise ValueError(f'U+{code:04X} exceeds the shared source cell')
-            row = sy * 16 // 19
-            out[row * 2 + sx // 8] |= 0x80 >> (sx % 8)
-    if code == 0x3002:
-        # Noto's 16px right-hand arc has coverage 111/255, below the
-        # monochrome threshold. Hint an isolated gap between two arc dots;
-        # keep the hollow center and every other glyph unchanged.
-        dots = {(x, y) for y in range(16) for x in range(16)
-                if out[y * 2 + x // 8] & (0x80 >> (x % 8))}
-        left, right = min(x for x, y in dots), max(x for x, y in dots)
-        for y in range(1, 15):
-            if ((left, y) in dots and (right, y) not in dots and
-                    (right, y - 1) in dots and (right, y + 1) in dots):
-                out[y * 2 + right // 8] |= 0x80 >> (right % 8)
+            out[sy * 2 + sx // 8] |= 0x80 >> (sx % 8)
     return bytes(out)
 
 
@@ -87,7 +79,7 @@ def generate(font_path, output, provenance):
     font = ImageFont.truetype(str(font_path), 16, index=2)
     codes = coverage(); pixels = [raster(font, code) for code in codes]
     raw = b''.join(pixels)
-    block_size = 64 * 32
+    block_size = 64 * GLYPH_BYTES
     blocks = [compress(raw[at:at+block_size]) for at in range(0, len(raw), block_size)]
     offsets = [0]
     for block in blocks: offsets.append(offsets[-1] + len(block))
@@ -110,13 +102,13 @@ def generate(font_path, output, provenance):
         'family':'Noto Sans CJK SC', 'ttc_index':2, 'pixel_size':16, 'glyph_count':len(codes),
         'coverage':'GB2312 plus U+2013 EN DASH and U+2014 EM DASH',
         'license':'SIL OFL 1.1; LICENSE_CJK', 'generator':'tools/generate_cjk_font.py',
-        'pillow_version':pillow_version, 'baseline_source_row':15, 'source_cell_height':19,
-        'output_cell':'16x16; source rows mapped with OR to preserve narrow strokes',
+        'pillow_version':pillow_version, 'baseline_source_row':15, 'source_cell_height':CELL_HEIGHT,
+        'output_cell':f'16x{CELL_HEIGHT}; one output row per source row',
         'storage':'LZSS blocks of 64 glyphs; LSB literal flags, LE12-bit distance-minus-one/4-bit length-minus-three',
         'raw_pixels_sha256':hashlib.sha256(raw).hexdigest(),
         'raw_pixels_bytes':len(raw), 'packed_pixels_bytes':len(packed),
         'block_offset_bytes':len(offsets)*4,
-        'glyph_hints':'U+3002: bridge isolated right-arc threshold gap; preserve hollow center',
+        'glyph_hints':'U+3002: threshold 111 to retain the right arc',
         'generated_source_sha256':hashlib.sha256(output.read_bytes()).hexdigest()
     }, indent=2) + '\n')
     print(f'Generated {len(codes)} glyphs with a shared baseline')

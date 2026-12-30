@@ -1,6 +1,7 @@
 #include "muse_board.h"
 #include "muse_display.h"
 #include "muse_platform.h"
+#include "muse_http.h"
 #include "muse_audio.h"
 #include "task.h"
 #include "font.h"
@@ -16,6 +17,8 @@
 #define PSRAM __attribute__((section(".psram_noinit"), aligned(64)))
 /* Body text: native 16 px glyphs on small panels, doubled on large ones. */
 #define BODY_SCALE (W < 640 ? 1 : 2)
+#define TEXT_HEIGHT ((int)MUSE_FONT_CJK_HEIGHT)
+#define TEXT_LINE_STEP (TEXT_HEIGHT + 2)
 static uint16_t pixels[2][W * H] PSRAM;
 static StackType_t ui_stack[3072] PSRAM, fetch_stack[8192] PSRAM;
 static StaticTask_t ui_tcb, fetch_tcb;
@@ -138,9 +141,6 @@ static uint8_t cjk_cache[MUSE_FONT_CJK_BLOCK_BYTES] PSRAM;
 static unsigned cjk_cached_block = ~0U;
 static const uint8_t *cjk_glyph(uint32_t code)
 {
-    const uint8_t *symbol = muse_font_symbol_glyph(code);
-    if (symbol)
-        return symbol;
     unsigned low = 0, high = muse_font_cjk_count;
     while (low < high) {
         unsigned mid = (low + high) / 2;
@@ -158,7 +158,7 @@ static const uint8_t *cjk_glyph(uint32_t code)
             return NULL;
         cjk_cached_block = block;
     }
-    return cjk_cache + (low % MUSE_FONT_CJK_BLOCK_GLYPHS) * 32;
+    return cjk_cache + (low % MUSE_FONT_CJK_BLOCK_GLYPHS) * MUSE_FONT_CJK_GLYPH_BYTES;
 }
 static size_t text_layout(uint16_t *buf, int x, int y, const char *str, int scale, uint32_t rgb,
                           int bottom, int *end_y)
@@ -173,38 +173,42 @@ static size_t text_layout(uint16_t *buf, int x, int y, const char *str, int scal
             continue;
         if (c == '\n') {
             x = start;
-            y += 18 * scale;
+            y += TEXT_LINE_STEP * scale;
             continue;
         }
         const uint8_t *glyph;
-        int width = 8;
+        int width = 8, height = 16;
         if (c >= 32 && c <= 126)
             glyph = font_ascii_16x8 + (c - 32) * 16;
         else {
-            glyph = cjk_glyph(c);
-            if (glyph)
+            glyph = muse_font_symbol_glyph(c);
+            if (glyph) {
                 width = 16;
-            else
+            } else if ((glyph = cjk_glyph(c))) {
+                width = 16;
+                height = TEXT_HEIGHT;
+            } else {
                 glyph = font_ascii_16x8 + ('?' - 32) * 16;
+            }
         }
         if (x + width * scale > W - 32) {
             x = start;
-            y += 18 * scale;
+            y += TEXT_LINE_STEP * scale;
         }
-        if (y + 16 * scale > bottom) {
+        if (y + TEXT_HEIGHT * scale > bottom) {
             if (end_y)
                 *end_y = y - 2 * scale;
             return (size_t)(before - (const unsigned char *)str);
         }
         if (buf)
-            for (int row = 0; row < 16; row++)
+            for (int row = 0; row < height; row++)
                 for (int col = 0; col < width; col++)
                     if (glyph[row * (width / 8) + col / 8] & (0x80 >> (col % 8)))
                         rectangle(buf, x + col * scale, y + row * scale, scale, scale, rgb);
         x += width * scale;
     }
     if (end_y)
-        *end_y = y + 16 * scale;
+        *end_y = y + TEXT_HEIGHT * scale;
     return p ? (size_t)(p - (const unsigned char *)str) : 0;
 }
 static size_t text(uint16_t *buf, int x, int y, const char *str, int scale, uint32_t rgb,
@@ -749,12 +753,10 @@ cJSON *muse_display_command(const char *command, cJSON *params, const char *requ
         cJSON *url = cJSON_GetObjectItemCaseSensitive(params, "url"),
               *row = cJSON_GetObjectItemCaseSensitive(params, "row");
         int y = row ? row->valueint : -1;
-        if (!cJSON_IsString(url) || !url->valuestring || !*url->valuestring ||
-            strlen(url->valuestring) > 2047 || strpbrk(url->valuestring, "\r\n") ||
-            (strncmp(url->valuestring, "http://", 7) && strncmp(url->valuestring, "https://", 8)) ||
+        if (!muse_media_https_url(cJSON_GetStringValue(url)) ||
             (row && (!cJSON_IsNumber(row) || row->valuedouble != row->valueint)) || y < -1 ||
             y >= H)
-            return failure("invalid_params", "A valid HTTP(S) URL and row -1..599 are required");
+            return failure("invalid_params", "A valid HTTPS URL and row -1..599 are required");
         if (generation && (!request_id || strlen(request_id) > 127))
             return failure("invalid_params", "Request id is too long");
         if (xSemaphoreTake(fetch_gate, 0) != pdTRUE)

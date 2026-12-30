@@ -70,4 +70,4 @@ const char *link_pairing_sign_factory_test(void);
 char *link_pairing_encrypt_status(const char *status, uint32_t generation,
                                   uint32_t *record_generation);
 char *link_pairing_encrypt_json(const char *plain_json, uint32_t generation,
-                                uint32_t *record_generation);
+                                size_t max_wire_bytes, uint32_t *record_generation);

@@ -13,7 +13,9 @@
 #ifndef MUSE_TTS_URL
 #define MUSE_TTS_URL ""
 #endif
-#define TTS_MAGIC 0x54545331U
+#define TTS_MAGIC 0x54545332U
+/* Version 1 allowed a remotely configured endpoint. Trust only owner settings. */
+#define TTS_CONFIG_KEY "muse_tts_v2"
 typedef struct {
     uint32_t magic;
     char url[384];
@@ -38,9 +40,7 @@ static const char *phase = "idle", *last_error = "";
 static const char *playback_error;
 static bool valid_url(const char *s)
 {
-    return s && strlen(s) < 384 && !strpbrk(s, "\r\n\t #@") &&
-           ((!strncmp(s, "http://", 7) && s[7] && s[7] != '/') ||
-            (!strncmp(s, "https://", 8) && s[8] && s[8] != '/'));
+    return s && strlen(s) < sizeof(config.url) && muse_media_https_url(s);
 }
 bool muse_tts_busy(void)
 {
@@ -159,7 +159,7 @@ cJSON *muse_tts_configure(cJSON *params)
     if (automatic)
         next.automatic = cJSON_IsTrue(automatic);
     next.magic = TTS_MAGIC;
-    if (lfs_kv_set_blob("muse_tts_v1", &next, sizeof(next)) != LFS_KV_OK) {
+    if (lfs_kv_set_blob(TTS_CONFIG_KEY, &next, sizeof(next)) != LFS_KV_OK) {
         xSemaphoreGive(config_lock);
         return NULL;
     }
@@ -197,17 +197,16 @@ static const char *fetch_segment(const char *endpoint, const char *body, uint32_
             *page = number->valueint;
         cJSON *url = cJSON_GetObjectItemCaseSensitive(reply, "audio_url");
         cJSON *continuation = cJSON_GetObjectItemCaseSensitive(reply, "next_url");
-        if (!cJSON_IsString(url) || !url->valuestring || strlen(url->valuestring) > 2047 ||
-            strpbrk(url->valuestring, "\r\n") ||
-            (strncmp(url->valuestring, "http://", 7) && strncmp(url->valuestring, "https://", 8)))
+        if (!cJSON_IsString(url))
             error = "tts_response_invalid";
         else if (continuation &&
-                 (!cJSON_IsString(continuation) || !valid_url(continuation->valuestring)))
+                 (!cJSON_IsString(continuation) || !valid_url(continuation->valuestring) ||
+                  !muse_media_same_origin(endpoint, continuation->valuestring)))
             error = "tts_response_invalid";
         else if (!error) {
             if (continuation)
                 strcpy(next, continuation->valuestring);
-            if (muse_download_tts_audio(url->valuestring, data, length, value))
+            if (muse_download_tts_audio(url->valuestring, endpoint, data, length, value))
                 error = "tts_download_failed";
         }
     }
@@ -357,13 +356,14 @@ static void worker(void *unused)
 
 void muse_tts_init(void)
 {
-    size_t size = 0, read = lfs_kv_get_blob("muse_tts_v1", &config, sizeof(config), &size);
+    size_t size = 0, read = lfs_kv_get_blob(TTS_CONFIG_KEY, &config, sizeof(config), &size);
     if (read != sizeof(config) || size != sizeof(config) || config.magic != TTS_MAGIC ||
         !memchr(config.url, 0, sizeof(config.url)) || (*config.url && !valid_url(config.url))) {
         memset(&config, 0, sizeof(config));
         config.magic = TTS_MAGIC;
         config.automatic = true;
-        snprintf(config.url, sizeof(config.url), "%s", MUSE_TTS_URL);
+        if (valid_url(MUSE_TTS_URL))
+            strcpy(config.url, MUSE_TTS_URL);
     }
     queue = xQueueCreate(4, sizeof(speech_t *));
     if (!queue)

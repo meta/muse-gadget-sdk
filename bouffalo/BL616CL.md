@@ -116,11 +116,11 @@ python3 tools/validate_media_build.py --build-dir build_bl616cl_media_tts
 ```
 
 Start the computer service using [tools/TTS_SERVICE.md](tools/TTS_SERVICE.md).
-Configure its board-reachable URL with the `muse_tts_config <url> 1` UART
-command or the advertised `voice.configure_tts` command. Keep the computer
-service running while using automatic speech. Use `voice.start` to begin,
-speak after the prompt and call `voice.end` to upload. Recording ends
-automatically at 15 seconds.
+Configure its HTTPS endpoint with `MUSE_TTS_URL` or the UART
+command `muse_tts_config <url> 1`. Keep the computer service running for
+automatic speech. Configure a separate physical push-to-talk switch as
+described in [MEDIA.md](MEDIA.md). Hold it, speak after the prompt and
+release it to upload. Recording ends automatically at 15 seconds.
 Associated text replies appear on screen, and TTS segments advance reply pages
 as playback begins. Screen output can work without the computer service.
 

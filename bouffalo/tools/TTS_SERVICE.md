@@ -31,7 +31,9 @@ symlink to a different interpreter.
 | board_ip | Board IPv4 address used for route selection |
 | relay | Enable the Windows-to-WSL relay |
 | bind / public_host | Optional explicit Linux bind/public address |
-| manage_device | Configure the board URL over UART after endpoint checks |
+| public_base | Board-reachable HTTPS origin, such as https://tts.example.net |
+| ca_file | Optional issuing CA in PEM format for the manager health check |
+| manage_device | Configure the HTTPS URL over UART after endpoint checks |
 | windows_python | Windows Python launcher; defaults to /mnt/c/Windows/py.exe |
 | threads | Neural CPU threads; default 2 |
 | neural_speed | Neural speech speed; default 0.85 |
@@ -49,6 +51,43 @@ In WSL mode the manager uses Windows Find-NetRoute to choose an address toward
 the board, discovers the WSL address and starts tts_relay.py. Do not hardcode a
 transient WSL IP. In direct Linux mode it selects the route toward board_ip
 unless explicit addresses are provided. Update board_ip after network changes.
+
+## HTTPS endpoint
+
+Run the HTTP service on loopback behind a TLS reverse proxy on the same
+computer. For example, configure a LAN DNS name for the proxy, give it a
+certificate whose SAN matches that name, and forward `/health`, `/tts`,
+`/tts/next/*` and `/audio/*` to `127.0.0.1:8765`. Allow up to 300 seconds for
+a synthesis response. Set `public_base` to the proxy's HTTPS origin so the
+server returns HTTPS audio and continuation URLs on that same origin.
+
+For a private CA, set `ca_file` to the issuing CA certificate in PEM format
+for the manager's health check. From the `bouffalo/` directory, generate the
+ignored firmware header from the same certificate:
+
+```sh
+python3 - local/ca.pem <<'PY'
+import json
+import sys
+from pathlib import Path
+
+pem = Path(sys.argv[1]).read_text(encoding="ascii")
+Path("private_ca.h").write_text(
+    "#pragma once\n#define MUSE_PRIVATE_CA_PEM " + json.dumps(pem) + "\n",
+    encoding="ascii",
+)
+PY
+```
+
+The firmware checks for the `MUSE_PRIVATE_CA_PEM` macro at compile time.
+Rebuild and flash the board after changing the CA. Keep the server private
+key on the proxy. The board verifies the certificate and endpoint name.
+If using the TCP relay, keep its HTTP backend within the trusted host or network
+and expose the HTTPS proxy to the board.
+
+Set the endpoint locally using `MUSE_TTS_URL` or `muse_tts_config URL 1`.
+Existing settings from firmware that accepted remote endpoint changes are
+ignored. Re-enter the HTTPS URL after updating.
 
 ## Service lifecycle
 
@@ -79,7 +118,7 @@ erase board configuration: text replies remain available, but speech requests
 fail until service restoration. Start the manager again after a computer reboot.
 Restart it after editing configuration; files are not reloaded automatically.
 
-## HTTP and paging
+## Requests and paging
 
 The board requests PCM16 WAV synthesis from the configured /tts endpoint.
 The server groups bounded text phrases and uses continuation tokens so the
@@ -96,8 +135,3 @@ Clients without page_breaks keep the normal segmentation behavior.
 python3 -m unittest discover -s tools/tests -p 'test_tts_*.py' -v
 MUSE_TTS_SLOW_TEST=1 python3 -m unittest discover -s tools/tests -p test_tts_service.py -v
 ```
-
-The optional validate_tts_runtime.py and validate_tts_cancel.py tools exercise
-bench firmware through UART. They write reports only to a caller-selected local
-path and restore service/volume after interrupted operations. They are not a
-prerequisite for ordinary App use or part of a committed test-run history.

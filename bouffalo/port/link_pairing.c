@@ -590,14 +590,14 @@ static char *make_envelope(const char *kind, uint64_t counter,
         free(cipher_b64);
         return NULL;
     }
-    cJSON_AddStringToObject(root, kind, "pairing_encrypted");
-    cJSON_AddStringToObject(root, "session_id", s_session_id_b64);
     char counter_str[21];
     snprintf(counter_str, sizeof(counter_str), "%" PRIu64, counter);
-    cJSON_AddStringToObject(root, "counter", counter_str);
-    cJSON_AddStringToObject(root, "ciphertext", cipher_b64);
-    cJSON_AddStringToObject(root, "tag", tag_b64);
-    char *json = muse_json_print(root);
+    bool complete = cJSON_AddStringToObject(root, kind, "pairing_encrypted")
+        && cJSON_AddStringToObject(root, "session_id", s_session_id_b64)
+        && cJSON_AddStringToObject(root, "counter", counter_str)
+        && cJSON_AddStringToObject(root, "ciphertext", cipher_b64)
+        && cJSON_AddStringToObject(root, "tag", tag_b64);
+    char *json = complete ? muse_json_print(root) : NULL;
     cJSON_Delete(root);
     free(cipher_b64);
     return json;
@@ -1018,7 +1018,7 @@ bool link_pairing_commit_provisioning(uint32_t generation, bool (*commit)(void))
 }
 
 static char *encrypt_json_for_session(const char *plain_json, uint32_t generation,
-                                      uint32_t *record_generation) {
+                                      size_t max_wire_bytes, uint32_t *record_generation) {
     if (record_generation) *record_generation = 0;
     if (!plain_json) return NULL;
     lock_take();
@@ -1035,6 +1035,10 @@ static char *encrypt_json_for_session(const char *plain_json, uint32_t generatio
     if (cipher && aes_gcm_encrypt(s_tx_key, (const uint8_t *)plain_json,
                                   plain_len, 1, s_tx_counter, cipher, tag)) {
         envelope = make_envelope("type", s_tx_counter, cipher, plain_len, tag);
+        if (envelope && strlen(envelope) > max_wire_bytes) {
+            free(envelope);
+            envelope = NULL;
+        }
         if (envelope) {
             s_tx_counter++;
             if (record_generation) *record_generation = s_crypto_generation;
@@ -1046,8 +1050,8 @@ static char *encrypt_json_for_session(const char *plain_json, uint32_t generatio
 }
 
 char *link_pairing_encrypt_json(const char *plain_json, uint32_t generation,
-                                uint32_t *record_generation) {
-    return encrypt_json_for_session(plain_json, generation, record_generation);
+                                size_t max_wire_bytes, uint32_t *record_generation) {
+    return encrypt_json_for_session(plain_json, generation, max_wire_bytes, record_generation);
 }
 
 // Apps read only type and status, so versions that predate sdk_token ignore it.
@@ -1076,7 +1080,7 @@ char *link_pairing_encrypt_status(const char *status, uint32_t generation,
     char *plain_json = status_plain_json(status);
     if (!plain_json) return NULL;
 
-    char *envelope = encrypt_json_for_session(plain_json, generation, record_generation);
+    char *envelope = encrypt_json_for_session(plain_json, generation, SIZE_MAX, record_generation);
     free(plain_json);
     return envelope;
 }

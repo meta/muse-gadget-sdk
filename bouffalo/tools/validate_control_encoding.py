@@ -40,9 +40,8 @@ def main(args):
     cjson = Path(args.sdk_root) / "components/utils/cjson"
     noise = ROOT / "port/muse_noise.cpp"
     noise_source = noise.read_text()
-    limit = re.search(r"(?m)^static constexpr size_t kControlJsonMax\s*=\s*\d+;", noise_source)
     capacity = re.search(r"\bcontrol\[([^]]+)\]", noise_source)
-    if not limit or not capacity:
+    if not capacity:
         raise ValueError("Production control buffer definition not found")
     schema = ROOT / "components/muse/muse_media_commands.c"
     functions = [
@@ -77,15 +76,39 @@ static bool allow_allocations=true;
 static bool muse_display_ready(){return true;}
 static size_t allocation_calls;
 static const char *muse_node_id="gadget-000001",*muse_device_name="MuseGadget-000001";
-@LIMIT@
+#include "muse_control_records.hpp"
 struct Workspace { uint8_t control[@CAPACITY@]; uint32_t canary=0x1234abcd; };
 static void *tracked_malloc(size_t n){allocation_calls++;return allow_allocations?malloc(n):nullptr;}
 ''' + "\n".join(functions) + r'''
 int main(){
     cJSON_Hooks hooks{tracked_malloc,free};cJSON_InitHooks(&hooks);
+    // Multiple records can share one chunk, including after a split header.
+    MuseControlRecords records;
+    std::string wire;
+    for (const auto &payload : {std::string(6000, 'a'), std::string(4000, 'b')}) {
+        for (unsigned i = 0; i < 4; ++i)
+            wire.push_back((payload.size() >> (8 * i)) & 255);
+        wire += payload;
+    }
+    unsigned seen = 0;
+    auto receive = [&](const uint8_t *bytes, size_t size) {
+        if (seen++ == 0)
+            assert(std::string((const char *)bytes, size) == std::string(6000, 'a'));
+        else
+            assert(std::string((const char *)bytes, size) == std::string(4000, 'b'));
+        return true;
+    };
+    const auto *data = (const uint8_t *)wire.data();
+    assert(records.feed(data, 2, receive) && seen == 0);
+    assert(records.feed(data + 2, 15, receive) && seen == 0);
+    assert(records.feed(data + 17, wire.size() - 17, receive) && seen == 2);
+    const uint8_t too_large[] = {0, 32, 0, 0};
+    assert(!records.feed(too_large, sizeof(too_large), receive) && seen == 2);
     cJSON *message=registration();assert(message);
     cJSON *params=cJSON_GetObjectItemCaseSensitive(message,"params");
     cJSON *commands=cJSON_GetObjectItemCaseSensitive(params,"commands_v2");
+    for (const char *name : {"voice.record", "voice.start", "voice.end", "voice.configure_tts"})
+        assert(!cJSON_GetObjectItemCaseSensitive(commands, name));
     assert(cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(commands,"device.guide")));
     /* protocols/DEVICE.md identity rules. */
     assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params,"device_family")),"gadget"));
@@ -125,7 +148,7 @@ int main(){
     printf("{\"result\":\"PASS\",\"registration_bytes\":%zu,\"command_count\":%zu,\"legacy_print_allocations\":%zu,\"fixed_encoder_allocations\":0,\"wire_equivalence\":true,\"oversize_rejected\":true,\"buffer_canary_intact\":true,\"discover_advertised\":%s}\n",expected_size,command_count,allocating_print_calls,discover_advertised?"true":"false");
 }
 '''
-    source = source.replace("@LIMIT@", limit[0]).replace("@CAPACITY@", capacity[1])
+    source = source.replace("@CAPACITY@", capacity[1])
     with tempfile.TemporaryDirectory(prefix="muse-control-") as temp:
         work = Path(temp)
         (work / "control.cpp").write_text(source)

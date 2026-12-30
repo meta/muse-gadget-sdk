@@ -33,8 +33,17 @@ class ServiceTests(unittest.TestCase):
         port = Port()
         with patch.dict(sys.modules, {'serial': types.SimpleNamespace(Serial=lambda: port)}), \
              patch('tts_service.time.sleep'):
-            tts_service.device_endpoint({'serial_port':'test'}, 'http://192.168.1.2:8765')
-        self.assertEqual(bytes(port.data), b'\r\nmuse_tts_config http://192.168.1.2:8765/tts 1\r\n')
+            tts_service.device_endpoint({'serial_port':'test'}, 'https://tts.example.net:8765')
+        self.assertEqual(bytes(port.data), b'\r\nmuse_tts_config https://tts.example.net:8765/tts 1\r\n')
+
+    def test_device_configuration_requires_https_origin(self):
+        self.assertEqual(tts_service.https_origin('https://tts.example.net/'),
+                         'https://tts.example.net')
+        for invalid in ('http://tts.example.net', 'https://owner@tts.example.net',
+                        'https://tts.example.net/path', 'https://tts.example.net:65536',
+                        'https://tts.example.net?', 'https://tts.example.net#'):
+            with self.subTest(url=invalid), self.assertRaises(ValueError):
+                tts_service.https_origin(invalid)
 
     def test_stale_pid_does_not_identify_an_unrelated_process(self):
         self.assertFalse(tts_service.managed_alive({'pid':os.getpid(), 'phase':'running', 'instance':'stale'}))

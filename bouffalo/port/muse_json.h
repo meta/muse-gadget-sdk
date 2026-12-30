@@ -1,6 +1,8 @@
 #pragma once
 #include <stdbool.h>
 #include "cJSON.h"
+
+#define MUSE_JSON_PRINT_MAX 8192U
 #ifdef __cplusplus
 extern "C" {
 #endif

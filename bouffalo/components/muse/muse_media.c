@@ -50,27 +50,35 @@ bool muse_media_operation_current(uint32_t generation)
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Configuration only; bench recording/playback controls remain diagnostic. */
+/* Owner configuration is available on the local console. */
 static int tts_config_cli(int argc, char **argv)
 {
-    if (argc < 2 || argc > 3)
+    if (argc < 2 || argc > 3 || (argc == 3 && strcmp(argv[2], "0") && strcmp(argv[2], "1"))) {
+        puts("MUSE TTS_CONFIG {\"ok\":false,\"error\":\"usage: muse_tts_config URL [0|1]\"}");
         return -1;
+    }
     cJSON *params = cJSON_CreateObject();
     if (!params)
         return -1;
-    cJSON_AddStringToObject(params, "url", argv[1]);
-    if (argc == 3)
-        cJSON_AddBoolToObject(params, "automatic", atoi(argv[2]) != 0);
-    cJSON *result = muse_tts_configure(params);
+    bool valid = cJSON_AddStringToObject(params, "url", argv[1]) &&
+                 (argc < 3 || cJSON_AddBoolToObject(params, "automatic", argv[2][0] == '1'));
+    cJSON *result = valid ? muse_tts_configure(params) : NULL;
     cJSON_Delete(params);
-    char *text = cJSON_PrintUnformatted(result);
-    if (text) {
+    cJSON *reply = cJSON_CreateObject();
+    bool ok = result && reply && cJSON_AddTrueToObject(reply, "ok") &&
+              cJSON_AddItemToObject(reply, "payload", result);
+    if (!ok)
+        cJSON_Delete(result);
+    char *text = ok ? cJSON_PrintUnformatted(reply) : NULL;
+    bool printed = text != NULL;
+    if (printed) {
         printf("MUSE TTS_CONFIG %s\r\n", text);
         free(text);
+    } else {
+        puts("MUSE TTS_CONFIG {\"ok\":false,\"error\":\"requires an idle TTS service, a valid HTTPS URL and writable settings\"}");
     }
-    int status = result ? 0 : -1;
-    cJSON_Delete(result);
-    return status;
+    cJSON_Delete(reply);
+    return printed ? 0 : -1;
 }
 SHELL_CMD_EXPORT_ALIAS(tts_config_cli, muse_tts_config, TTS endpoint and automatic flag);
 #endif

@@ -31,7 +31,7 @@ static const char device_guide[] =
     "If it becomes unresponsive, restart the board and allow it to reconnect.\n"
 #ifdef CONFIG_MUSE_MEDIA
     "\nWhen the display and audio hardware are ready, the screen can show Muse replies. "
-    "Use voice.start and voice.end to record and send a question. "
+    "Use the dedicated physical push-to-talk button to record and send a question. "
     "Recording and playback cannot run at the same time.\n"
 #endif
 #ifdef CONFIG_MUSE_LOCAL_TTS

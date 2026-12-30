@@ -4,15 +4,18 @@ import argparse
 import contextlib
 import fcntl
 import ipaddress
+import re
 import json
 import os
 from pathlib import Path
 import signal
 import socket
+import ssl
 import subprocess
 import sys
 import time
 import urllib.request
+from urllib.parse import urlsplit
 import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +25,7 @@ POWERSHELL = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe'
 def load_config(path):
     path = Path(path).resolve()
     c = json.loads(path.read_text())
-    for key in ('python', 'model_dir', 'state_dir'):
+    for key in ('python', 'model_dir', 'state_dir', 'ca_file'):
         if key in c:
             value = Path(c[key]).expanduser()
             # Resolving a venv's python symlink would launch the system
@@ -41,8 +44,20 @@ def load_config(path):
     if not 1 <= int(c['port']) <= 65535: raise ValueError('invalid port')
     if c.get('board_ip'): ipaddress.IPv4Address(c['board_ip'])
     if c['relay'] and not c.get('board_ip'): raise ValueError('relay auto discovery needs board_ip')
-    if c['manage_device'] and not c.get('serial_port'): raise ValueError('manage_device needs serial_port')
+    if c.get('public_base'):
+        c['public_base'] = https_origin(c['public_base'])
+    if c['manage_device'] and not (c.get('serial_port') and c.get('public_base')):
+        raise ValueError('manage_device needs serial_port and an HTTPS public_base')
     return c
+
+
+def https_origin(url):
+    parsed = urlsplit(url)
+    if (not url.startswith('https://') or not re.fullmatch(r'[A-Za-z0-9.-]+(?::[0-9]+)?', parsed.netloc)
+            or parsed.path not in ('', '/') or '?' in url or '#' in url
+            or parsed.port == 0 or any(char.isspace() for char in url)):
+        raise ValueError('public_base must be an HTTPS origin')
+    return url.rstrip('/')
 
 
 def network(c):
@@ -63,8 +78,9 @@ def network(c):
     return bind, public
 
 
-def health(url):
-    with urllib.request.urlopen(url + '/health', timeout=3) as r:
+def health(url, ca_file=None):
+    context = ssl.create_default_context(cafile=ca_file) if url.startswith('https://') else None
+    with urllib.request.urlopen(url + '/health', timeout=3, context=context) as r:
         data = json.load(r)
     if not data.get('ok'): raise RuntimeError('unhealthy TTS endpoint')
     return data
@@ -93,6 +109,7 @@ def managed_alive(state):
 
 
 def device_endpoint(c, url):
+    url = https_origin(url)
     import serial
     s = serial.Serial()
     s.port = c['serial_port']; s.baudrate = c.get('baudrate', 2000000)
@@ -108,7 +125,7 @@ def device_endpoint(c, url):
                 payload = result.get('payload', {})
                 if result.get('ok') and payload.get('configured') and payload.get('automatic'):
                     return
-                raise RuntimeError('device rejected TTS configuration (possibly busy)')
+                raise RuntimeError('device rejected TTS configuration: ' + result.get('error', 'unknown error'))
     raise RuntimeError('no device configuration acknowledgement')
 
 
@@ -156,10 +173,11 @@ def run(c, instance):
                         stop_children(children, relay_stop); children = []
                         current = None
                         bind, public = desired
+                        public_url = c.get('public_base') or f'http://{public}:{c["port"]}'
                         relay_stop.unlink(missing_ok=True)
                         command = [c['python'], '-u', str(ROOT / 'tools/tts_server.py'),
                                    '--engine', c['engine'], '--bind', bind, '--port', str(c['port']),
-                                   '--public-base', f'http://{public}:{c["port"]}',
+                                   '--public-base', public_url,
                                    '--state-dir', str(state_dir / 'audio')]
                         if c['engine'] == 'sherpa-onnx':
                             command += ['--model-dir', c['model_dir'], '--threads', str(c['threads']),
@@ -181,9 +199,9 @@ def run(c, instance):
                             children.append((subprocess.Popen(command, stdout=log, stderr=log), True))
                         current = desired; pending = c['manage_device']
                         state.update(local_url=f'http://{bind}:{c["port"]}',
-                                     public_url=f'http://{public}:{c["port"]}', server_pid=children[0][0].pid)
+                                     public_url=public_url, server_pid=children[0][0].pid)
                         print(json.dumps({'event':'started', 'endpoint':state['public_url']}), flush=True)
-                    local = health(state['local_url']); remote = health(state['public_url'])
+                    local = health(state['local_url']); remote = health(state['public_url'], c.get('ca_file'))
                     expected = 'sherpa-onnx-melo' if c['engine'] == 'sherpa-onnx' else 'espeak-ng'
                     if local.get('engine') != expected or remote.get('engine') != expected:
                         raise RuntimeError('endpoint does not match the configured engine')
@@ -218,7 +236,7 @@ def status(c):
     state['process_alive'] = managed_alive(state)
     for label in ('local_url', 'public_url'):
         if label in state:
-            try: state[label + '_health'] = health(state[label])
+            try: state[label + '_health'] = health(state[label], c.get('ca_file'))
             except Exception as e: state[label + '_health'] = {'ok':False, 'error':type(e).__name__}
     return state
 

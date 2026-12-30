@@ -15,8 +15,9 @@ target_sources(app PRIVATE
   ${NOISE_CORE}/src/DeviceAuthInitiator.cpp ${NOISE_CORE}/src/PrivateAuth.cpp
   ${NOISE_CORE}/src/ServiceCodec.cpp ${NOISE_CORE}/src/Status.cpp
   ${NOISE_CORE}/src/Transport.cpp ${NOISE_CORE}/src/TransportFrameCodec.cpp)
-sdk_add_include_directories(. port ${NOISE_CORE}/include ${MUSE_ESP32_MAIN}
-  ${MUSE_SDK_ROOT}/esp32/components/muse)
+sdk_add_include_directories(. port ${NOISE_CORE}/include ${MUSE_ESP32_MAIN})
+set_source_files_properties(port/muse_cloud.c PROPERTIES
+  INCLUDE_DIRECTORIES "${MUSE_SDK_ROOT}/esp32/components/muse")
 if(NOT CHIP STREQUAL "bl618dg" AND NOT CHIP STREQUAL "bl616cl")
   message(FATAL_ERROR "Muse port supports bl618dg and bl616cl")
 endif()
@@ -30,6 +31,7 @@ if(CONFIG_MUSE_MEDIA)
   add_subdirectory(components/muse)
 endif()
 if(CONFIG_MUSE_HOME_LINK)
+  sdk_add_compile_definitions(-DCJSON_NESTING_LIMIT=16)
   include(cmake/home_link.cmake)
 endif()
 # Device identity for link.register (protocols/DEVICE.md): one model id per

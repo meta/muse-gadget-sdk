@@ -18,8 +18,9 @@ class ReplyPagingTests(unittest.TestCase):
     def renderer(width, height):
         """Native stub around the real renderer and body-text scale rule for a panel size."""
         path = ROOT / 'components/muse/muse_display.c'
-        scale_rule = re.search(r'^#define BODY_SCALE .+$', path.read_text(), re.M)
-        if not scale_rule:
+        scale_rules = re.findall(r'^#define (?:BODY_SCALE|TEXT_HEIGHT|TEXT_LINE_STEP) .+$',
+                                 path.read_text(), re.M)
+        if len(scale_rules) != 3:
             raise AssertionError('BODY_SCALE rule not found in muse_display.c')
         functions = '\n'.join(extract(path, name) for name in (
             'utf8_next', 'text_layout', 'text', 'reply_page_locked', 'muse_display_reply',
@@ -34,6 +35,7 @@ class ReplyPagingTests(unittest.TestCase):
 #define H @H@
 @SCALE_RULE@
 #define MUSE_DISPLAY_MAX_PAGES 256
+#define MUSE_FONT_CJK_HEIGHT 19
 #define portMAX_DELAY 0
 static bool ready=true, pairing_confirmation;
 static unsigned front, presentations;
@@ -43,14 +45,15 @@ static uint16_t reply_ends[MUSE_DISPLAY_MAX_PAGES], pixels[2][W*H];
 static unsigned reply_pages, reply_page;
 static const char *mode="animation";
 static int display_lock;
-static const uint8_t font_ascii_16x8[96*16]={}, cjk[32]={};
+static const uint8_t font_ascii_16x8[96*16]={}, cjk[MUSE_FONT_CJK_HEIGHT * 2]={};
+static const uint8_t *muse_font_symbol_glyph(uint32_t){return nullptr;}
 static const uint8_t *cjk_glyph(uint32_t code){return code<=0xffff?cjk:nullptr;}
 static void rectangle(uint16_t *,int,int,int,int,uint32_t){}
 static bool present(unsigned,bool){presentations++; return true;}
 static void xSemaphoreTake(int,int){}
 static void xSemaphoreGive(int){}
 '''.replace('@W@', str(width)).replace('@H@', str(height)).replace(
-            '@SCALE_RULE@', scale_rule.group(0)) + functions
+            '@SCALE_RULE@', '\n'.join(scale_rules)) + functions
 
     @staticmethod
     def run_native(source):
@@ -107,16 +110,16 @@ int main() {
             subprocess.run([binary], check=True)
 
     def test_small_panel_pages_use_native_size_body_text(self):
-        # Production picks 16 px glyphs for 320x480: 16 CJK per line, 22 lines per page.
+        # Production picks 16 px glyphs for 320x480: 16 CJK per line, 19 lines per page.
         source = self.renderer(320, 480) + r'''
 int main(){
     std::string value;
-    for(unsigned i=0;i<353;i++) value+="\u4e00";
+    for(unsigned i=0;i<305;i++) value+="\u4e00";
     uint32_t owner=muse_display_reply(value.c_str());
-    assert(owner && reply_pages==2 && reply_ends[0]==352*3 && reply_ends[1]==353*3);
-    value=std::string(32*22+1,'A');
+    assert(owner && reply_pages==2 && reply_ends[0]==304*3 && reply_ends[1]==305*3);
+    value=std::string(32*19+1,'A');
     owner=muse_display_reply(value.c_str());
-    assert(owner && reply_pages==2 && reply_ends[0]==32*22);
+    assert(owner && reply_pages==2 && reply_ends[0]==32*19);
     puts("REPLY_PAGING_PASS");
 }
 '''
@@ -130,12 +133,12 @@ int main(){
     selectors+="\ufe0f";
     assert(text(nullptr,32,32,selectors.c_str(),2,0xffffff,H-48)==selectors.size());
     std::string value;
-    for(unsigned i=0;i<421;i++) value+="\u4e00";
+    for(unsigned i=0;i<361;i++) value+="\u4e00";
     uint32_t owner=muse_display_reply(value.c_str());
     assert(owner && reply_pages==2 && reply_page==0);
     uint16_t ends[256];
     assert(muse_display_reply_breaks(owner,value.c_str(),ends)==2);
-    assert(ends[0]==420*3 && ends[1]==421*3);
+    assert(ends[0]==360*3 && ends[1]==361*3);
     assert(text(nullptr,32,32,value.c_str()+ends[0],2,0xffffff,H-48)==3);
     unsigned shown=presentations;
     muse_display_reply_page(owner,1);
@@ -155,10 +158,10 @@ int main(){
     assert(!muse_display_reply_breaks(0,value.c_str(),ends));
     value=std::string(850,'A');
     owner=muse_display_reply(value.c_str());
-    assert(owner && reply_pages==2 && reply_ends[0]==840 && reply_ends[1]==850);
-    value=std::string(14,'\n')+"\u4e00\U0001f600A";
+    assert(owner && reply_pages==2 && reply_ends[0]==720 && reply_ends[1]==850);
+    value=std::string(12,'\n')+"\u4e00\U0001f600A";
     owner=muse_display_reply(value.c_str());
-    assert(owner && reply_pages==2 && reply_ends[0]==14 && reply_ends[1]==value.size());
+    assert(owner && reply_pages==2 && reply_ends[0]==12 && reply_ends[1]==value.size());
     assert(muse_display_reply_breaks(owner,value.c_str(),ends)==2);
     assert(!muse_display_reply_breaks(owner,"different",ends));
     puts("REPLY_PAGING_PASS");

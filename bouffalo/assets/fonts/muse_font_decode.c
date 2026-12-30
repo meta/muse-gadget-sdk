@@ -28,7 +28,7 @@ bool muse_font_cjk_decode_block(unsigned block, uint8_t *out, size_t capacity)
     if(!out || block>=blocks || capacity<MUSE_FONT_CJK_BLOCK_BYTES)return false;
     size_t glyphs=muse_font_cjk_count-block*MUSE_FONT_CJK_BLOCK_GLYPHS;
     if(glyphs>MUSE_FONT_CJK_BLOCK_GLYPHS)glyphs=MUSE_FONT_CJK_BLOCK_GLYPHS;
-    size_t needed=glyphs*32,at=0;
+    size_t needed=glyphs*MUSE_FONT_CJK_GLYPH_BYTES,at=0;
     const uint8_t *p=muse_font_cjk_packed+muse_font_cjk_offsets[block];
     const uint8_t *end=muse_font_cjk_packed+muse_font_cjk_offsets[block+1];
     while(at<needed){

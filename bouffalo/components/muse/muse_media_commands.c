@@ -24,7 +24,7 @@ void muse_audio_register_commands(cJSON *commands)
               "Read speaker/microphone readiness and recording/playback diagnostics.", NULL, NULL);
     advertise(
         commands, "audio.play_url",
-        "Play HTTP(S) MP3 or PCM16 WAV at its native sample rate. Supported rates: 8, 11.025, 12, "
+        "Play HTTPS MP3 or PCM16 WAV at its native sample rate. Supported rates: 8, 11.025, 12, "
         "16, 22.05, 24, 32, 44.1 and 48 kHz; mono/stereo; max 2 MiB / 120 seconds. Both stereo "
         "channels are averaged for the mono speaker. Cannot record concurrently.",
         "url", "string");
@@ -33,38 +33,18 @@ void muse_audio_register_commands(cJSON *commands)
     advertise(commands, "audio.set_volume", "Set speaker volume, 0-100.", "volume", "integer");
     advertise(commands, "audio.set_output",
               "Route sound to the board speaker or headphones while idle.", "output", "string");
-    advertise(commands, "voice.record",
-              "Record 1-15 seconds, send the voice note to this paired Muse account, then show "
-              "Muse's text reply on the screen. Start only on the user's explicit request; let "
-              "them speak after recording starts. Spoken replies require a separate TTS provider.",
-              "seconds", "integer");
+
     advertise(commands, "voice.status",
               "Read voice-note upload/reply status. Voice uses timed/push-to-talk half duplex; no "
               "wake word or AEC.",
               NULL, NULL);
     advertise(commands, "voice.cancel", "Cancel the active voice recording or turn.", NULL, NULL);
-    advertise(commands, "voice.start",
-              "Press push-to-talk: stop current playback, start a bounded voice recording. Speak "
-              "when the screen shows recording; call voice.end to release and send.",
-              NULL, NULL);
-    advertise(commands, "voice.end",
-              "Release push-to-talk and upload the recorded question. Short taps are discarded.",
-              NULL, NULL);
+
 #ifdef CONFIG_MUSE_LOCAL_TTS
     advertise(commands, "voice.say",
               "Queue text for the configured local TTS service and play its speech. Query "
               "voice.status for completion/errors.",
               "text", "string");
-    advertise(commands, "voice.configure_tts",
-              "Configure a local HTTP(S) TTS endpoint returning audio_url. Settings persist across "
-              "reboots.",
-              "url", "string");
-    cJSON *automatic = cJSON_CreateObject();
-    cJSON_AddStringToObject(automatic, "type", "boolean");
-    cJSON_AddItemToObject(
-        cJSON_GetObjectItemCaseSensitive(
-            cJSON_GetObjectItemCaseSensitive(commands, "voice.configure_tts"), "optional"),
-        "automatic", automatic);
 #endif
 }
 static void add_command(cJSON *commands, const char *name, const char *description,
@@ -88,7 +68,7 @@ void muse_display_register_commands(cJSON *commands)
     char draw_url[320];
     snprintf(draw_url, sizeof(draw_url),
              "Download and display a baseline JPEG or big-endian RGB565 on the %ux%u colour screen. "
-             "Raw rows are %u bytes. JPEG scales 1/2, 1/4 or 1/8 to fit. HTTP(S) accepted. Replies "
+             "Raw rows are %u bytes. JPEG scales 1/2, 1/4 or 1/8 to fit. HTTPS accepted. Replies "
              "after the image is drawn. Image remains until another display command.",
              (unsigned)MUSE_SCREEN_WIDTH, (unsigned)MUSE_SCREEN_HEIGHT, (unsigned)MUSE_SCREEN_WIDTH * 2U);
     add_command(commands, "display.draw_url", draw_url, "url");

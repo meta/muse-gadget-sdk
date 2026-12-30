@@ -3,7 +3,9 @@
 #include <stddef.h>
 #include <stdint.h>
 #define MUSE_FONT_CJK_BLOCK_GLYPHS 64U
-#define MUSE_FONT_CJK_BLOCK_BYTES (MUSE_FONT_CJK_BLOCK_GLYPHS * 32U)
+#define MUSE_FONT_CJK_HEIGHT 19U
+#define MUSE_FONT_CJK_GLYPH_BYTES (MUSE_FONT_CJK_HEIGHT * 2U)
+#define MUSE_FONT_CJK_BLOCK_BYTES (MUSE_FONT_CJK_BLOCK_GLYPHS * MUSE_FONT_CJK_GLYPH_BYTES)
 extern const unsigned muse_font_cjk_count;
 extern const uint16_t muse_font_cjk_codes[];
 extern const uint32_t muse_font_cjk_offsets[];

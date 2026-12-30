@@ -28,11 +28,11 @@ char *muse_json_print(const cJSON *value)
     /* SDK realloc cannot migrate a small OCRAM buffer to another heap.
      * Allocate each attempt independently and never shrink the final buffer.
      * Five spare bytes account for cJSON's documented print size margin. */
-    for (size_t capacity = 256; capacity <= 8192; capacity *= 2) {
+    for (size_t capacity = 256; capacity <= MUSE_JSON_PRINT_MAX; capacity *= 2) {
         char *text = malloc(capacity + 5);
         if (!text) return NULL;
         if (cJSON_PrintPreallocated((cJSON *)value, text, (int)capacity + 5, false)) {
-            if (strlen(text) <= 8192) return text;
+            if (strlen(text) <= MUSE_JSON_PRINT_MAX) return text;
             free(text);
             return NULL;
         }

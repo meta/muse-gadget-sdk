@@ -50,18 +50,34 @@ and agreement between the application and the SDK board RF topology.
 
 Available capability schemas are defined in components/muse/muse_media_commands.c
 and register only enabled features. Display supports text, image URLs and mode
-selection. Audio supports volume, URL playback, status and stop. Voice supports bounded recording, start/end/cancel, status and optional
-TTS configuration/speaking.
+selection. Image and audio URLs use HTTPS. Audio supports volume, playback,
+status and stop. Voice exposes status, cancellation and optional speech through
+an owner-configured HTTPS TTS service.
 
-Use `voice.start` and `voice.end` to record and send a question, or
-`voice.record` with a duration of 1 to 15 seconds. Wait for the recording
-prompt before speaking. By default, physical push-to-talk is disabled.
-BOOT (SW1 on AVE V10) is reserved for pairing.
+Recording requires a dedicated physical push-to-talk switch. BOOT (SW1 on
+AVE V10) is reserved for pairing. Capture is disabled until a separate GPIO
+is configured.
 
-For a separate push-to-talk switch, check the board schematic for an unused
-GPIO and set `MUSE_PTT_GPIO` in `private_config.h`. The input defaults to
-active-low with a pull-up. Set `MUSE_PTT_ACTIVE_LOW` to 0 for an active-high
-switch with a pull-down. Hold the switch to record and release it to send.
+With power disconnected, wire a normally open momentary switch between a
+free GPIO and GND. The following active-low connections were tested with
+the media and Home Link features enabled:
+
+| Board | Switch connection | Configuration in `private_config.h` |
+| --- | --- | --- |
+| BL618DG-DK (dual antenna) | GPIO0 to GND | `#define MUSE_PTT_GPIO 0` |
+| BL616CL AVE V10 | U2 pin 18 (GPIO9) to GND | `#define MUSE_PTT_GPIO 9` |
+
+On AVE V10, GPIO9 is the microSD clock (SDIO_CLK) and has a 10 kΩ pull-up
+at R10. The tested connection uses a wire soldered to U2 pin 18. Keep the
+SD host disabled with this switch connected. Remove the switch before
+using microSD. GPIO9 is independent of the H1 camera/Ethernet selector.
+
+For other wiring, check the board schematic and set `MUSE_PTT_GPIO` to an
+unused pin. The input defaults to active-low with a pull-up. For an active-high
+switch with a pull-down, set `MUSE_PTT_ACTIVE_LOW` to 0. Rebuild and flash
+after changing the pin. Hold the switch, wait for the recording prompt,
+then speak. Release it to send. Capture ends automatically after 15 seconds.
+
 Pairing confirmation takes precedence. A new voice action interrupts the
 old turn and playback. The dashboard clock displays UTC. Cloud text replies
 appear on screen. Automatic speech additionally requires the computer service.

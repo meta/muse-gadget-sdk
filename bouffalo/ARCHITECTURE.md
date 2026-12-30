@@ -32,12 +32,14 @@ and reconnect scheduling; it verifies Wi-Fi credentials by rejoining before
 saving them. It checks the allowed server hosts, prefers the VM selected by
 the phone when available, and commits a new setup only after registration.
 A failed attempt restores the saved network. muse_noise.cpp integrates the shared Noise
-core, registration, business heartbeat and command/result transport.
+core, registration, business heartbeat and command/result transport. Incoming
+reassembly and outgoing frames use separate PSRAM buffers.
+The control stream consumes one bounded JSON record at a time.
 muse_control.c validates control events; muse_commands.c declares device.health.
 muse_json.c rejects malformed/trailing input and provides bounded JSON printing.
 
 muse_connection.hpp provides the shared socket/TLS/WebSocket transport.
-muse_http.cpp provides shared HTTP JSON/download operations. muse_platform.c
+muse_http.cpp provides shared HTTPS JSON/download operations. muse_platform.c
 supplies time and randomness; MbedtlsCryptoBackend.cpp adapts cryptography to the
 official core. Certificate and hostname validation require a synchronized clock.
 The project TLS configuration selects muse_tls_memory.c on BL616CL to keep
@@ -57,13 +59,14 @@ its result asynchronously. See HOME_LINK.md.
 muse_media.c owns feature hooks, routing and configuration. Capability schemas
 live in muse_media_commands.c. muse_audio.c manages recording/playback workers;
 muse_input.c and muse_input_gate.h implement push-to-talk on an optional
-dedicated GPIO and block it during pairing. muse_chat.cpp uploads voice and associates replies with the active
-request. muse_display.c renders text/images and computes UTF-8 reply pages.
+dedicated GPIO and block it during pairing. muse_chat.cpp uploads voice and
+associates replies with the active request. Cancellation invalidates the capture
+before the audio worker can publish its PCM snapshot. muse_display.c renders text/images and computes UTF-8 reply pages.
 muse_voice_wav.c reads a virtual 16 kHz WAV from the owned 8 kHz PCM snapshot
 in bounded chunks. muse_resample.c provides streaming 8-to-24 kHz playback
 interpolation when requested by the selected board.
-muse_tts.c requests the computer service, downloads and prefetches audio, then
-switches reply pages when a segment is actually submitted for playback.
+muse_tts.c requests the owner-configured HTTPS service, downloads and prefetches
+audio from the same origin, then switches reply pages when playback starts.
 
 muse_board.h is the hardware interface. board_bl618dgdk.c and its GPIO backend
 own codec/I2S/PA/display operations. drivers/audio/player/ replaces the SDK's
@@ -84,7 +87,7 @@ prefetch from overwriting a later prompt, recording or explicit display command.
 Muse App -> Muse cloud -> TLS/WebSocket/Noise -> command router
   -> core handler or optional media worker -> link.result -> App
 
-Voice command or dedicated switch -> recording -> Muse voice upload -> associated text reply
+Dedicated switch -> recording -> Muse voice upload -> associated text reply
   -> display paging -> optional computer TTS -> prefetch -> speaker
   -> page update at playback boundaries
 ```

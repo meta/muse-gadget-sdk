@@ -1,8 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
-/* The caller supplies the union of physical and software presses. A stable
- * release is mandatory after startup, pairing or cancellation. */
+/* Require a stable release after startup, pairing or cancellation. */
 typedef struct {
     bool candidate, down, ready;
     uint32_t epoch;

@@ -1,6 +1,7 @@
 #include "muse_board.h"
 #include "muse_audio.h"
 #include "muse_platform.h"
+#include "muse_http.h"
 #include "muse_display.h"
 #include "muse_tts.h"
 #include "muse_input.h"
@@ -59,10 +60,9 @@ static const char *feed_error;
 typedef struct {
     char url[2048], id[128];
     unsigned kind, seconds;
-    uint32_t session, voice_session, tts_epoch;
+    uint32_t session, voice_session, capture_epoch, tts_epoch;
     uint8_t *data;
     size_t length;
-    bool send;
 } audio_job_t;
 enum { RECORD = 1, PLAY_URL, PLAY_OWNED };
 
@@ -192,6 +192,8 @@ static uint32_t le32(const uint8_t *p)
 static bool current(const audio_job_t *j)
 {
     return !cancel_job && (!j->session || muse_noise_session_current(j->session)) &&
+           (j->kind != RECORD || (j->capture_epoch == muse_voice_capture_epoch() &&
+                                  muse_noise_session_current(j->voice_session))) &&
            (!j->tts_epoch || muse_tts_current(j->tts_epoch));
 }
 static bool supported_rate(unsigned rate)
@@ -412,7 +414,7 @@ static const char *play_mp3(const audio_job_t *j, const uint8_t *data, size_t le
     free(pcm);
     return error;
 }
-static bool queue_pcm_note(const int16_t *pcm, uint32_t count, uint32_t session,
+static bool queue_pcm_note(const int16_t *pcm, uint32_t count, const audio_job_t *j,
                            uint32_t display_scene)
 {
     if (!pcm || count < RATE * 3 / 10 || count > MAX_SAMPLES)
@@ -422,7 +424,7 @@ static bool queue_pcm_note(const int16_t *pcm, uint32_t count, uint32_t session,
     if (!snapshot)
         return false;
     memcpy(snapshot, pcm, bytes);
-    if (!muse_voice_submit_pcm(snapshot, count, session, display_scene)) {
+    if (!muse_voice_submit_pcm(snapshot, count, j->voice_session, display_scene, j->capture_epoch)) {
         memset(snapshot, 0, bytes);
         free(snapshot);
         return false;
@@ -431,7 +433,7 @@ static bool queue_pcm_note(const int16_t *pcm, uint32_t count, uint32_t session,
 }
 static bool queue_note(const audio_job_t *j, uint32_t display_scene)
 {
-    return queue_pcm_note(recording, samples_recorded, j->voice_session, display_scene);
+    return queue_pcm_note(recording, samples_recorded, j, display_scene);
 }
 static void worker(void *unused)
 {
@@ -516,12 +518,12 @@ static void worker(void *unused)
                 error = "cancelled";
             else if (!samples_recorded || (!end_record && samples_recorded < record_limit))
                 error = "capture_timeout";
-            if (!error && j->send) {
+            if (!error) {
                 if (caption_scene)
                     caption_scene = muse_display_audio_caption(
                         "Recording complete; waiting for Muse...", caption_scene, 0, false);
                 if (!(note_sent = queue_note(j, caption_scene)))
-                    error = "voice_upload_unavailable";
+                    error = current(j) ? "voice_upload_unavailable" : "cancelled";
             }
             printf("MUSE AUDIO_RECORDED samples=%u rate=8000\r\n", (unsigned)samples_recorded);
         }
@@ -677,13 +679,7 @@ cJSON *muse_audio_command(const char *command, cJSON *params, const char *id, ui
         cJSON_AddItemToObject(r, "payload", muse_voice_status());
         return r;
     }
-    if (!strcmp(command, "voice.start") || !strcmp(command, "voice.end")) {
-        muse_input_simulate(!strcmp(command, "voice.start"));
-        cJSON *r = cJSON_CreateObject();
-        cJSON_AddBoolToObject(r, "ok", true);
-        cJSON_AddItemToObject(r, "payload", muse_input_status());
-        return r;
-    }
+
 #ifdef CONFIG_MUSE_LOCAL_TTS
     if (!strcmp(command, "voice.say")) {
         cJSON *text = cJSON_GetObjectItemCaseSensitive(params, "text");
@@ -697,20 +693,14 @@ cJSON *muse_audio_command(const char *command, cJSON *params, const char *id, ui
         cJSON_AddItemToObject(r, "payload", muse_tts_status());
         return r;
     }
-    if (!strcmp(command, "voice.configure_tts")) {
-        cJSON *p = muse_tts_configure(params);
-        if (!p)
-            return failure("invalid_params", "TTS must be idle; URL and automatic must be valid");
-        cJSON *r = cJSON_CreateObject();
-        cJSON_AddBoolToObject(r, "ok", true);
-        cJSON_AddItemToObject(r, "payload", p);
-        return r;
-    }
 #endif
     if (!strcmp(command, "voice.cancel")) {
+        taskENTER_CRITICAL();
         muse_input_cancel();
+        if (!voice_capture_job)
+            muse_voice_cancel();
         muse_audio_record_end(true);
-        muse_voice_cancel();
+        taskEXIT_CRITICAL();
         muse_tts_cancel();
     } else if (!strcmp(command, "audio.stop"))
         muse_audio_record_end(true);
@@ -738,32 +728,12 @@ cJSON *muse_audio_command(const char *command, cJSON *params, const char *id, ui
         if (wave_player_set_volume(v->valueint))
             return failure("codec_error", "Could not set speaker volume");
         volume = v->valueint;
-    } else {
+    } else if (!strcmp(command, "audio.play_url")) {
         if (!ready)
             return failure("not_ready", "Audio codec is not ready");
-        unsigned kind = 0, seconds = 2;
-        bool send = !strcmp(command, "voice.record");
-        if (send)
-            kind = RECORD;
-        else if (!strcmp(command, "audio.play_url"))
-            kind = PLAY_URL;
-        else
-            return failure("unsupported_command", "Unknown audio command");
-        cJSON *duration = cJSON_GetObjectItemCaseSensitive(params, "seconds"),
-              *url = cJSON_GetObjectItemCaseSensitive(params, "url");
-        if (duration) {
-            if (!cJSON_IsNumber(duration) || duration->valuedouble != duration->valueint ||
-                duration->valueint < 1 || duration->valueint > 15)
-                return failure("invalid_params", "Seconds must be 1-15");
-            seconds = duration->valueint;
-        }
-        if (kind == PLAY_URL &&
-            (!cJSON_IsString(url) || !url->valuestring || strlen(url->valuestring) > 2047 ||
-             strpbrk(url->valuestring, "\r\n") ||
-             (strncmp(url->valuestring, "http://", 7) && strncmp(url->valuestring, "https://", 8))))
-            return failure("invalid_params", "A valid HTTP(S) audio URL is required");
-        if (send && (!muse_noise_connected || muse_voice_busy()))
-            return failure("voice_unavailable", "Muse must be connected with no active voice turn");
+        const char *url = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "url"));
+        if (!muse_media_https_url(url))
+            return failure("invalid_params", "A valid HTTPS audio URL is required");
         if (session && (!id || strlen(id) > 127))
             return failure("invalid_params", "Invalid request id");
         taskENTER_CRITICAL();
@@ -780,43 +750,72 @@ cJSON *muse_audio_command(const char *command, cJSON *params, const char *id, ui
             busy = false;
             return failure("out_of_memory", "Could not allocate audio job");
         }
-        j->kind = kind;
-        j->seconds = seconds;
-        j->send = send;
+        j->kind = PLAY_URL;
         j->session = session;
-        j->voice_session = send ? muse_noise_session_id() : 0;
         if (id)
             snprintf(j->id, sizeof(j->id), "%s", id);
-        if (kind == PLAY_URL)
-            strcpy(j->url, url->valuestring);
-        voice_capture_job = send;
+        strcpy(j->url, url);
         cJSON *accepted = cJSON_CreateObject();
         if (!accepted || !cJSON_AddBoolToObject(accepted, "_async", true)) {
             cJSON_Delete(accepted);
             free(j);
-            voice_capture_job = false;
             busy = false;
             return failure("out_of_memory", "Could not allocate async result");
         }
         if (xQueueSend(jobs, &j, 0) != pdTRUE) {
             cJSON_Delete(accepted);
             free(j);
-            voice_capture_job = false;
             busy = false;
             return failure("busy", "Audio queue is full");
         }
         return accepted;
-    }
+    } else
+        return failure("unsupported_command", "Unknown audio command");
     cJSON *r = cJSON_CreateObject();
     cJSON_AddBoolToObject(r, "ok", true);
     cJSON_AddItemToObject(r, "payload", muse_audio_status());
     return r;
 }
+bool muse_audio_record_start(uint32_t input_epoch)
+{
+    if (!ready || !muse_noise_connected)
+        return false;
+    audio_job_t *j = allocate_job();
+    if (!j)
+        return false;
+    j->kind = RECORD;
+    j->seconds = 15;
+    j->voice_session = muse_noise_session_id();
+    taskENTER_CRITICAL();
+    bool accepted = !busy && !muse_voice_busy() && muse_input_capture_allowed(input_epoch) &&
+                    muse_noise_connected && muse_noise_session_current(j->voice_session);
+    if (accepted) {
+        j->capture_epoch = muse_voice_capture_epoch();
+        busy = voice_capture_job = true;
+        cancel_job = end_record = false;
+        samples_recorded = 0;
+    }
+    taskEXIT_CRITICAL();
+    if (accepted && xQueueSend(jobs, &j, 0) == pdTRUE)
+        return true;
+    if (accepted) {
+        voice_capture_job = false;
+        busy = false;
+    }
+    free(j);
+    return false;
+}
+
 void muse_audio_record_end(bool cancel)
 {
+    taskENTER_CRITICAL();
     end_record = true;
-    if (cancel)
+    if (cancel) {
         cancel_job = true;
+        if (voice_capture_job)
+            muse_voice_cancel();
+    }
+    taskEXIT_CRITICAL();
 }
 bool muse_audio_busy(void)
 {

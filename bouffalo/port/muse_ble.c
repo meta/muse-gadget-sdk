@@ -201,8 +201,7 @@ static struct bt_gatt_attr attrs[] = {
                            BT_GATT_PERM_READ, tx_read, NULL, NULL),
     BT_GATT_CCC(ccc_changed, BT_GATT_PERM_READ | BT_GATT_PERM_WRITE)};
 static struct bt_gatt_service service = BT_GATT_SERVICE(attrs);
-/* Call with notify_lock held so fragments and encrypted record counters stay ordered. */
-static void notify_json(const char *json, uint32_t record)
+static struct bt_conn *notify_connection(uint32_t record)
 {
     xSemaphoreTake(tx_lock, portMAX_DELAY);
     struct bt_conn *conn = active && __atomic_load_n(&subscribed, __ATOMIC_RELAXED) &&
@@ -210,23 +209,31 @@ static void notify_json(const char *json, uint32_t record)
                                ? bt_conn_ref(active)
                                : NULL;
     xSemaphoreGive(tx_lock);
-    if (!conn) {
-        printf("MUSE BLE_TX_SKIPPED no current subscription\r\n");
-        return;
-    }
+    return conn;
+}
 
-    unsigned mtu = bt_gatt_get_mtu(conn);
-    size_t n = strlen(json), packet = mtu > 3 ? mtu - 3 : 0;
-    if (packet > 160)
-        packet = 160;
-    if (packet >= 4 && (n + packet - 4) / (packet - 3) <= 255) {
-        size_t usable = packet - 3, total = (n + usable - 1) / usable;
+enum { NOTIFY_PACKET_LIMIT = 160, NOTIFY_CHUNK_LIMIT = 255 };
+static size_t notify_chunk_size(unsigned mtu)
+{
+    size_t packet = mtu > 3 ? mtu - 3 : 0;
+    if (packet > NOTIFY_PACKET_LIMIT)
+        packet = NOTIFY_PACKET_LIMIT;
+    return packet > 3 ? packet - 3 : 0;
+}
+
+/* Call with notify_lock held so fragments and encrypted record counters stay ordered. */
+static void notify_connected(struct bt_conn *conn, unsigned mtu, const char *json, uint32_t record)
+{
+    size_t usable = notify_chunk_size(mtu);
+    size_t n = strlen(json);
+    if (usable && n <= usable * NOTIFY_CHUNK_LIMIT) {
+        size_t total = (n + usable - 1) / usable;
         printf("MUSE BLE_TX bytes=%u chunks=%u mtu=%u\r\n", (unsigned)n, (unsigned)total, mtu);
         size_t i;
         for (i = 0; i < total; i++) {
             if (record && !link_pairing_record_session_is_current(record))
                 break;
-            uint8_t buf[160] = {0xfe, (uint8_t)i, (uint8_t)total};
+            uint8_t buf[NOTIFY_PACKET_LIMIT] = {0xfe, (uint8_t)i, (uint8_t)total};
             size_t count = n - i * usable;
             if (count > usable)
                 count = usable;
@@ -243,6 +250,16 @@ static void notify_json(const char *json, uint32_t record)
         if (i == total)
             printf("MUSE BLE_TX_QUEUED chunks=%u\r\n", (unsigned)total);
     }
+}
+
+static void notify_json(const char *json, uint32_t record)
+{
+    struct bt_conn *conn = notify_connection(record);
+    if (!conn) {
+        printf("MUSE BLE_TX_SKIPPED no current subscription\r\n");
+        return;
+    }
+    notify_connected(conn, bt_gatt_get_mtu(conn), json, record);
     bt_conn_unref(conn);
 }
 static void send_json(const char *json)
@@ -464,30 +481,57 @@ static void send_wifi_scan(void)
         cJSON_Delete(networks);
         goto cleanup;
     }
-    cJSON_AddStringToObject(r, "type", "wifi_scan_result");
-    cJSON_AddItemToObject(r, "networks", networks);
+    if (!cJSON_AddStringToObject(r, "type", "wifi_scan_result") ||
+        !cJSON_AddItemToObject(r, "networks", networks)) {
+        cJSON_Delete(networks);
+        cJSON_Delete(r);
+        goto cleanup;
+    }
+    xSemaphoreTake(notify_lock, portMAX_DELAY);
+    struct bt_conn *conn = notify_connection(0);
+    unsigned mtu = conn ? bt_gatt_get_mtu(conn) : 0;
+    size_t capacity = notify_chunk_size(mtu) * NOTIFY_CHUNK_LIMIT;
+    if (capacity > MUSE_JSON_PRINT_MAX)
+        capacity = MUSE_JSON_PRINT_MAX;
+    /* Reserve room for envelope fields, the session ID, counter and tag.
+     * Padded base64 is an upper bound for the ciphertext field. */
+    const size_t envelope_reserve = 160;
+    size_t budget = capacity > envelope_reserve ? (capacity - envelope_reserve) / 4 * 3 : 0;
+    char *plain = muse_json_print(r);
+    size_t length = plain ? strlen(plain) : 0;
+    free(plain);
     unsigned added = 0;
-    for (unsigned i = 0; i < count; i++) {
+    for (unsigned i = 0; length && length <= budget && i < count; i++) {
         cJSON *net = cJSON_CreateObject();
-        if (!net)
+        if (!net || !cJSON_AddStringToObject(net, "ssid", results[i].ssid) ||
+            !cJSON_AddNumberToObject(net, "rssi", results[i].rssi) ||
+            !cJSON_AddBoolToObject(net, "secure", results[i].secure)) {
+            cJSON_Delete(net);
             break;
-        cJSON_AddStringToObject(net, "ssid", results[i].ssid);
-        cJSON_AddNumberToObject(net, "rssi", results[i].rssi);
-        cJSON_AddBoolToObject(net, "secure", results[i].secure);
-        cJSON_AddItemToArray(networks, net);
+        }
+        char *item = muse_json_print(net);
+        size_t bytes = item ? strlen(item) + (added != 0) : 0;
+        free(item);
+        if (!bytes || bytes > budget - length || !cJSON_AddItemToArray(networks, net)) {
+            cJSON_Delete(net);
+            break;
+        }
+        length += bytes;
         added++;
     }
-    char *plain = muse_json_print(r);
-    xSemaphoreTake(notify_lock, portMAX_DELAY);
+    plain = length && length <= budget ? muse_json_print(r) : NULL;
     uint32_t record;
-    char *enc = plain ? link_pairing_encrypt_json(plain, generation, &record) : NULL;
+    char *enc = plain ? link_pairing_encrypt_json(plain, generation, capacity, &record) : NULL;
+    bool sent = enc != NULL;
     if (enc) {
-        notify_json(enc, record);
+        notify_connected(conn, mtu, enc, record);
         free(enc);
         printf("MUSE WIFI_SCAN_RESULT band=%s networks=%u\r\n", band, added);
     }
+    if (conn)
+        bt_conn_unref(conn);
     xSemaphoreGive(notify_lock);
-    if (!enc) {
+    if (!sent) {
         printf("MUSE WIFI_SCAN_FAILED encoding\r\n");
         send_status("error_wifi_scan", generation);
     }

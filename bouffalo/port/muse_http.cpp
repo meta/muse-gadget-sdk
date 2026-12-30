@@ -1,4 +1,5 @@
 #include "muse_connection.hpp"
+#include "muse_http.h"
 #include "muse_json.h"
 #include "mm.h"
 #ifdef CONFIG_MUSE_MEDIA
@@ -33,38 +34,56 @@ static bool http_value_is(const char *value, const char *expected)
 struct ApiUrl {
     char host[256], path[1800], authority[320];
     unsigned port;
-    bool secure;
 };
 static bool api_url(const char *url, ApiUrl &out)
 {
-    if (!url || strlen(url) > 2047 || strpbrk(url, "\r\n#"))
+    if (!url || strncmp(url, "https://", 8) || strlen(url) > 2047)
         return false;
-    out.secure = !strncmp(url, "https://", 8);
-    if (!out.secure && strncmp(url, "http://", 7))
-        return false;
-    const char *start = url + (out.secure ? 8 : 7), *slash = strchr(start, '/');
+    for (const unsigned char *p = (const unsigned char *)url; *p; ++p)
+        if (*p <= 32 || *p == 127 || *p == '#' || *p == '\\')
+            return false;
+    const char *start = url + 8, *slash = strpbrk(start, "/?");
+    bool query_only = slash && *slash == '?';
     size_t n = slash ? (size_t)(slash - start) : strlen(start);
-    if (!n || n >= sizeof(out.authority) || memchr(start, '@', n) || memchr(start, ' ', n))
+    if (!n || n >= sizeof(out.authority) || memchr(start, '@', n))
         return false;
     memcpy(out.authority, start, n);
     out.authority[n] = 0;
-    if (n >= sizeof(out.host) || (slash && strlen(slash) >= sizeof(out.path)))
+    if (n >= sizeof(out.host) || (slash && strlen(slash) + query_only >= sizeof(out.path)))
         return false;
     strcpy(out.host, out.authority);
-    out.port = out.secure ? 443 : 80;
+    out.port = 443;
     char *colon = strrchr(out.host, ':');
     if (colon) {
         char *end;
         unsigned long port = strtoul(colon + 1, &end, 10);
-        if (end == colon + 1 || *end || !port || port > 65535)
+        if (strspn(colon + 1, "0123456789") != strlen(colon + 1) ||
+            end == colon + 1 || *end || !port || port > 65535)
             return false;
         *colon = 0;
         out.port = port;
     }
-    strcpy(out.path, slash ? slash : "/");
-    return *out.host != 0;
+    if (query_only)
+        out.path[0] = '/';
+    strcpy(out.path + query_only, slash ? slash : "/");
+    return *out.host && strspn(out.host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") ==
+                            strlen(out.host);
 }
 #ifdef CONFIG_MUSE_MEDIA
+extern "C" bool muse_media_https_url(const char *url)
+{
+    ApiUrl parsed;
+    return api_url(url, parsed);
+}
+static bool same_origin(const ApiUrl &a, const ApiUrl &b)
+{
+    return a.port == b.port && !strcasecmp(a.host, b.host);
+}
+extern "C" bool muse_media_same_origin(const char *a, const char *b)
+{
+    ApiUrl first, second;
+    return api_url(a, first) && api_url(b, second) && same_origin(first, second);
+}
 /* CDN policy/cookie headers can exceed the scratch buffer. Retain their
  * prefix and consume the whole line without allocating their full value.
  * Count all bytes, including discarded bytes, against the header budget. */
@@ -107,7 +126,7 @@ static int image_header_line(Connection &socket, char *line, size_t cap, size_t 
     }
 }
 static int download_asset(const char *url, uint8_t **data, size_t *length, bool audio,
-                          uint32_t tts_epoch = 0)
+                          uint32_t tts_epoch = 0, const char *origin = nullptr)
 {
     if (!data || !length)
         return -1;
@@ -117,15 +136,17 @@ static int download_asset(const char *url, uint8_t **data, size_t *length, bool 
         return -1;
     char current[2048];
     strcpy(current, url);
-    bool initially_secure = !strncmp(url, "https://", 8);
+    ApiUrl trusted;
+    if (origin && !api_url(origin, trusted))
+        return -1;
     int64_t deadline = esp_timer_get_time() + 50000000;
     for (unsigned redirects = 0; redirects <= 3; redirects++) {
         ApiUrl parsed;
-        if (!api_url(current, parsed) || (initially_secure && !parsed.secure))
+        if (!api_url(current, parsed) || (origin && !same_origin(parsed, trusted)))
             return -1;
         Connection socket;
         socket.operation(deadline, tts_epoch);
-        if (!socket.open(parsed.host, parsed.port, parsed.secure))
+        if (!socket.open(parsed.host, parsed.port, true))
             return MUSE_IMAGE_CONNECT;
         if (esp_timer_get_time() > deadline)
             return MUSE_IMAGE_TIMEOUT;
@@ -221,9 +242,11 @@ static int download_asset(const char *url, uint8_t **data, size_t *length, bool 
         if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
             if (!*location || redirects == 3)
                 return MUSE_IMAGE_REDIRECT;
+            if (location[0] == '/' && location[1] == '/')
+                return MUSE_IMAGE_REDIRECT;
             if (location[0] == '/') {
-                int used = snprintf(current, sizeof(current), "%s://%s%s",
-                                    parsed.secure ? "https" : "http", parsed.authority, location);
+                int used = snprintf(current, sizeof(current), "https://%s%s",
+                                    parsed.authority, location);
                 if (used < 0 || (size_t)used >= sizeof(current))
                     return -1;
             } else
@@ -330,10 +353,10 @@ extern "C" int muse_download_audio(const char *url, uint8_t **data, size_t *leng
 {
     return download_asset(url, data, length, true);
 }
-extern "C" int muse_download_tts_audio(const char *url, uint8_t **data, size_t *length,
-                                       uint32_t epoch)
+extern "C" int muse_download_tts_audio(const char *url, const char *origin, uint8_t **data,
+                                        size_t *length, uint32_t epoch)
 {
-    return download_asset(url, data, length, true, epoch);
+    return download_asset(url, data, length, true, epoch, origin);
 }
 #endif
 static int json_request(const char *url, const char *method, const char *token, const char *body,
@@ -348,13 +371,13 @@ static int json_request(const char *url, const char *method, const char *token, 
         (strcmp(method, "GET") && strcmp(method, "POST")))
         return -1;
     ApiUrl parsed;
-    if (!api_url(url, parsed) || (account_api && !parsed.secure))
+    if (!api_url(url, parsed))
         return -1;
     int64_t budget = tts_epoch ? 300000000LL : 35000000LL;
     int64_t deadline = esp_timer_get_time() + budget;
     Connection socket;
     socket.operation(deadline, tts_epoch, tts_epoch ? budget : 15000000LL);
-    if (!socket.open(parsed.host, parsed.port, parsed.secure))
+    if (!socket.open(parsed.host, parsed.port, true))
         return -1;
     char auth[2112] = {};
     if (token && *token)

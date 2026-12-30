@@ -8,7 +8,7 @@
 // Optional separate push-to-talk switch on an unused GPIO. BOOT is for pairing.
 // #define MUSE_PTT_GPIO <pin>
 // #define MUSE_PTT_ACTIVE_LOW 1
-// Optional media-tts profile only. Empty disables the default TTS endpoint.
+// Optional media-tts profile only. Use an HTTPS URL, or leave empty.
 #define MUSE_TTS_URL ""
 // Enable only for a product with a Muse-issued Home Link device token.
 // #define MUSE_HOME_LINK_PRODUCT

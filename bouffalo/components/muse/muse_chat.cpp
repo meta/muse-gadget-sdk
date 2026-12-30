@@ -25,6 +25,7 @@ static std::atomic<Note *> pending{nullptr};
 static std::atomic<bool> busy{false}, cancelled{false};
 static const char *phase = "idle", *error = "";
 static uint32_t generation;
+static std::atomic<uint32_t> capture_epoch{0};
 static uint32_t display_scene;
 /* Stream 1 is link-control and stream 2 the Home Link tunnel. */
 static constexpr int64_t kFirstVoiceStream = 3;
@@ -94,7 +95,12 @@ extern "C" bool muse_voice_busy(void)
 {
     return busy.load();
 }
-extern "C" bool muse_voice_submit_pcm(int16_t *pcm, size_t count, uint32_t session, uint32_t scene)
+extern "C" uint32_t muse_voice_capture_epoch(void)
+{
+    return capture_epoch.load();
+}
+extern "C" bool muse_voice_submit_pcm(int16_t *pcm, size_t count, uint32_t session,
+                                      uint32_t scene, uint32_t epoch)
 {
     if (!pcm || count < 2400 || count > 120000)
         return false;
@@ -107,7 +113,7 @@ extern "C" bool muse_voice_submit_pcm(int16_t *pcm, size_t count, uint32_t sessi
     n->session = session;
     taskENTER_CRITICAL();
     bool expected = false;
-    bool accepted = muse_noise_connected && muse_noise_session_current(session) &&
+    bool accepted = epoch == capture_epoch.load() && muse_noise_connected && muse_noise_session_current(session) &&
                     busy.compare_exchange_strong(expected, true);
     if (accepted) {
         cancelled = false;
@@ -126,7 +132,10 @@ extern "C" bool muse_voice_submit_pcm(int16_t *pcm, size_t count, uint32_t sessi
 }
 extern "C" void muse_voice_cancel(void)
 {
+    taskENTER_CRITICAL();
+    ++capture_epoch;
     cancelled = true;
+    taskEXIT_CRITICAL();
 }
 extern "C" cJSON *muse_voice_status(void)
 {
@@ -569,7 +578,7 @@ static bool replies_complete(void)
 }
 void muse_voice_frame(const ServiceFrameView &f)
 {
-    if (!busy || (f.stream_id != subscription && f.stream_id != chat))
+    if (!busy || f.stream_id < kFirstVoiceStream || (f.stream_id != subscription && f.stream_id != chat))
         return;
     ConstByteSpan bytes;
     bool end = false;
@@ -628,7 +637,9 @@ bool muse_voice_tick(MuseVoiceIo &io, uint32_t session)
         note = pending.exchange(nullptr);
         if (!note)
             return true;
-        if (note->session && note->session != session) {
+        if (cancelled) {
+            fail("cancelled");
+        } else if (note->session && note->session != session) {
             fail("session_changed");
         } else {
             generation = session;
@@ -666,7 +677,7 @@ bool muse_voice_tick(MuseVoiceIo &io, uint32_t session)
                 return false;
             head_sent = true;
         }
-        for (unsigned part = 0; part < 4 && note; part++) {
+        for (unsigned part = 0; part < 4 && note && !cancelled; part++) {
             size_t n = note->length - sent;
             if (n > 3072)
                 n = 3072;

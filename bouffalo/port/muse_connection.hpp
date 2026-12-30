@@ -102,6 +102,8 @@ class Connection
         lwip_freeaddrinfo(address);
         rc = mbedtls_net_connect(&net, resolved, service, MBEDTLS_NET_PROTO_TCP);
         if (rc) {
+            // The SDK closes the failed socket without clearing the stored descriptor.
+            net.fd = -1;
             printf("MUSE TCP_CONNECT_ERROR %d\r\n", rc);
             return false;
         }

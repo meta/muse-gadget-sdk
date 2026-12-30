@@ -145,11 +145,12 @@ static QueueHandle_t result_queue;
 #endif
 
 #include "muse_connection.hpp"
-static constexpr size_t kControlJsonMax = 8188;
+#include "muse_control_records.hpp"
+#include <new>
 struct Workspace {
     uint8_t wsout[ClientSession::kMaxOutboundWebSocketPayloadSize];
     /* cJSON's bounded printer needs a few extra bytes for size estimation. */
-    uint8_t in[65536], frame[65536], service[65536], envelope[65536],
+    uint8_t in[65536], frame[65536], service_rx[65536], service_tx[65536], envelope[65536],
         control[4 + kControlJsonMax + 6];
 };
 static bool flush(ClientSession &session, Connection &socket, Workspace &w)
@@ -190,7 +191,7 @@ static bool send_encoded_control(ClientSession &session, Connection &socket, Wor
 {
     BodyChunkView chunk{ConstByteSpan(w.control, encoded_size), false};
     auto result = session.StartOutboundBodyChunk(kGadgetService, 1, chunk,
-                                                 ByteSpan(w.service, sizeof(w.service)),
+                                                 ByteSpan(w.service_tx, sizeof(w.service_tx)),
                                                  ByteSpan(w.envelope, sizeof(w.envelope)));
     if (!result.ok()) {
         printf("MUSE CONTROL_BODY_ENCODE_FAILED status=%s\r\n", result.status().str());
@@ -364,7 +365,7 @@ static void session_task(void *opaque)
     auto tunnel_emit = [](void *opaque, muse_tunnel_op_t op, const uint8_t *data,
                           size_t length) -> bool {
         auto c = (SessionContext *)opaque;
-        ByteSpan service(c->w->service, sizeof(c->w->service)),
+        ByteSpan service(c->w->service_tx, sizeof(c->w->service_tx)),
             envelope(c->w->envelope, sizeof(c->w->envelope));
         if (op == MUSE_TUNNEL_OPEN) {
             ApplicationRequestView request;
@@ -392,7 +393,7 @@ static void session_task(void *opaque)
     };
 #endif
 #ifdef CONFIG_MUSE_MEDIA
-    MuseVoiceIo voice{session, ByteSpan(w ? w->service : nullptr, w ? sizeof(w->service) : 0),
+    MuseVoiceIo voice{session, ByteSpan(w ? w->service_tx : nullptr, w ? sizeof(w->service_tx) : 0),
                       ByteSpan(w ? w->envelope : nullptr, w ? sizeof(w->envelope) : 0),
                       [](void *opaque) {
                           auto c = (SessionContext *)opaque;
@@ -441,7 +442,7 @@ static void session_task(void *opaque)
         stage = "noise2";
         if (n < 0 || !session
                           .ReadHandshakeMessage2(ConstByteSpan(w->in, n),
-                                                 ByteSpan(w->service, sizeof(w->service)), extra)
+                                                 ByteSpan(w->service_tx, sizeof(w->service_tx)), extra)
                           .ok())
             goto finished;
         auto third = session.WriteHandshakeMessage3({}, ByteSpan(w->wsout, sizeof(w->wsout)));
@@ -454,7 +455,7 @@ static void session_task(void *opaque)
         request.path = "/api/gadget/control";
         request.end_body = false;
         auto result = session.StartOutboundApplicationRequest(
-            kGadgetService, 1, request, ByteSpan(w->service, sizeof(w->service)),
+            kGadgetService, 1, request, ByteSpan(w->service_tx, sizeof(w->service_tx)),
             ByteSpan(w->envelope, sizeof(w->envelope)));
         stage = "control";
         if (!result.ok()) {
@@ -469,13 +470,14 @@ static void session_task(void *opaque)
         printf("MUSE REGISTER_SENT bytes=%u\r\n", (unsigned)(registration_bytes - 4));
     }
     {
-        uint8_t *pending = (uint8_t *)kmalloc(8193, MM_FLAG_HEAP_PSRAM_0);
-        size_t used = 0;
+        auto *records = static_cast<MuseControlRecords *>(kmalloc(sizeof(MuseControlRecords),
+                                                                 MM_FLAG_HEAP_PSRAM_0));
         bool heartbeat_registered = false, heartbeat_sent = false;
         uint64_t last_heartbeat_us = 0;
         stage = "control-read";
-        if (!pending)
+        if (!records)
             goto finished;
+        new (records) MuseControlRecords;
         socket.poll_mode();
         for (;;) {
 #ifdef MUSE_ASYNC_RESULTS
@@ -513,7 +515,7 @@ static void session_task(void *opaque)
             HeaderView headers[16];
             auto r = session.ProcessInboundWebSocketPayload(
                 ConstByteSpan(w->in, n), ByteSpan(w->frame, sizeof(w->frame)),
-                ByteSpan(w->service, sizeof(w->service)), Span<HeaderView>(headers, 16));
+                ByteSpan(w->service_rx, sizeof(w->service_rx)), Span<HeaderView>(headers, 16));
             if (!r.ok()) {
                 printf("MUSE NOISE_REJECTED %s\r\n", r.status.str());
                 break;
@@ -539,7 +541,8 @@ static void session_task(void *opaque)
 #endif
             if (r.frame.stream_id != 1) {
 #ifdef CONFIG_MUSE_MEDIA
-                muse_voice_frame(r.frame);
+                if (r.frame.stream_id >= 3)
+                    muse_voice_frame(r.frame);
 #endif
                 continue;
             }
@@ -564,30 +567,9 @@ static void session_task(void *opaque)
                     printf("MUSE CONTROL_FRAME_ENDED kind=%u\r\n", (unsigned)r.frame.kind);
                 break;
             }
-            if (body.size() > 8192 - used)
-                break;
-            if (body.size())
-                memcpy(pending + used, body.data(), body.size());
-            used += body.size();
-            bool valid = true;
-            while (used >= 4) {
-                uint32_t len = 0;
-                for (unsigned i = 0; i < 4; i++)
-                    len |= (uint32_t)pending[i] << (8 * i);
-                if (len > 8188) {
-                    valid = false;
-                    break;
-                }
-                if (used < len + 4)
-                    break;
-                if (!handle_control(session, socket, *w, pending + 4, len, heartbeat_registered)) {
-                    valid = false;
-                    break;
-                }
-                used -= len + 4;
-                memmove(pending, pending + len + 4, used);
-            }
-            if (!valid)
+            if (!records->feed(body.data(), body.size(), [&](const uint8_t *record, size_t size) {
+                    return handle_control(session, socket, *w, record, size, heartbeat_registered);
+                }))
                 break;
             // The final body may carry node.unpaired. Dispatch it before closing.
             if (stream_ended) {
@@ -595,7 +577,7 @@ static void session_task(void *opaque)
                 break;
             }
         }
-        free(pending);
+        free(records);
     }
 finished:
 #ifdef CONFIG_MUSE_HOME_LINK
