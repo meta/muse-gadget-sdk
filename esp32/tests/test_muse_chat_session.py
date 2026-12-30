@@ -341,14 +341,18 @@ static void tts_reset(const uint8_t *mp3, size_t len, muse_tts_state_t st, bool 
     fake_mp3_off = 0;
     if (!s_turn.mp3) s_turn.mp3 = static_cast<uint8_t *>(malloc(MP3_BUF));
 }
-#if CONFIG_MUSE_LATEST_REPLY
 static void reader_uses_the_playing_message() {
+#if CONFIG_MUSE_LATEST_REPLY
     assert(muse_review_init() == 0);
+#endif
     assert(!muse_chat_has_tts());
     voice_reply({"Read this first"});
     start_tts();
+    assert(muse_chat_text_only(0) && !muse_chat_text_only(-1) && !muse_chat_text_only(1));
+#if CONFIG_MUSE_LATEST_REPLY
     uint32_t first = muse_chat_reader_key(0);
     assert(first && !muse_chat_reader_key(-1) && !muse_chat_reader_key(1));
+#endif
     /* The first message is queued. Its silence is still playing as the
      * decoder starts speech for a second message. */
     s_turn.msgs[0].tts = TTS_FINISHED;
@@ -362,16 +366,22 @@ static void reader_uses_the_playing_message() {
     tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
     start_tts();
     assert(s_turn.spoken && s_turn.tts_msg == 1);
+    assert(muse_chat_text_only(0) && !muse_chat_text_only(1));
+#if CONFIG_MUSE_LATEST_REPLY
     assert(muse_chat_reader_key(0) == first && !muse_chat_reader_key(1));
     char copy[80];
     assert(muse_review_copy(first, copy, sizeof(copy), nullptr) && !strcmp(copy, "Read this first"));
+#endif
     tts_st = MUSE_TTS_FAILED;
     tts_pump();
-    assert(s_turn.silent && muse_chat_reader_key(1) && muse_chat_reader_key(1) != first);
+    assert(s_turn.silent && muse_chat_text_only(1));
+    empty_done_message(1);
+    assert(!muse_chat_text_only(1));
+    message_done(1, "Restored", true);
+    assert(muse_chat_text_only(1));
     muse_tts_set_provider(nullptr);
     s_turn.texts = nullptr;
 }
-#endif
 static void spoken_by_the_provider() {
     /* A provider takes the reply: the message waits on its MP3, not on silence. */
     static const uint8_t mp3[300] = {0xff, 0xfb};
@@ -403,7 +413,7 @@ static void provider_declines_or_fails() {
     tts_reset(nullptr, 0, MUSE_TTS_IDLE, false);
     voice_reply({"Short reply"});
     start_tts();
-    assert(tts_starts == 1 && s_turn.silent && !s_turn.spoken);
+    assert(tts_starts == 1 && s_turn.silent && !s_turn.spoken && muse_chat_text_only(0));
     assert(s_turn.msgs[0].pcm_frames == (uint32_t)(11 * MIC_RATE / TEXT_CHARS_PER_S));
     /* Failed before any audio: the same silent pacing takes over. */
     tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
@@ -423,6 +433,7 @@ static void provider_declines_or_fails() {
     tts_st = MUSE_TTS_FAILED;
     tts_pump();
     assert(!s_turn.silent && s_turn.mp3_ended && s_turn.mp3_len == sizeof(part));
+    assert(!muse_chat_text_only(0));
     muse_tts_set_provider(nullptr);
     s_turn.texts = nullptr;
 }
@@ -2364,9 +2375,7 @@ int main(int argc, char **argv) {
     case 3: cut_inside_a_character(); break;
     case 4: character_split_across_pieces(); break;
     case 5: paced_to_the_kept_text(); break;
-#if CONFIG_MUSE_LATEST_REPLY
     case 205: reader_uses_the_playing_message(); break;
-#endif
     case 200: spoken_by_the_provider(); break;
     case 201: provider_declines_or_fails(); break;
     case 202: provider_must_be_whole(); break;
@@ -3060,8 +3069,10 @@ int main(int argc, char **argv) {
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_reader_uses_the_playing_message(self):
-        result = subprocess.run([str(self.binary.parent / 'session-latest'), '205'], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for binary in (self.binary, self.binary.parent / 'session-latest'):
+            with self.subTest(binary=binary.name):
+                result = subprocess.run([str(binary), '205'], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_latest_reply_capture_and_caption_pace(self):
         for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72, 77, 78, 88, 95):

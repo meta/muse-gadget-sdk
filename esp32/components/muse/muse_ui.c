@@ -385,6 +385,7 @@ static void invalidate_ring(void)
  * then shows over it too).
  */
 static bool s_avatar_up;
+static bool s_text_reply;
 #if CONFIG_MUSE_LATEST_REPLY
 static bool s_reading;
 #endif
@@ -4724,7 +4725,7 @@ static void update_status(muse_mode_t mode, float now)
 #endif
     if (s_reply_lbl) {
         /* The speaker picks the layout, even mid-reply: the voice task pages to fit. */
-        int layout = muse_board->audio_init && muse_settings_speaker_on() ? ANSWER_HEARD : ANSWER_READ;
+        int layout = !s_text_reply && muse_board->audio_init && muse_settings_speaker_on() ? ANSWER_HEARD : ANSWER_READ;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
         if (reviewing) layout = ANSWER_READ;
 #endif
@@ -5256,6 +5257,8 @@ static void frame_tick_body(void)
         ((mode == MUSE_MODE_LISTENING) != (muse_voice_call_view() == MUSE_VOICE_VIEW_LISTENING))) level = 0;
     s_level += (level - s_level) * (level > s_level ? 0.6f : 0.2f);
 
+    s_text_reply = (mode == MUSE_MODE_SPEAKING || mode == MUSE_MODE_THINKING) &&
+                   muse_state_reader().text_only && !muse_voice_in_call();
 #if CONFIG_MUSE_LATEST_REPLY
     /* Keep the voice pipeline's timing, progress and interruption semantics.
      * Only the local face changes. A live call always owns its captions. */
@@ -5287,6 +5290,7 @@ static void frame_tick_body(void)
 #if CONFIG_MUSE_LATEST_REPLY
     if (s_reading) pose.mode = MUSE_MODE_IDLE;
 #endif
+    if (s_text_reply) pose.mode = MUSE_MODE_IDLE;
     bool render_builtin = true;
 #if MUSE_RING_BACKDROP
     bool behind = false;

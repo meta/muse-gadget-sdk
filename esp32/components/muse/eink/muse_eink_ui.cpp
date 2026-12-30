@@ -1100,7 +1100,9 @@ static void ui_task(void *arg)
                 muse_state_mode(&mode_t);
                 muse_pose_t pose = {.mode = s_face.mode, .t = now, .mode_t = mode_t,
                                     .level = s_level, .happy = muse_state_happiness(), .working = 0};
-                if (pose.mode == MUSE_MODE_SPEAKING && muse_voice_reply_waiting()) pose.mode = MUSE_MODE_IDLE;
+                if (pose.mode == MUSE_MODE_SPEAKING && (muse_voice_reply_waiting() || muse_state_reader().text_only)) {
+                    pose.mode = MUSE_MODE_IDLE;
+                }
                 muse_pixel_render(&pose);
                 render_art(s_face.answering ? s_read.px : s_canvas_px);
                 redraw = true;

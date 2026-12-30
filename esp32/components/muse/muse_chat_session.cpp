@@ -305,6 +305,7 @@ struct msg_t {
     bool inside_marker, closing_bracket;
     char tail[128];          /* its last characters, for the caption */
     bool done;
+    bool text_only;         /* paced locally, even if the decoder has moved on */
     bool emptied;            /* its final emptied it on purpose: nothing streamed after counts */
     bool given;              /* a final gave it text (a typed turn keeps that apart from len) */
     bool foreign;            /* taken for ours, it named another's request later: not this note's reply */
@@ -2640,6 +2641,9 @@ static void show_ui_reply_page(void)
             muse_state_set_mode(MUSE_MODE_SPEAKING);
         }
         if (strcmp(page, s_reply_shown) != 0) {
+            muse_reader_t reader{};
+            reader.text_only = true;
+            muse_state_set_reader(reader);
             strlcpy(s_reply_shown, page, sizeof(s_reply_shown));
             muse_state_set_caption("%s", page);
         }
@@ -3443,9 +3447,14 @@ static bool has_reply_text(void)
 
 static std::atomic<const muse_tts_provider_t *> s_tts{nullptr};
 
-#if CONFIG_MUSE_LATEST_REPLY
 extern "C" bool muse_chat_has_tts(void) { return s_tts.load() != nullptr; }
 
+extern "C" bool muse_chat_text_only(int message)
+{
+    return message >= 0 && message < s_turn.nmsgs && s_turn.msgs[message].len && s_turn.msgs[message].text_only;
+}
+
+#if CONFIG_MUSE_LATEST_REPLY
 extern "C" uint32_t muse_chat_reader_key(int message)
 {
     return message >= 0 && message < s_turn.nmsgs ? s_turn.msgs[message].reader_key : 0;
@@ -3501,6 +3510,7 @@ static void pace_shown(msg_t &m, int i)
     size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
     m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
     s_turn.silent = true;
+    m.text_only = true;
 #if CONFIG_MUSE_LATEST_REPLY
     m.reader_key = muse_review_key(s_turn.review, m.id);
 #endif
@@ -3583,6 +3593,7 @@ static void start_tts(void)
 #if CONFIG_MUSE_LATEST_REPLY
         m.reader_key = 0;
 #endif
+        m.text_only = false;
         m.tts = TTS_ACTIVE;
         s_turn.tts_msg = i;
         /* Speech is the voice session's: a typed (or on-screen) turn's reply has no
