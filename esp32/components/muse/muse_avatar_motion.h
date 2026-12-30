@@ -12,6 +12,8 @@
 #include "muse_avatar.h"
 #include "muse_pixel.h"
 #include "muse_avatar_pack.h"
+/* LVGL refresh boundaries. All strip readers keep their own references. */
+void muse_avatar_motion_refresh(bool begin);
 /* UI asks for a clip each visible home frame. Missing rigs keep the personal
  * frame; pet/speech feedback is applied to it by the UI, never another avatar. */
 void muse_avatar_motion_tick(const muse_pose_t *pose);

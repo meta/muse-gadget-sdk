@@ -169,8 +169,19 @@ void vTaskDelay(TickType_t ticks) {
        (unsigned)decoded==atomic_load(&s_frames) && !changed_at) {
         changed_at=clock_us;decoded_at_change=decoded;if(scenario==29)video_shown=true;
     }
-    if(scenario==15 && !pinned && atomic_load(&s_frames)==3)pinned=muse_avatar_motion_acquire();
+    if(scenario==15 && !pinned && atomic_load(&s_frames)==3) {
+        muse_avatar_motion_refresh(true);
+        pinned=muse_avatar_motion_acquire();
+    }
     if(scenario==15 && pinned && atomic_load(&s_frames)>=4 && atomic_load(&s_skipped)>=4) {
+        assert(pinned!=&s_frame->view);
+        const muse_avatar_image_t *strip=muse_avatar_motion_acquire();
+        assert(strip==pinned);
+        muse_avatar_release(strip);
+        muse_avatar_motion_refresh(false);
+        strip=muse_avatar_motion_acquire();
+        assert(strip==&s_frame->view);
+        muse_avatar_release(strip);
         muse_avatar_release(pinned);pinned=NULL;phase=2;released_at=clock_us;frames_at_release=atomic_load(&s_frames);
     }
     if(scenario==15 && released_at && !shown_after && atomic_load(&s_frames)>frames_at_release)shown_after=clock_us;
@@ -429,8 +440,11 @@ int main(int argc,char **argv) {
             mode=MUSE_MODE_IDLE;phase=3;start_worker();assert(!s_frame && !allocations && opens==closes);
         } else {
             atomic_store(&s_want,MUSE_CLIP_WORKING); /* retained frame bridges a new clip's warm-up */
+            muse_avatar_motion_refresh(true);
+            muse_avatar_motion_refresh(true);  /* interrupted redraw */
             held=muse_avatar_motion_acquire();assert(held);
             muse_avatar_motion_bind(NULL,NULL);assert(!muse_avatar_motion_acquire() && allocations==2);
+            muse_avatar_motion_refresh(false);
             muse_avatar_release(held);assert(!allocations); /* pinned reader outlives invalidation */
         }
     }

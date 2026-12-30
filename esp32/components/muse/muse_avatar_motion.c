@@ -66,6 +66,8 @@ static uint8_t s_source[32],s_binding[32];
 static bool s_bound;
 static unsigned s_epoch=1;
 static frame_t *s_frame;
+static frame_t *s_refresh_frame;
+static bool s_refreshing;
 static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
 static atomic_uint s_yields;
 static atomic_size_t s_held;   /* what the worker holds that a yield frees: pack, scratch, decoder */
@@ -131,10 +133,22 @@ static void publish(frame_t *f) {
     portENTER_CRITICAL(&s_guard);frame_t *old=s_frame;s_frame=f;portEXIT_CRITICAL(&s_guard);
     if(old) release_frame(&old->view);
 }
+/* A full redraw can reopen the image once per band. Pin the same revision
+ * even if a new frame arrives in between, including the no-frame case.
+ * A second start also releases a pin from an abandoned refresh. */
+void muse_avatar_motion_refresh(bool begin) {
+    portENTER_CRITICAL(&s_guard);
+    frame_t *old=s_refresh_frame;
+    s_refreshing=begin;
+    s_refresh_frame=begin ? s_frame : NULL;
+    if(s_refresh_frame) s_refresh_frame->refs++;
+    portEXIT_CRITICAL(&s_guard);
+    if(old) release_frame(&old->view);
+}
 const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
     if(!muse_avatar_personal_allowed()) return NULL;
     portENTER_CRITICAL(&s_guard);
-    frame_t *f=s_frame;
+    frame_t *f=s_refreshing ? s_refresh_frame : s_frame;
     if(!s_bound || !atomic_load(&s_enabled) || !f || f->epoch!=s_epoch) f=NULL;
     if(f) f->refs++;
     portEXIT_CRITICAL(&s_guard);return f?&f->view:NULL;
