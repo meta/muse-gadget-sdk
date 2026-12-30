@@ -32,6 +32,9 @@ static int turn_ended_calls;
 /* muse_voice's call-start mode lines (call: full duplex / call: half duplex), counted. */
 #include "esp_log.h"   /* (the fakes, before ESP_LOGI is replaced for muse_voice.c) */
 static int full_duplex_lines, half_duplex_lines;
+#if CONFIG_LV_USE_SNAPSHOT
+static int pcm_buffers, pcm_zeros, pcm_peak, first_pcm_ms, first_audible_ms;
+#endif
 static int reply_interrupts;   /* chat_reply's "reply interrupted" lines: a press took the reply */
 static void voice_logi(const char *fmt, ...)
 {
@@ -40,6 +43,12 @@ static void voice_logi(const char *fmt, ...)
     va_start(ap, fmt);
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
+#if CONFIG_LV_USE_SNAPSHOT
+    if (!strncmp(line, "live PCM ", 9)) {
+        assert(sscanf(line, "live PCM buffers=%d zero=%d peak=%d ready_to_pcm_ms=%d ready_to_audible_ms=%d",
+                      &pcm_buffers, &pcm_zeros, &pcm_peak, &first_pcm_ms, &first_audible_ms) == 5);
+    }
+#endif
     full_duplex_lines += !strncmp(line, "call: full duplex", 17);
     reply_interrupts += !strncmp(line, "reply interrupted", 17);
     half_duplex_lines += !strncmp(line, "call: half duplex", 17);
@@ -539,7 +548,7 @@ size_t muse_voice_call_read(int16_t *p,size_t n,bool *flushed) {
         return n;
     }
     if(scenario==390 && ready_event) {   /* the server's silent keepalive frames, all call long: they hold nothing */
-        for(size_t i=0;i<n;i++) p[i]=(int16_t)(i%2 ? 40 : -40);
+        for(size_t i=0;i<n;i++) p[i]=frame==35 ? 0 : (int16_t)(i%2 ? 40 : -40);
         return n;
     }
     if(scenario==94 && frame==6) snprintf(caption_after_flush,sizeof(caption_after_flush),"%s",caption);
@@ -3946,6 +3955,10 @@ int main(int argc,char **argv) {
         for(int f=1;f<120;f++) assert(ring_at[f]==(mic_at[f]>0));
         assert(scenario==393 ? mic_at[2] && ring_at[2] : mic_at[5] && ring_at[5]);   /* before Muse's reply */
         if(scenario==390) {
+#if CONFIG_LV_USE_SNAPSHOT
+            assert(pcm_buffers>40 && pcm_zeros==1 && pcm_peak==25000);
+            assert(first_pcm_ms>=0 && first_audible_ms>first_pcm_ms);
+#endif
             /* Audio with no words (10-29, 50-69), silent keepalive frames around it, over only at 75: SPEAKING
              * and the mic shut through the pause, open again once it's over and the speaker quiet. */
             assert(half_duplex_lines==1);

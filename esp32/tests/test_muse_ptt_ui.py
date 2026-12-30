@@ -169,6 +169,8 @@ class StopWatchPTT(unittest.TestCase):
                     command.append('-DCONFIG_MUSE_WAKEWORD_ENABLE=1')
                 if kind == 'voice' and realtime:
                     command.append(str(MUSE / 'muse_voice_call_core.c'))
+                    if board == 0 and not ble:
+                        command.append('-DCONFIG_LV_USE_SNAPSHOT=1')
                 hook_lib = []
                 if kind == 'voice' and (board, realtime, ble) == (1, 1, 0):
                     # The firmware's hook alone in an archive member nothing else references, after everything

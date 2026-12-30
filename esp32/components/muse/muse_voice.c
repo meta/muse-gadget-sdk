@@ -2483,6 +2483,9 @@ static void run_call(bool ptt, size_t waking_chunks)
 #if CONFIG_LV_USE_SNAPSHOT
     int64_t last_write = 0, longest_write_gap = 0;
     unsigned empty_during_speech = 0, write_errors = 0;
+    unsigned buffers = 0, zero_buffers = 0;
+    int max_peak = 0;
+    int64_t ready_at = -1, first_pcm = -1, first_audible = -1;
 #endif
     atomic_store(&s_ptt_call, ptt);
     call_view(MUSE_VOICE_VIEW_CONNECTING);
@@ -2538,6 +2541,9 @@ static void run_call(bool ptt, size_t waking_chunks)
             switch (ev) {
             case MUSE_VOICE_CALL_EV_READY:
                 c.live = true;
+#if CONFIG_LV_USE_SNAPSHOT
+                if (ready_at < 0) ready_at = esp_timer_get_time();
+#endif
                 muse_state_set_caption(ptt ? "Hold yellow to talk" : "In a call, press to hang up");
                 break;
             case MUSE_VOICE_CALL_EV_HEARD:
@@ -2687,6 +2693,21 @@ static void run_call(bool ptt, size_t waking_chunks)
             muse_vc_peak(out, n) >= MUSE_VC_AUDIBLE_PEAK) {
             reply_turn = true;   /* a reply with no words yet, or none at all, is one too */
         }
+#if CONFIG_LV_USE_SNAPSHOT
+        /* Live loop only, before speaker processing. A read returning zero
+         * samples is starvation or an idle call, never a zero-filled buffer.
+         * Silent keepalives are data too, so report audibility separately. */
+        if (n) {
+            int peak = muse_vc_peak(out, n);
+            ++buffers;
+            if (!peak) ++zero_buffers;
+            if (peak > max_peak) max_peak = peak;
+            if (ready_at >= 0 && first_pcm < 0) first_pcm = esp_timer_get_time() - ready_at;
+            if (ready_at >= 0 && first_audible < 0 && peak >= MUSE_VC_AUDIBLE_PEAK) {
+                first_audible = esp_timer_get_time() - ready_at;
+            }
+        }
+#endif
         esp_err_t written = muse_audio_write(n ? out : silence, n ? n : MUSE_AUDIO_CHUNK);
 #if CONFIG_LV_USE_SNAPSHOT
         int64_t write_at = esp_timer_get_time();
@@ -2766,6 +2787,9 @@ static void run_call(bool ptt, size_t waking_chunks)
         if (c.hung_up && now > c.give_up) break;
     }
 #if CONFIG_LV_USE_SNAPSHOT
+    ESP_LOGI(TAG, "live PCM buffers=%u zero=%u peak=%d ready_to_pcm_ms=%d ready_to_audible_ms=%d",
+             buffers, zero_buffers, max_peak, first_pcm < 0 ? -1 : (int)(first_pcm / 1000),
+             first_audible < 0 ? -1 : (int)(first_audible / 1000));
     ESP_LOGI(TAG, "playback timing: longest_write_gap_ms=%u empty_in_tail=%u write_errors=%u",
              (unsigned)(longest_write_gap / 1000), empty_during_speech, write_errors);
 #endif
