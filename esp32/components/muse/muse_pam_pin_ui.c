@@ -19,11 +19,12 @@
  *
  * Implements the muse_passcode_ui.h contract in logical 466x466 coordinates
  * (central display/touch rotation handles panel orientation):
- *   - 76 px circular avatar at centre (233, 52) with lavender ring
- *   - 4 PIN dots at centre y=114 (filled lavender / hollow / red on error)
- *   - Edge-to-edge calculator keypad (muse_pam_keypad.h):
- *       rows 1-2-3 / 4-5-6 / 7-8-9 at y=148 / 221 / 294 (68 px tall, 5 px gutters)
- *       bottom dome row y=367..466 (blank | 0 | red backspace), labels at y=388
+ *   - 100 px circular avatar at centre (233, 62) with lavender ring
+ *   - 4 PIN dots at centre y=130 (filled lavender / hollow / red on error)
+ *   - Edge-to-edge calculator keypad (muse_pam_keypad.h), 4 equal 68 px rows, 5 px gutters:
+ *       rows 1-2-3 / 4-5-6 / 7-8-9 at y=164 / 237 / 310 (ends y=378)
+ *       bottom row (blank | 0 | red backspace) at y=383..451, labels vertically centred (y=417)
+ *       15 px black bezel margin below y=451
  *   - Wait countdown overlay after 5 wrong tries + honest Forgot PIN screen
  *     leading to existing reset-pairing path only
  *
@@ -55,37 +56,35 @@
 
 static const char *TAG = "pam_pin";
 
-/* ---------- Mock v2 geometry (466x466 logical, pure black) ---------- */
+/* ---------- Geometry (466x466 logical, pure black, equal-height rows) ---------- */
 
 #define PIN_SCREEN_W      466
 #define PIN_SCREEN_H      466
 #define PIN_CX            233
 
-#define PIN_AV_PX         76
-#define PIN_AV_CY         52
-#define PIN_AV_X          (PIN_CX - PIN_AV_PX / 2)   /* 195 */
-#define PIN_AV_Y          (PIN_AV_CY - PIN_AV_PX / 2) /* 14 */
+#define PIN_AV_PX         100
+#define PIN_AV_CY         62
+#define PIN_AV_X          (PIN_CX - PIN_AV_PX / 2)   /* 183 */
+#define PIN_AV_Y          (PIN_AV_CY - PIN_AV_PX / 2) /* 12 -> bottom 112 */
 
 #define PIN_DOT_D         14
 #define PIN_DOT_PITCH     32
 #define PIN_DOTS_W        (3 * PIN_DOT_PITCH + PIN_DOT_D) /* 110 */
 #define PIN_DOTS_X        (PIN_CX - PIN_DOTS_W / 2)       /* 178 */
-#define PIN_DOTS_CY       114
-#define PIN_DOTS_Y        (PIN_DOTS_CY - PIN_DOT_D / 2)   /* 107 */
+#define PIN_DOTS_CY       130
+#define PIN_DOTS_Y        (PIN_DOTS_CY - PIN_DOT_D / 2)   /* 123 -> bottom 137 */
 
-#define PIN_PROMPT_Y      125
-#define PIN_PROMPT_H      18
+#define PIN_PROMPT_Y      141
+#define PIN_PROMPT_H      18                              /* ends 159 */
 
 #define PIN_KP_GAP        5
-#define PIN_KP_TOP_Y      148
+#define PIN_KP_TOP_Y      164
 #define PIN_KP_ROW_H      68
-#define PIN_KP_TOP_H      (3 * PIN_KP_ROW_H + 2 * PIN_KP_GAP) /* 214 -> ends y=362 */
+#define PIN_KP_TOP_H      (3 * PIN_KP_ROW_H + 2 * PIN_KP_GAP) /* 214 -> ends y=378 */
 
-#define PIN_KP_BOT_Y      (PIN_KP_TOP_Y + PIN_KP_TOP_H + PIN_KP_GAP) /* 367 */
-#define PIN_KP_BOT_H      (PIN_SCREEN_H - PIN_KP_BOT_Y)              /* 99 -> ends y=466 */
-#define PIN_KP_BOT_LBL_Y  388
-#define PIN_KP_BOT_OFS_Y  (PIN_KP_BOT_LBL_Y - (PIN_KP_BOT_Y + PIN_KP_BOT_H / 2)) /* -28 */
-#define PIN_KP_DEL_OFS_X  -14
+#define PIN_KP_BOT_Y      (PIN_KP_TOP_Y + PIN_KP_TOP_H + PIN_KP_GAP) /* 383 */
+#define PIN_KP_BOT_H      PIN_KP_ROW_H                               /* 68 -> ends y=451, 15 px black below */
+#define PIN_KP_DEL_OFS_X  -38                                        /* cell centre 390 -> 352, glyph right 364.5 clears circle at every glyph row */
 
 /* ---------- Palette ---------- */
 
@@ -138,7 +137,7 @@ static lv_obj_t *s_wait_lbl;
 static lv_obj_t *s_forgot_box;
 static lv_obj_t *s_reset_lbl;
 
-/* Static 76x76 RGB565 snapshot of the personal avatar while lock screen is visible. */
+/* Static 100x100 RGB565 snapshot of the personal avatar while lock screen is visible. */
 static uint16_t *s_av_buf;
 static lv_image_dsc_t s_av_dsc;
 
@@ -167,7 +166,7 @@ static void wipe(void *p, size_t n)
 static uint32_t now_ms(void) { return lv_tick_get(); }
 static uint32_t since(uint32_t t) { return lv_tick_elaps(t); }
 
-/* ---------- Avatar snapshot (11.3 KiB PSRAM, freed when unlocked) ---------- */
+/* ---------- Avatar snapshot (19.5 KiB PSRAM, freed when unlocked) ---------- */
 
 static void avatar_free(void)
 {
@@ -245,7 +244,7 @@ static const char *default_prompt(void)
         return "Confirm PIN";
     case P_UNLOCK:
     default:
-        return ""; /* clean mock v2: avatar + dots + keypad only */
+        return ""; /* clean unlock screen: avatar + dots + keypad only */
     }
 }
 
@@ -621,7 +620,7 @@ void muse_passcode_ui_build(void)
     lv_obj_remove_flag(s_screen, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     lv_obj_add_flag(s_screen, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
 
-    /* Tiny 76 px circular avatar at centre (233, 52) with lavender ring. */
+    /* 100 px circular avatar at centre (233, 62) with lavender ring. */
     s_av_wrap = lv_obj_create(s_screen);
     lv_obj_remove_style_all(s_av_wrap);
     lv_obj_set_pos(s_av_wrap, PIN_AV_X, PIN_AV_Y);
@@ -640,8 +639,8 @@ void muse_passcode_ui_build(void)
         lv_image_set_src(s_av_fallback, lock_dsc);
         lv_obj_set_style_image_recolor(s_av_fallback, lv_color_hex(PIN_COLOR_ACCENT), 0);
         lv_obj_set_style_image_recolor_opa(s_av_fallback, LV_OPA_COVER, 0);
-        lv_image_set_scale(s_av_fallback, (uint32_t)((256 * 34) / 54));
-        lv_obj_set_size(s_av_fallback, 34, 34);
+        lv_image_set_scale(s_av_fallback, (uint32_t)((256 * 44) / 54));
+        lv_obj_set_size(s_av_fallback, 44, 44);
         lv_obj_center(s_av_fallback);
         lv_obj_remove_flag(s_av_fallback, LV_OBJ_FLAG_CLICKABLE);
     } else {
@@ -658,7 +657,7 @@ void muse_passcode_ui_build(void)
     lv_obj_add_flag(s_av_img, LV_OBJ_FLAG_HIDDEN);
     lv_obj_remove_flag(s_av_img, LV_OBJ_FLAG_CLICKABLE);
 
-    /* 4 PIN dots centred at y=114. */
+    /* 4 PIN dots centred at y=130. */
     s_dots_box = lv_obj_create(s_screen);
     lv_obj_remove_style_all(s_dots_box);
     lv_obj_set_pos(s_dots_box, PIN_DOTS_X, PIN_DOTS_Y);
@@ -711,14 +710,14 @@ void muse_passcode_ui_build(void)
                                       TOP_MAP, &TOP_CTX, on_kp_top_key);
     lv_obj_remove_flag(s_kp_top, LV_OBJ_FLAG_GESTURE_BUBBLE);
 
-    /* Bottom dome row: y=367..466 (blank | 0 | red backspace), labels centred at y=388. */
+    /* Bottom row: equal 68 px height, y=383..451 (blank | 0 | red backspace), labels centred at y=417. */
     static const char *const BOT_MAP[] = {
         " ", "0", LV_SYMBOL_BACKSPACE, ""
     };
     static const muse_pam_kp_style_t BOT_STYLES[3] = {
         { MUSE_PAM_KP_COLOR_BG,  MUSE_PAM_KP_COLOR_BG,     &lv_font_montserrat_20, 0, 0 },
-        { MUSE_PAM_KP_COLOR_KEY, MUSE_PAM_KP_COLOR_TEXT,   &lv_font_montserrat_28, 0, PIN_KP_BOT_OFS_Y },
-        { MUSE_PAM_KP_COLOR_KEY, MUSE_PAM_KP_COLOR_DANGER, &lv_font_montserrat_20, PIN_KP_DEL_OFS_X, PIN_KP_BOT_OFS_Y },
+        { MUSE_PAM_KP_COLOR_KEY, MUSE_PAM_KP_COLOR_TEXT,   &lv_font_montserrat_28, 0, 0 },
+        { MUSE_PAM_KP_COLOR_KEY, MUSE_PAM_KP_COLOR_DANGER, &lv_font_montserrat_20, PIN_KP_DEL_OFS_X, 0 },
     };
     static const muse_pam_kp_ctx_t BOT_CTX = { .count = 3, .styles = BOT_STYLES };
     s_kp_bot = muse_pam_keypad_create(s_screen, 0, PIN_KP_BOT_Y,

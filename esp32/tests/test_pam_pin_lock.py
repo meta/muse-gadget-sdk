@@ -282,15 +282,58 @@ int main(void)
         self.assertIn('list(APPEND srcs "muse_pam_pin_ui.c")', cmake)
         self.assertIn('list(APPEND srcs "muse_pam_keypad.c")', cmake)
 
-        # Lock screen mock v2 geometry + shared keypad usage
+        # Lock screen equal-height row geometry + shared keypad usage
         pin_ui = (MUSE / "muse_pam_pin_ui.c").read_text()
-        self.assertIn("PIN_AV_PX         76", pin_ui)
-        self.assertIn("PIN_AV_CY         52", pin_ui)
-        self.assertIn("PIN_DOTS_CY       114", pin_ui)
-        self.assertIn("PIN_KP_TOP_Y      148", pin_ui)
+        self.assertIn("PIN_AV_PX         100", pin_ui)
+        self.assertIn("PIN_AV_CY         62", pin_ui)
+        self.assertIn("PIN_DOTS_CY       130", pin_ui)
+        self.assertIn("PIN_PROMPT_Y      141", pin_ui)
+        self.assertIn("PIN_KP_TOP_Y      164", pin_ui)
         self.assertIn("PIN_KP_ROW_H      68", pin_ui)
         self.assertIn("PIN_KP_GAP        5", pin_ui)
-        self.assertIn("PIN_KP_BOT_LBL_Y  388", pin_ui)
+        self.assertIn("PIN_KP_DEL_OFS_X  -38", pin_ui)
+        self.assertIn("(256 * 44) / 54", pin_ui)
+        self.assertIn("lv_obj_set_size(s_av_fallback, 44, 44);", pin_ui)
+
+        # Invariant: bottom row matches PIN_KP_ROW_H with zero vertical label offset (no stretched dome row)
+        self.assertRegex(pin_ui, r"#define\s+PIN_KP_BOT_H\s+PIN_KP_ROW_H\b")
+        self.assertNotIn("PIN_KP_BOT_LBL_Y", pin_ui)
+        self.assertNotIn("PIN_KP_BOT_OFS_Y", pin_ui)
+        self.assertNotRegex(pin_ui.lower(), r"dome row|mock v2")
+        bot_styles = re.search(r"BOT_STYLES\[3\]\s*=\s*\{(.*?)\};", pin_ui, re.S)
+        self.assertIsNotNone(bot_styles)
+        for row_match in re.finditer(r"\{[^}]*,\s*([^,\s}]+)\s*\}", bot_styles.group(1)):
+            self.assertEqual(row_match.group(1), "0", "bottom row labels must stay vertically centred")
+
+        # Numeric layout invariants derived from header #defines
+        def _def_int(name: str) -> int:
+            m = re.search(rf"#define\s+{name}\s+(-?\d+)\b", pin_ui)
+            self.assertIsNotNone(m, f"missing #define {name}")
+            return int(m.group(1))
+
+        screen_h = _def_int("PIN_SCREEN_H")
+        av_px = _def_int("PIN_AV_PX")
+        av_cy = _def_int("PIN_AV_CY")
+        dots_d = _def_int("PIN_DOT_D")
+        dots_cy = _def_int("PIN_DOTS_CY")
+        prompt_y = _def_int("PIN_PROMPT_Y")
+        prompt_h = _def_int("PIN_PROMPT_H")
+        kp_top_y = _def_int("PIN_KP_TOP_Y")
+        kp_row_h = _def_int("PIN_KP_ROW_H")
+        kp_gap = _def_int("PIN_KP_GAP")
+        kp_top_h = 3 * kp_row_h + 2 * kp_gap
+        kp_bot_y = kp_top_y + kp_top_h + kp_gap
+        kp_bot_end = kp_bot_y + kp_row_h
+        self.assertGreaterEqual(av_cy - av_px // 2, 0)
+        self.assertLessEqual(av_cy + av_px // 2, dots_cy - dots_d // 2)
+        self.assertLessEqual(dots_cy + dots_d // 2, prompt_y)
+        self.assertLessEqual(prompt_y + prompt_h, kp_top_y)
+        self.assertLessEqual(kp_bot_end, screen_h)
+        # All 4 rows equal height: top matrix / 3 rows == bottom matrix / 1 row
+        self.assertEqual((kp_top_h - 2 * kp_gap) // 3, kp_row_h)
+        self.assertEqual((kp_top_h - 2 * kp_gap) % 3, 0)
+        self.assertEqual(kp_bot_end - kp_bot_y, kp_row_h)
+
         self.assertIn("muse_pam_keypad_create", pin_ui)
         self.assertIn("Resetting pairing erases Wi-Fi, pairing, and PIN.", pin_ui)
         # Never logs PIN / salt / hash
