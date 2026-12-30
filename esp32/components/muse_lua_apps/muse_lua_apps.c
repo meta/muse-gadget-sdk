@@ -8,6 +8,7 @@
  * is capped PSRAM; each callback runs under an instruction hook.
  */
 #include <ctype.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -241,7 +242,9 @@ static bool call_lua(const char *fn, int nargs, const int *args, int hook)
 }
 
 /* ---- gadget table helpers ---- */
-static int li(lua_State *L, int i) { return (int)luaL_checkinteger(L, i); }
+/* Integer arguments accept floats and floor them: games naturally
+ * compute coordinates as floats, and erroring on 12.5 helps nobody. */
+static int li(lua_State *L, int i) { return (int)floor(luaL_checknumber(L, i)); }
 static int ret_i(lua_State *L, int v) { lua_pushinteger(L, v); return 1; }
 
 static object_t *obj_at(int handle)
