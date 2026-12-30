@@ -121,6 +121,18 @@ int main(int argc, char **argv)
     fail_display_alloc = false;
     open_latest();
     assert(!strcmp(lv_label_get_text(s_label), "No reply yet"));
+    /* The page snap is faster. A scroll inside the reply is independent,
+     * including when that event bubbles through the tileview. */
+    lv_anim_t snap;
+    lv_anim_init(&snap);
+    lv_anim_set_duration(&snap, 333);
+    lv_obj_add_flag(s_scroll, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_send_event(s_scroll, LV_EVENT_SCROLL_BEGIN, &snap);
+    lv_obj_remove_flag(s_scroll, LV_OBJ_FLAG_EVENT_BUBBLE);
+    assert(snap.duration == 333);
+    lv_obj_send_event(s_tv, LV_EVENT_SCROLL_BEGIN, NULL);
+    lv_obj_send_event(s_tv, LV_EVENT_SCROLL_BEGIN, &snap);
+    assert((uint32_t)snap.duration == lv_anim_speed_clamped(s_w * 3, 100, 154));
     assert(lv_obj_has_flag(s_new, LV_OBJ_FLAG_HIDDEN));
     muse_ui_show_face();
     lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);

@@ -223,6 +223,21 @@ static void update_tileview_swipe(void)
     }
 }
 
+/* LVGL sends SCROLL_BEGIN with no animation when the finger takes over,
+ * then with the snap animation on release. Only the page container uses
+ * this timing. A list inside a tile keeps LVGL's scrolling behaviour. */
+static void tile_scroll_begin_cb(lv_event_t *e)
+{
+    if (lv_event_get_target(e) != s_tv) return;
+    lv_anim_t *snap = lv_event_get_scroll_anim(e);
+    if (snap) {
+        lv_anim_set_duration(snap, lv_anim_speed_clamped(s_w * 3, 100, 154));
+    } else if (lv_indev_active()) {
+        /* Schedule the first drag frame without forcing a nested refresh. */
+        lv_timer_ready(lv_display_get_refr_timer(lv_obj_get_display(s_tv)));
+    }
+}
+
 static void tile_changed_cb(lv_event_t *e)
 {
     lv_obj_t *tv = lv_event_get_target(e);
@@ -2843,6 +2858,7 @@ static void build_screen(void)
         s_settings = lv_tileview_add_tile(s_tv, s_home ? 2 : 1, 0, LV_DIR_LEFT);
 #endif
         lv_obj_add_event_cb(s_tv, tile_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+        if (!muse_board->epaper) lv_obj_add_event_cb(s_tv, tile_scroll_begin_cb, LV_EVENT_SCROLL_BEGIN, NULL);
         face = s_face;
         if (left_pages) {
             lv_obj_update_layout(s_tv);
