@@ -5321,6 +5321,9 @@ static void frame_tick_body(void)
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
+    /* Poll actual scroll state so a lost release cannot latch a pause.
+     * Only the movie worker yields. Touch and call controls stay live. */
+    muse_avatar_motion_swiping(s_volume_swiping || (s_tv && lv_obj_is_scrolling(s_tv)));
     muse_avatar_motion_tick(&pose);
 #endif
     const muse_avatar_image_t *personal = display_personal_avatar();

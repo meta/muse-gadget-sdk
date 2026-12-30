@@ -74,6 +74,10 @@ static atomic_int s_want=-1;
 static atomic_uint s_preview;
 static atomic_int_fast64_t s_preview_until;
 static atomic_int_fast64_t s_last_ui;
+static atomic_bool s_swiping;
+void muse_avatar_motion_swiping(bool active) {
+    atomic_store(&s_swiping,active);
+}
 static atomic_uint s_ui_frames;
 static atomic_int_fast64_t s_retry_after;
 static uint32_t s_seen_revision;
@@ -292,7 +296,7 @@ static void run(void *arg) {
         int64_t now=esp_timer_get_time();
         muse_mode_t mode=muse_state_mode(NULL);
         bool in_call_playback=call_playback(mode);
-        bool paused=muse_state_asleep() || now-atomic_load(&s_last_ui)>200000 || want<0 ||
+        bool paused=atomic_load(&s_swiping) || muse_state_asleep() || now-atomic_load(&s_last_ui)>200000 || want<0 ||
                     ((mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING) && !in_call_playback) ||
                     mode==MUSE_MODE_OFF || atomic_load(&s_installing);
         if(paused) {
@@ -350,7 +354,7 @@ static void run(void *arg) {
              * clip change, a view hiding the avatar (its ticks stop). A video view opening stops the worker
              * here, as the pause path does, so its pack and decoder are free before the video needs the room. */
             while(esp_timer_get_time()<next_decode && current(epoch) && atomic_load(&s_want)==clip &&
-                  !atomic_load(&s_yields) && !video_open() && esp_timer_get_time()-atomic_load(&s_last_ui)<=200000 &&
+                  !atomic_load(&s_yields) && !atomic_load(&s_swiping) && !video_open() && esp_timer_get_time()-atomic_load(&s_last_ui)<=200000 &&
                   call_playback(muse_state_mode(NULL)))
                 vTaskDelay(pdMS_TO_TICKS(2));
             if(video_open()) {idle_stop=true;break;}
@@ -436,6 +440,7 @@ bool muse_avatar_motion_preview(unsigned clip) {
 }
 void muse_avatar_motion_tick(const muse_pose_t *pose) {
     if(!atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) {atomic_store(&s_want,-1);return;}
+    if(atomic_load(&s_swiping))return;
     unsigned coverage=atomic_load(&s_coverage);
     int clip=pose->mode==MUSE_MODE_BOOT && (coverage&(1u<<MUSE_CLIP_WAKING))?MUSE_CLIP_WAKING:
         pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;

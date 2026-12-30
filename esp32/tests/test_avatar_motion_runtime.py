@@ -207,7 +207,12 @@ void vTaskDelay(TickType_t ticks) {
          * pack and decoder are still loaded, so a working turn starts at once. */
         if(scenario==7 && clock_us-pause_start>10000000) {assert(atomic_load(&s_loaded)>0 && opens==1);mode=MUSE_MODE_IDLE;phase=3;}
     }
-    if(scenario==30 && changed_at)atomic_store(&s_last_ui,changed_at-201000);   /* hidden from the change on */
+    if(scenario==0) {
+        /* A visible tile during drag and snap. Keep the frame, then resume. */
+        muse_avatar_motion_swiping(phase==1);
+        atomic_store(&s_last_ui,clock_us);
+    }
+    else if(scenario==30 && changed_at)atomic_store(&s_last_ui,changed_at-201000);   /* hidden from the change on */
     else if(phase!=1 || scenario==2 || scenario==3 || scenario==4 || scenario==6 || scenario==7 || scenario==8 || scenario==9 || scenario==10 || YIELDS || (scenario>=12 && scenario!=19 && scenario!=22))atomic_store(&s_last_ui,clock_us);
     else atomic_store(&s_last_ui,clock_us-201000);
     if(atomic_load(&s_frames)>=6 && (scenario==0 || scenario==2 || scenario==6 || scenario==8 || scenario==9 || phase>=3))selected=MUSE_AVATAR_BUILTIN;

@@ -30,6 +30,7 @@ static muse_avatar_image_t moving={.data={pixels,4,4},.revision=0x80000001,.rele
 void muse_avatar_motion_tick(const muse_pose_t *pose) {
     (void)pose;motion_ticks++;
 }
+void muse_avatar_motion_swiping(bool active) { (void)active; }
 const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
     if(selected!=MUSE_AVATAR_PERSONAL || motion_missing) return NULL;
     refs++;return &moving;
