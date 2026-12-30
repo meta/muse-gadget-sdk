@@ -956,12 +956,18 @@ bool muse_vc_talk_frame(muse_vc_talk_t *t, float frame_db, int64_t now_us, bool 
     if (learning) {
         if (frame_db > -90.0f && frame_db < t->floor_db) t->floor_db = frame_db;
         if (loud) {
+            if (frame_db > t->ambient_db) {
+                t->ambient_db = frame_db;
+                t->ambient_valid = true;   /* fan/wind baseline while the canceller converges */
+            }
             t->learn_sum += frame_db - play;
             t->learn_n++;
             t->coupled = true;
             t->coupling_db = (float)(t->learn_sum / t->learn_n) + MUSE_VC_TALK_COUPLE_PAD_DB;
         }
         t->over_hist = 0;
+        t->barge_hist = 0;
+        t->barge_ready = false;
         return false;
     }
     float echo = loud && t->coupled ? play + t->coupling_db : -100.0f;
@@ -991,6 +997,17 @@ bool muse_vc_talk_frame(muse_vc_talk_t *t, float frame_db, int64_t now_us, bool 
         }
     }
     bool pass = t->full;
+    bool barge_over = frame_db >= MUSE_VC_TALK_BARGE_MIN_DB && frame_db >= pred + MUSE_VC_TALK_BARGE_OVER_DB &&
+                      (t->coupled || !loud);
+    if (t->ambient_valid && frame_db < t->ambient_db + MUSE_VC_TALK_AMBIENT_MARGIN_DB) {
+        barge_over = false;
+    }
+    t->barge_hist = ((t->barge_hist << 1) | (barge_over ? 1u : 0u)) & 0xfffu;
+    t->barge_ready = __builtin_popcount(t->barge_hist) >= MUSE_VC_TALK_BARGE_ON_FRAMES;
+    if (loud && !barge_over && frame_db > t->ambient_db && frame_db < pred + MUSE_VC_TALK_BARGE_OVER_DB) {
+        t->ambient_db += frame_db - t->ambient_db > 0.02f ? 0.02f : frame_db - t->ambient_db;
+        t->ambient_valid = true;
+    }
     t->st_frames++;
     t->st_passed += pass;
     t->st_mic += frame_db;
@@ -999,10 +1016,22 @@ bool muse_vc_talk_frame(muse_vc_talk_t *t, float frame_db, int64_t now_us, bool 
     return pass;
 }
 
+bool muse_vc_talk_barge_ready(const muse_vc_talk_t *t)
+{
+    return t->barge_ready;
+}
+
+float muse_vc_talk_ambient_db(const muse_vc_talk_t *t)
+{
+    return t->ambient_valid ? t->ambient_db : -100.0f;
+}
+
 void muse_vc_talk_quiet(muse_vc_talk_t *t)
 {
     t->full = false;
     t->over_hist = 0;
+    t->barge_hist = 0;
+    t->barge_ready = false;
 }
 
 void muse_vc_talk_barge(muse_vc_talk_t *t, int64_t now_us)

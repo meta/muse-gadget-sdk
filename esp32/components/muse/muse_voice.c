@@ -3394,16 +3394,18 @@ static void aec_reply_log_and_reset(aec_reply_t *r, muse_vc_talk_t *talk, bool k
         bool have_talk = muse_vc_talk_stats_take(talk, &fr, &pa, &mic_db, &pred_db, &over_db, &coup_db);
         float c_min = r->clean_frames ? r->clean_min_db : -100.0f;
         float c_max = r->clean_frames ? r->clean_max_db : -100.0f;
+        float ambient_db = talk ? muse_vc_talk_ambient_db(talk) : -100.0f;
         if (r->barge_ms >= 0) {
             ESP_LOGI(TAG, "call: aec reply: frames=%d passed=%d mic=%.1f pred=%.1f over_max=%.1f coupling=%.1f "
-                     "clean=%.1f..%.1f (%d) barge=yes+%lldms",
+                     "ambient=%.1f clean=%.1f..%.1f (%d) barge=yes+%lldms",
                      have_talk ? fr : 0, have_talk ? pa : 0, (double)mic_db, (double)pred_db, (double)over_db,
-                     (double)coup_db, (double)c_min, (double)c_max, r->clean_frames, (long long)r->barge_ms);
+                     (double)coup_db, (double)ambient_db, (double)c_min, (double)c_max, r->clean_frames,
+                     (long long)r->barge_ms);
         } else {
             ESP_LOGI(TAG, "call: aec reply: frames=%d passed=%d mic=%.1f pred=%.1f over_max=%.1f coupling=%.1f "
-                     "clean=%.1f..%.1f (%d) barge=no",
+                     "ambient=%.1f clean=%.1f..%.1f (%d) barge=no",
                      have_talk ? fr : 0, have_talk ? pa : 0, (double)mic_db, (double)pred_db, (double)over_db,
-                     (double)coup_db, (double)c_min, (double)c_max, r->clean_frames);
+                     (double)coup_db, (double)ambient_db, (double)c_min, (double)c_max, r->clean_frames);
         }
     }
     r->active = false;
@@ -3591,9 +3593,9 @@ static void run_call(bool ptt, size_t waking_chunks)
              * converge window. Do not duck s_chunk here: muse_aec_feed needs untouched raw mic audio. Once triggered,
              * latch until the reply ends / gate goes quiet / a new reply starts. */
             if (!aec_reply.barged) {
-                bool talker = muse_vc_talk_frame(&c.talk, muse_audio_dbfs(s_chunk, MUSE_AUDIO_CHUNK), now,
-                                                 !muse_vc_gate_mic_open(&c.gate, now));
-                if (talker && c.live && !c.hung_up && !c.server_hold) {
+                (void)muse_vc_talk_frame(&c.talk, muse_audio_dbfs(s_chunk, MUSE_AUDIO_CHUNK), now,
+                                         !muse_vc_gate_mic_open(&c.gate, now));
+                if (muse_vc_talk_barge_ready(&c.talk) && c.live && !c.hung_up && !c.server_hold) {
                     aec_reply.barged = true;
                     aec_reply.barge_ms = (now - aec_reply.start_us) / 1000;
                     caption_until = 0;

@@ -261,6 +261,12 @@ bool muse_vc_gate_audible(const muse_vc_gate_t *g, int64_t now_us);
 #define MUSE_VC_TALK_OFF_US 1000000
 #define MUSE_VC_TALK_MIN_US 500000
 #define MUSE_VC_TALK_PLAY_N 12   /* 240 ms of 20 ms speaker frames */
+/* Software-AEC local barge-in only (tap-to-interrupt is the deliberate path): stricter than the duplex duck
+ * gate so steady fan/wind above learned echo does not cancel replies; normal voice near the puck still clears. */
+#define MUSE_VC_TALK_BARGE_OVER_DB 12.0f   /* margin above predicted echo+floor; fan/wind typically <10 dB over echo */
+#define MUSE_VC_TALK_BARGE_MIN_DB -35.0f   /* absolute near-end floor (~normal voice at the puck; rejects quiet broadband) */
+#define MUSE_VC_TALK_BARGE_ON_FRAMES 10    /* of the last 12 judged frames (~200 ms sustained) */
+#define MUSE_VC_TALK_AMBIENT_MARGIN_DB 8.0f /* must exceed ambient learned during the converge window */
 typedef struct {
     bool init, coupled;
     float floor_db, coupling_db;
@@ -271,6 +277,10 @@ typedef struct {
     int64_t full_since_us, last_over_us;
     float play_pw[MUSE_VC_TALK_PLAY_N];   /* each speaker frame's mean power (full scale 1) */
     unsigned play_i;
+    float ambient_db;    /* loudest mic dBFS while Muse is loud during the converge/teach window */
+    bool ambient_valid;
+    unsigned barge_hist; /* last frames' stricter barge-over, newest in bit 0 */
+    bool barge_ready;    /* sustained local talker for software-AEC barge-in */
     /* what the gate saw since the last muse_vc_talk_stats_take (for the log) */
     int st_frames, st_passed;
     double st_mic, st_pred;
@@ -286,6 +296,9 @@ void muse_vc_talk_barge(muse_vc_talk_t *t, int64_t now_us);
 /* One mic frame's rms dBFS while Muse is audible: true while it passes (a talker), false while attenuated. learning:
  * the gate still holds the mic (the call's first reply): the frame only teaches the floor and the coupling. */
 bool muse_vc_talk_frame(muse_vc_talk_t *t, float frame_db, int64_t now_us, bool learning);
+/* True after MUSE_VC_TALK_BARGE_ON_FRAMES of the last 12 frames cleared the stricter barge thresholds (software AEC). */
+bool muse_vc_talk_barge_ready(const muse_vc_talk_t *t);
+float muse_vc_talk_ambient_db(const muse_vc_talk_t *t);
 /* Frames judged since the last take, how many passed, the mean mic and predicted levels, the most a frame stood over
  * the prediction; resets them. False when no frame was judged. */
 bool muse_vc_talk_stats_take(muse_vc_talk_t *t, int *frames, int *passed, float *mic_db, float *pred_db, float *over_max_db,

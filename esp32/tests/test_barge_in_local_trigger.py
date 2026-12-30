@@ -195,6 +195,11 @@ static void scenario_step(void)
         s_speaker_on = false;
         if (s_frame >= 10 && s_frame < 120) s_play_amp_now = 10000;
         if (s_frame >= 16 && s_frame < 120) s_mic_amp_now = 3200;
+    } else if (s_scenario == 8) {
+        /* Steady fan/wind-class broadband (~-38.3 dBFS) over a long reply: never barge. */
+        if (s_frame >= 10 && s_frame < 250) s_play_amp_now = 10000;
+        if (s_frame >= 16 && s_frame < 70) s_mic_amp_now = 160;    /* speaker echo while the gate teaches */
+        else if (s_frame >= 70 && s_frame < 250) s_mic_amp_now = 400;
     }
 }
 
@@ -558,6 +563,7 @@ int main(int argc, char **argv)
     if (s_scenario == 1) s_max_frames = 250;
     if (s_scenario == 2) s_max_frames = 180;
     if (s_scenario == 7) s_max_frames = 150;
+    if (s_scenario == 8) s_max_frames = 280;
 
     /* Run hands-free (or PTT in scenario 6). */
     run_call(s_scenario == 6, 0);
@@ -607,6 +613,12 @@ int main(int argc, char **argv)
         assert(full_duplex_lines == 1);
         assert(s_barge_calls == 0);
         assert(aec_reply_lines == 0);
+    } else if (s_scenario == 8) {
+        assert(full_duplex_lines == 1 && half_duplex_lines == 0);
+        assert(s_barge_calls == 0);
+        assert(s_mic_feed_mismatch == 0);
+        assert(aec_reply_lines == 1);
+        assert(strstr(aec_reply_logs[0], "barge=no") != NULL);
     }
     return 0;
 }
@@ -674,6 +686,9 @@ class BargeInLocalTrigger(unittest.TestCase):
 
     def test_muted_speaker_does_not_trigger(self):
         subprocess.run([str(self.binary), '7'], check=True)
+
+    def test_steady_fan_wind_noise_over_playback_does_not_barge(self):
+        subprocess.run([str(self.binary), '8'], check=True)
 
 
 if __name__ == '__main__':

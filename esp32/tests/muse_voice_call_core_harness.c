@@ -883,6 +883,33 @@ static void unit_talk(void)
     assert(!muse_vc_talk_frame(&t, -72.0f, now, false));
 }
 
+/* Software-AEC barge thresholds: fan/wind steady ~-38 dBFS over playback must not
+ * arm; normal talker ~-26 dBFS (+12 dB over prediction) does within ~200 ms. */
+static void unit_talk_barge(void)
+{
+    muse_vc_talk_t t;
+    muse_vc_talk_reset(&t);
+    int64_t now = 0;
+    t.coupled = true;
+    t.coupling_db = -36.0f;
+    t.init = true;
+    t.floor_db = -72.0f;
+    t.ambient_valid = true;
+    t.ambient_db = -38.0f;   /* learned fan baseline during converge */
+    for (int f = 0; f < 200; f++, now += 20000) {
+        (void)muse_vc_talk_frame(&t, -38.0f, now, false);
+        muse_vc_talk_play(&t, -10.0f);
+        assert(!muse_vc_talk_barge_ready(&t));
+    }
+    for (int f = 0; f < 30; f++, now += 20000) {
+        (void)muse_vc_talk_frame(&t, -26.0f, now, false);
+        muse_vc_talk_play(&t, -10.0f);
+        if (muse_vc_talk_barge_ready(&t)) break;
+        if (f == 29) assert(!"normal-voice barge should have armed");
+    }
+    assert(muse_vc_talk_barge_ready(&t));
+}
+
 static int lines_seen;
 static size_t lines_last;
 static void count_line(void *ctx, const char *line, size_t len)
@@ -952,6 +979,7 @@ int main(int argc, char **argv)
     if (!strcmp(m, "unit")) {
         unit_lifecycle();
         unit_talk();
+        unit_talk_barge();
         unit_gate();
         unit_lines();
         unit_misc();
