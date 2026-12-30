@@ -15,9 +15,10 @@
 """LVGL 9.6.0 keeps its compressed-font decoder's state in one global, so two
 glyphs decoded at once (two software draw units, the subtitle band) corrupt
 each other. The build compiles a copy of lv_font_fmt_txt.c with upstream's fix
-for it, lvgl/lvgl#10976, and #10835's (cmake/lvgl_font_fix.cmake), in the
-firmware's LVGL and the simulator's; tests/test_cjk_noto_compressed.py decodes
-with the copy on two threads at once.
+for it, lvgl/lvgl#10976, #10835's, and a check that the decoder got its line
+buffers (cmake/lvgl_font_fix.cmake), in the firmware's LVGL and the
+simulator's; tests/test_cjk_noto_compressed.py decodes with the copy on two
+threads at once and with an allocator that fails.
 
 This runs the build's own functions (`cmake -P`) on LVGL 9.6.0's file
 (tests/vectors/lvgl/font_fmt_txt_9.6.0.c, verbatim after LVGL's notice) in an
@@ -110,6 +111,10 @@ class LvglFontFix(unittest.TestCase):
         self.assertEqual(fixed.count("decompress_line(&rle, "), 3)
         # And no second byte for bits that end on the first one.
         self.assertTrue("    if(bit_pos + len > 8) {\n" in fixed)
+        # No line buffers, no glyph: nothing written, and no bitmap for LVGL to draw.
+        self.assertTrue("    if(line_buf1 == NULL || (prefilter && line_buf2 == NULL)) {\n" in fixed)
+        self.assertTrue("        if(!decoded) return NULL;\n" in fixed)
+        self.assertEqual(fixed.count("static bool decompress("), 2)
 
     def test_another_lvgl_version_stops_the_build(self) -> None:
         for version in [(9, 6, 1), (9, 7, 0), (10, 0, 0), (9, 5, 0)]:

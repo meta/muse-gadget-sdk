@@ -37,6 +37,11 @@
 # get_bits() reads a second byte only when the bits run into it, not when they
 # end on the first byte's last bit, which read one byte past a glyph's data
 # (past the whole bitmap at the last glyph). The decoded pixels are the same.
+# And one of ours, which upstream's master doesn't have: decompress() wrote
+# through its two line buffers without checking lv_malloc() gave them, so a
+# glyph decoded with no memory left for them (the subtitle band decodes the
+# words a phone sends) was a NULL write. Now it writes nothing and the glyph
+# has no bitmap: LVGL draws none, as for any glyph whose bitmap it can't get.
 #
 # Only lvgl__lvgl, the lvgl/lvgl component, gets the fixed copy:
 # cmake/lvgl_component.cmake stops a build whose LVGL is in another component.
@@ -47,11 +52,11 @@
 # re-derive the edits and the hash. tests/test_lvgl_font_fix.py runs the edits
 # on 9.6.0's file (tests/vectors/lvgl/font_fmt_txt_9.6.0.c), and
 # tests/test_cjk_noto_compressed.py decodes the Noto font with the copy on two
-# threads at once.
+# threads at once, and with an allocator that fails.
 
 set(MUSE_LVGL_FONT_FIX_VERSION "9.6.0")
 # sha256 of the fixed copy: 9.6.0's lv_font_fmt_txt.c with the edits below.
-set(MUSE_LVGL_FONT_FIX_SHA256 "16f77e365137dbe078177605fa9d5a0c021000aea32c74fec0495fdda993df64")
+set(MUSE_LVGL_FONT_FIX_SHA256 "c5244a0a04877f251e120a81aecaa4b11e99793ffac79e07451d3438e4b184ff")
 # The file the fixed copy is compiled for, from the root of LVGL's tree.
 set(MUSE_LVGL_FONT_FIX_SOURCE src/font/fmt_txt/lv_font_fmt_txt.c)
 set(MUSE_LVGL_FONT_FIX_FILE "${CMAKE_CURRENT_LIST_FILE}")
@@ -160,6 +165,67 @@ static inline uint8_t rle_next(lv_font_fmt_rle_t * rle)
 ]=])
     # #10835: no second byte for bits that end on the first byte's last bit.
     muse_lvgl_font_fix_edit(code 1 "    if(bit_pos + len >= 8) {\n" "    if(bit_pos + len > 8) {\n")
+    # Ours (upstream's master still has it): decompress() wrote a glyph's rows through its two line
+    # buffers without checking lv_malloc() got them, so no memory for them was a NULL write. Now it
+    # writes nothing and the glyph has no bitmap: LVGL draws none, as for any glyph whose bitmap it
+    # can't get ("Couldn't get the bitmap of a glyph"), and the subtitle band skips it.
+    muse_lvgl_font_fix_edit(code 1
+        "    static void decompress(const uint8_t * in, uint8_t * out, int32_t w, int32_t h, uint8_t bpp, bool prefilter);\n"
+        "    static bool decompress(const uint8_t * in, uint8_t * out, int32_t w, int32_t h, uint8_t bpp, bool prefilter);\n")
+    muse_lvgl_font_fix_edit(code 1 [=[
+        decompress(bitmap_in, bitmap_out, gdsc->box_w, gdsc->box_h,
+                   (uint8_t)fdsc->bpp, prefilter);
+        glyph_bitmap_release(fdsc);
+]=] [=[
+        bool decoded = decompress(bitmap_in, bitmap_out, gdsc->box_w, gdsc->box_h,
+                                  (uint8_t)fdsc->bpp, prefilter);
+        glyph_bitmap_release(fdsc);
+        if(!decoded) return NULL;
+]=])
+    muse_lvgl_font_fix_edit(code 1 [=[
+ * @param prefilter true: the lines are XORed
+ */
+static void decompress(const uint8_t * in, uint8_t * out, int32_t w, int32_t h, uint8_t bpp, bool prefilter)
+]=] [=[
+ * @param prefilter true: the lines are XORed
+ * @return false, with nothing written to `out`, if `bpp` isn't handled or there's no memory for the line buffers
+ */
+static bool decompress(const uint8_t * in, uint8_t * out, int32_t w, int32_t h, uint8_t bpp, bool prefilter)
+]=])
+    muse_lvgl_font_fix_edit(code 1 [=[
+            LV_LOG_WARN("%d bpp is not handled", bpp);
+            return;
+]=] [=[
+            LV_LOG_WARN("%d bpp is not handled", bpp);
+            return false;
+]=])
+    muse_lvgl_font_fix_edit(code 1 [=[
+    lv_free(line_buf1);
+    lv_free(line_buf2);
+}
+]=] [=[
+    lv_free(line_buf1);
+    lv_free(line_buf2);
+    return true;
+}
+]=])
+    muse_lvgl_font_fix_edit(code 1 [=[
+    if(prefilter) {
+        line_buf2 = lv_malloc(w);
+    }
+
+]=] [=[
+    if(prefilter) {
+        line_buf2 = lv_malloc(w);
+    }
+
+    if(line_buf1 == NULL || (prefilter && line_buf2 == NULL)) {
+        lv_free(line_buf1);
+        lv_free(line_buf2);
+        return false;
+    }
+
+]=])
     set(${out_var} "${code}" PARENT_SCOPE)
 endfunction()
 

@@ -22,7 +22,10 @@ decoder fix (cmake/lvgl_font_fix.cmake), and the font itself
   decode glyphs at the same time);
 - the subtitle band's own glyph path (muse_subs.c's "glyphs" section) draws
   every Noto glyph, and Montserrat's, with the pixels LVGL decodes for them,
-  never the font's stored bits.
+  never the font's stored bits;
+- with LVGL's allocator failing, no Noto glyph gets a bitmap and the band
+  draws none of them (the words a phone sends reach the decoder), nothing is
+  written through NULL, and once memory is back every glyph decodes again.
 
 Only the font's own generator writes it, and it's the one compressed font."""
 import os
@@ -34,19 +37,25 @@ import unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_sanitizers import sanitizer_flags  # noqa: E402
+from pixel_test_sanitizers import ASAN_OPTIONS  # noqa: E402 (no leak detection on macOS, whose ASan aborts with it)
 
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
 FONTS = MUSE / "fonts"
 
-LV_CONF = """#pragma once
+LV_CONF = """#ifndef LV_CONF_H   /* LVGL checks this name to see lv_conf.h was read */
+#define LV_CONF_H
 #define LV_USE_OS LV_OS_NONE
-#define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
+#define LV_USE_STDLIB_MALLOC LV_STDLIB_CUSTOM   /* the harness's own allocator, which can fail */
+#define LV_ASSERT_USE_CUSTOM_INCLUDE 1   /* a failed assert aborts, as in the firmware, rather than spinning */
+#define LV_ASSERT_CUSTOM_INCLUDE <stdlib.h>
+#define LV_ASSERT_HANDLER abort();
 #define LV_USE_STDLIB_STRING LV_STDLIB_CLIB
 #define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB
 #define LV_USE_LOG 0
 #define LV_USE_FONT_COMPRESSED 1
 #define LV_FONT_MONTSERRAT_28 1
+#endif
 """
 
 
@@ -68,6 +77,8 @@ class NotoCompressedTest(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "posix" and shutil.which("cmake"), "needs CMake and POSIX threads")
     def test_lvgl_decodes_it_on_two_threads_and_the_subtitles_draw_its_pixels(self) -> None:
+        """Two threads at once, the band's glyph path, and no memory for the decoder (no glyph, nothing
+        written through NULL)."""
         lvgl = pinned_lvgl()
         if not lvgl:
             self.skipTest("configure a Muse LVGL build (idf.py reconfigure) to fetch the pinned LVGL source")
@@ -94,12 +105,12 @@ target_include_directories(cjk_noto PRIVATE "{p}")
 target_compile_options(cjk_noto PRIVATE -Wall -Wextra -Werror -Wno-unused-function)
 target_link_libraries(cjk_noto PRIVATE lvgl m pthread)
 ''')
-            env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"}
+            env = {**os.environ, "ASAN_OPTIONS": ASAN_OPTIONS, "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"}
             for command in (["cmake", "-S", str(p), "-B", str(p / "build")],
                             ["cmake", "--build", str(p / "build"), "--parallel", "8"]):
                 r = subprocess.run(command, capture_output=True, text=True, timeout=600, env=env)
                 self.assertEqual(r.returncode, 0, (r.stdout + r.stderr)[-4000:])
-            r = subprocess.run([str(p / "build/cjk_noto"), "decode", "subs"], capture_output=True, text=True,
+            r = subprocess.run([str(p / "build/cjk_noto"), "decode", "subs", "alloc"], capture_output=True, text=True,
                                timeout=600, env=env)
         out = r.stdout + r.stderr
         self.assertEqual(r.returncode, 0, out[-4000:])
@@ -108,6 +119,8 @@ target_link_libraries(cjk_noto PRIVATE lvgl m pthread)
                       out)
         self.assertIn("subs: 7239 Noto glyphs drawn, 0 differ from LVGL's decode; "
                       "94 Montserrat glyphs drawn, 0 differ", out)
+        self.assertIn("alloc: with no memory, 7239 of 7239 Noto glyphs had no bitmap", out)
+        self.assertIn("Montserrat's A drew, the band drew the A alone; with memory, 7239 decoded as before", out)
         self.assertIn("all passed", out)
 
 
