@@ -30,11 +30,15 @@ static bool motion_missing;
 static unsigned motion_ticks;
 void muse_avatar_motion_seen(uint32_t revision) {(void)revision;}
 static muse_avatar_image_t moving={.data={pixels,4,4},.revision=0x80000001,.release=muse_avatar_release};
-void muse_avatar_motion_refresh(bool active) { (void)active; }
+/* LVGL's refresh events as the motion module gets them, and the frames asked for inside one. */
+static bool refreshing;
+static unsigned refresh_begins,refresh_acquires;
+void muse_avatar_motion_refresh(bool begin) { refresh_begins+=begin;refreshing=begin; }
 void muse_avatar_motion_tick(const muse_pose_t *pose) {
     (void)pose;motion_ticks++;
 }
 const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
+    refresh_acquires+=refreshing;
     if(selected!=MUSE_AVATAR_PERSONAL || motion_missing) return NULL;
     refs++;return &moving;
 }
@@ -212,6 +216,10 @@ int main(void) {
     motion_missing=true;frame_tick(NULL);
     assert(s_avatar_visible && s_avatar_revision==personal.revision && s_avatar_transform.filter==MUSE_AVATAR_BILINEAR);
     motion_missing=false;frame_tick(NULL);
+    /* LVGL's own redraw opens every strip inside its refresh events, so the motion module keeps one frame
+     * across the bands, and lets it go at the end. */
+    lv_obj_invalidate(lv_screen_active());refresh_begins=refresh_acquires=0;lv_refr_now(NULL);
+    assert(refresh_begins && refresh_acquires && !refreshing && !refs);
 
     lv_image_decoder_dsc_t decoder={.header=s_muse_src.header};
     assert(muse_dec_open(NULL,&decoder)==LV_RESULT_OK && refs==1);

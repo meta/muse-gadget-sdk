@@ -145,6 +145,14 @@ void muse_avatar_motion_refresh(bool begin) {
     portEXIT_CRITICAL(&s_guard);
     if(old) release_frame(&old->view);
 }
+/* What a refresh holds beyond the published frame: the frame it began with,
+ * since replaced or dropped. Its room comes back when the refresh ends. */
+static size_t refresh_extra(void) {
+    portENTER_CRITICAL(&s_guard);
+    frame_t *f=s_refresh_frame!=s_frame?s_refresh_frame:NULL;
+    size_t bytes=f?sizeof(frame_t)+(size_t)f->view.data.width*f->view.data.height*2:0;
+    portEXIT_CRITICAL(&s_guard);return bytes;
+}
 const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
     if(!muse_avatar_personal_allowed()) return NULL;
     portENTER_CRITICAL(&s_guard);
@@ -188,7 +196,12 @@ bool muse_avatar_motion_drop_frame(void) {
     if(!atomic_load(&s_yields) || atomic_load(&s_running)) return false;
     portENTER_CRITICAL(&s_guard);bool had=s_frame!=NULL;portEXIT_CRITICAL(&s_guard);
     if(had)publish(NULL);
-    return had;
+    /* A refresh keeps its frame to its end, even a redraw without the
+     * avatar, and the caller allocates next: wait for that room, bounded in
+     * case a refresh never ends. */
+    bool pinned=refresh_extra();
+    for(int i=0;i<250 && refresh_extra();i++) vTaskDelay(pdMS_TO_TICKS(2));
+    return had || pinned;
 }
 bool muse_avatar_motion_frees(size_t need) {
     size_t free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),frame=0;
@@ -325,8 +338,9 @@ static void run(void *arg) {
             muse_vdec_close(dec);dec=NULL;
             atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
             size_t free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),dec_need=0;
-            if(free_psram<RESERVE || decoder_bytes(&pack,want,scratch!=NULL,&dec_need)>free_psram-RESERVE ||
-               heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN) {
+            size_t need=decoder_bytes(&pack,want,scratch!=NULL,&dec_need);
+            bool sram=heap_caps_get_free_size(MUSE_SIMD_CAPS)>=MOTION_SRAM_MIN;
+            if(free_psram<RESERVE || need>free_psram-RESERVE || !sram) {
                 /* Keep the pack and wait briefly for room instead of
                  * exiting at once: exit reloads the pack from flash, and the
                  * retained frame keeps the same recheck failing. Still short
@@ -335,7 +349,12 @@ static void run(void *arg) {
                  * everything above sooner. */
                 if(!admission_since)admission_since=now;
                 if(now-admission_since>5000000) {admission_failed=true;break;}
-                vTaskDelay(pdMS_TO_TICKS(1000));continue;
+                /* A refresh begun before the last picture still holds the
+                 * one before it: when that is the shortfall, look again
+                 * as the refresh ends, not a second later. */
+                size_t back=sram?refresh_extra():0;
+                bool soon=back && free_psram+back>=RESERVE && need<=free_psram+back-RESERVE;
+                vTaskDelay(pdMS_TO_TICKS(soon?2:1000));continue;
             }
             if(!scratch) scratch=heap_caps_malloc(MUSE_AVATAR_FRAME_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             /* Memory a fragmented heap didn't have, like a decoder that can't start: tried again later. */

@@ -36,7 +36,9 @@ bool muse_avatar_motion_frees(size_t need);
 bool muse_avatar_motion_playing(void);
 /* While a yield holds playback off: let go of the frame it kept on screen
  * (the still shows until playback resumes), for a caller whose attempt that
- * frame leaves short of room. True if there was one. */
+ * frame leaves short of room. A display refresh under way keeps its frame to
+ * its end: this waits for that, up to half a second, so the room is free on
+ * return. True if there was one. */
 bool muse_avatar_motion_drop_frame(void);
 void muse_avatar_motion_status(void);
 void muse_avatar_motion_seen(uint32_t revision);
