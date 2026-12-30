@@ -43,7 +43,7 @@ for hi in range(0xB0, 0xF8):
             pass
 print(",".join(hex(c) for c in sorted(cps)))')
 npx -y lv_font_conv@1.5.3 --font "$TMP/noto.otf" --size 16 --bpp 4 \
-    --format lvgl --lv-font-name muse_font_cjk_noto_16 --no-compress \
+    --format lvgl --lv-font-name muse_font_cjk_noto_16 \
     -r 0x3000-0x30FF -r 0xFF00-0xFFEF -r "$HANZI" -o "$TMP/font.c"
 # Noto's notice, above lv_font_conv's own header.
 { cat <<'EOF'
