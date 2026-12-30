@@ -150,7 +150,7 @@ static void inline_reply(void)
     swipe(230, 306, 230, 171);
     assert(lv_obj_get_scroll_bottom(s_reader_box) == 0 && s_follow);
     muse_state_set_mode(MUSE_MODE_IDLE);
-    muse_state_set_caption("");
+    muse_state_set_caption("%s", "");
     advance_reply(500);
     assert(s_reading);
     swipe(230, 181, 230, 310);
@@ -207,7 +207,7 @@ static void inline_reply(void)
     advance_reply(500);
     assert(s_reading && !strcmp(s_preview + READER_CAP - 4, "..."));
     muse_state_set_mode(MUSE_MODE_IDLE);
-    muse_state_set_caption("");
+    muse_state_set_caption("%s", "");
     advance_reply(100);
     swipe(230, 210, 230, 210);
     assert(!s_reading);
