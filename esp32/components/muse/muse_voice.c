@@ -3218,6 +3218,49 @@ static void call_view(muse_voice_view_t view)
     muse_state_set_mode(mode);
 }
 
+#if CONFIG_MUSE_VOICE_SOFTWARE_AEC
+/* Per-reply diagnostics for software-AEC local talker barge-in: one log line
+ * per reply end/pause/new-reply/call-end, never per-frame. */
+typedef struct {
+    bool active;
+    bool barged;
+    int64_t start_us;
+    int64_t barge_ms;   /* ms from start_us when barge triggered, -1 if not */
+    int clean_frames;
+    float clean_min_db;
+    float clean_max_db;
+} aec_reply_t;
+
+static void aec_reply_log_and_reset(aec_reply_t *r, muse_vc_talk_t *talk, bool keep_latch)
+{
+    if (r->active) {
+        int fr = 0, pa = 0;
+        float mic_db = -100.0f, pred_db = -100.0f, over_db = 0.0f, coup_db = 0.0f;
+        bool have_talk = muse_vc_talk_stats_take(talk, &fr, &pa, &mic_db, &pred_db, &over_db, &coup_db);
+        float c_min = r->clean_frames ? r->clean_min_db : -100.0f;
+        float c_max = r->clean_frames ? r->clean_max_db : -100.0f;
+        if (r->barge_ms >= 0) {
+            ESP_LOGI(TAG, "call: aec reply: frames=%d passed=%d mic=%.1f pred=%.1f over_max=%.1f coupling=%.1f "
+                     "clean=%.1f..%.1f (%d) barge=yes+%lldms",
+                     have_talk ? fr : 0, have_talk ? pa : 0, (double)mic_db, (double)pred_db, (double)over_db,
+                     (double)coup_db, (double)c_min, (double)c_max, r->clean_frames, (long long)r->barge_ms);
+        } else {
+            ESP_LOGI(TAG, "call: aec reply: frames=%d passed=%d mic=%.1f pred=%.1f over_max=%.1f coupling=%.1f "
+                     "clean=%.1f..%.1f (%d) barge=no",
+                     have_talk ? fr : 0, have_talk ? pa : 0, (double)mic_db, (double)pred_db, (double)over_db,
+                     (double)coup_db, (double)c_min, (double)c_max, r->clean_frames);
+        }
+    }
+    r->active = false;
+    if (!keep_latch) r->barged = false;
+    r->start_us = 0;
+    r->barge_ms = -1;
+    r->clean_frames = 0;
+    r->clean_min_db = 0.0f;
+    r->clean_max_db = -100.0f;
+}
+#endif
+
 /* One read/write per pass paces the shared duplex bus. PTT admits the held
  * interval plus a bounded capture-lag tail; never idle pre-roll or a block
  * crossing into a different press. */
@@ -3231,11 +3274,12 @@ static void run_call(bool ptt, size_t waking_chunks)
     s_call_asked = (muse_input_event_t){ .type = MUSE_PTT_DOWN };   /* the next call is a press's unless it's asked */
     /* Hands-free on an echo-cancelled board: full duplex (the caller can barge in on a reply). The canceller's first
      * second on a reply after quiet can still leak enough of Muse's voice for its voice detection to cancel the
-     * reply, so the mic opens after it. */
+     * reply, so the mic opens after it. Software AEC initializes the gate after muse_aec_start() so a failed start
+     * falls back cleanly to exact half-duplex. */
     bool duplex = !ptt && muse_board->echo_cancelled && muse_board->echo_cancelled();
-    muse_vc_gate_init(&c.gate, duplex, ptt ? 0 : CALL_TAIL_US);
-    if (duplex) muse_vc_gate_set_converge(&c.gate, CALL_AEC_CONVERGE_US);
-    muse_vc_talk_reset(&c.talk);
+#if CONFIG_MUSE_VOICE_SOFTWARE_AEC
+    aec_reply_t aec_reply = { .barge_ms = -1, .clean_max_db = -100.0f };
+#endif
     bool ended = false, local_hangup = false;
     int64_t caption_until = 0;
     int64_t say_again_until = 0;   /* CAPTION_SAY_AGAIN shows (a hint) until then */
@@ -3268,12 +3312,19 @@ static void run_call(bool ptt, size_t waking_chunks)
     /* Hands-free only (#382): the mic stays open while Muse talks; NULL (no
      * AEC, or it couldn't start): half-duplex, as without it. */
     muse_aec_t *aec = ptt || duplex ? NULL : muse_aec_start();   /* (the board cancels the echo itself) */
+    bool gate_duplex = duplex || (aec != NULL);
+#else
+    bool gate_duplex = duplex;
 #endif
+    muse_vc_gate_init(&c.gate, gate_duplex, ptt ? 0 : CALL_TAIL_US);
+    if (gate_duplex) muse_vc_gate_set_converge(&c.gate, CALL_AEC_CONVERGE_US);
+    muse_vc_talk_reset(&c.talk);
     /* One mode line per call, once the mode is known (software echo cancellation started or not). */
     if (duplex) ESP_LOGI(TAG, "call: full duplex (the mic is echo-cancelled; shut for each reply's first %d ms)%s",
                          (int)(CALL_AEC_CONVERGE_US / 1000), atomic_load(&s_duplex_gate) ? ", talker gate on" : "");
 #if CONFIG_MUSE_VOICE_SOFTWARE_AEC
-    else if (aec) ESP_LOGI(TAG, "call: full duplex (software echo cancellation)");
+    else if (aec) ESP_LOGI(TAG, "call: full duplex (software echo cancellation, talker barge-in on, converge %d ms)",
+                           (int)(CALL_AEC_CONVERGE_US / 1000));
 #endif
     else ESP_LOGI(TAG, "call: half duplex (%s)", ptt ? "push-to-talk" : "the mic shut while Muse is audible");
     if (ptt) {
@@ -3309,6 +3360,13 @@ static void run_call(bool ptt, size_t waking_chunks)
                 muse_state_set_caption("\"%s\"", text);
                 break;
             case MUSE_VOICE_CALL_EV_REPLY_START:
+#if CONFIG_MUSE_VOICE_SOFTWARE_AEC
+                if (!ptt && aec && (aec_reply.active || aec_reply.barged)) {
+                    muse_vc_talk_quiet(&c.talk);
+                    aec_reply_log_and_reset(&aec_reply, &c.talk, false);
+                }
+#endif
+                /* fall through */
             case MUSE_VOICE_CALL_EV_REPLY:
                 if (!ptt && c.live && !c.hung_up && !c.server_hold) {
                     /* Text can lead the first audible chunk. Give even a
@@ -3364,6 +3422,36 @@ static void run_call(bool ptt, size_t waking_chunks)
 #endif
                    muse_vc_gate_mic_open(&c.gate, now);
         bool duplex_gate = atomic_load(&s_duplex_gate);
+#if CONFIG_MUSE_VOICE_SOFTWARE_AEC
+        if (aec && captured && muse_vc_gate_audible(&c.gate, now)) {
+            if (!aec_reply.active) {
+                aec_reply.active = true;
+                aec_reply.start_us = now;
+                aec_reply.barge_ms = -1;
+                aec_reply.clean_frames = 0;
+                aec_reply.clean_min_db = 0.0f;
+                aec_reply.clean_max_db = -100.0f;
+            }
+            /* Judge raw mic dBFS against speaker energy + learned coupling; learning holds during the first ~1 s
+             * converge window. Do not duck s_chunk here: muse_aec_feed needs untouched raw mic audio. Once triggered,
+             * latch until the reply ends / gate goes quiet / a new reply starts. */
+            if (!aec_reply.barged) {
+                bool talker = muse_vc_talk_frame(&c.talk, muse_audio_dbfs(s_chunk, MUSE_AUDIO_CHUNK), now,
+                                                 !muse_vc_gate_mic_open(&c.gate, now));
+                if (talker && c.live && !c.hung_up && !c.server_hold) {
+                    aec_reply.barged = true;
+                    aec_reply.barge_ms = (now - aec_reply.start_us) / 1000;
+                    caption_until = 0;
+                    muse_vc_talk_barge(&c.talk, now);
+                    muse_voice_call_barge_in();
+                    muse_state_set_caption("In a call, press to hang up");
+                }
+            }
+        } else if (aec && !muse_vc_gate_audible(&c.gate, now)) {
+            muse_vc_talk_quiet(&c.talk);
+            aec_reply_log_and_reset(&aec_reply, &c.talk, false);
+        } else
+#endif
         if (duplex_gate && captured && c.gate.full_duplex && muse_vc_gate_audible(&c.gate, now)) {
             /* Full duplex while Muse talks: only a talker over the canceller's residue goes up in full; the residue
              * is attenuated so the server's voice detection never cancels the reply on Muse's own voice. The reply's
@@ -3456,19 +3544,30 @@ static void run_call(bool ptt, size_t waking_chunks)
                           muse_settings_speaker_on() && !muse_motion_quiet() ? n : 0);
             if (clean_n && aec_mic) {
                 int16_t *clean = muse_aec_output(aec);
-                /* Below the near-end speech floor, a residual during
-                 * playback should be silence to the server's voice detector. */
-                if (!muse_vc_gate_mic_open(&c.gate, now) &&
-                    muse_audio_dbfs(clean, clean_n) < -55.0f) {
+                float clean_db = muse_audio_dbfs(clean, clean_n);
+                if (aec_reply.active) {
+                    if (!aec_reply.clean_frames || clean_db < aec_reply.clean_min_db) aec_reply.clean_min_db = clean_db;
+                    if (!aec_reply.clean_frames || clean_db > aec_reply.clean_max_db) aec_reply.clean_max_db = clean_db;
+                    aec_reply.clean_frames++;
+                }
+                /* Below the near-end speech floor, a residual during playback
+                 * should be silence to the server's voice detector until a
+                 * local barge-in triggers for this reply; after barge-in,
+                 * cleaned speech flows in full. */
+                if (muse_vc_gate_audible(&c.gate, now) && !aec_reply.barged && clean_db < -55.0f) {
                     memset(clean, 0, clean_n * sizeof(int16_t));
                 }
                 muse_voice_call_audio(clean, clean_n);
             }
         }
 #endif
-        if (c.gate.full_duplex) muse_vc_talk_play(&c.talk, n ? muse_audio_dbfs(out, n) : -100.0f);
+        if (c.gate.full_duplex) muse_vc_talk_play(&c.talk, echo && n ? muse_audio_dbfs(out, n) : -100.0f);
         /* Muse audible: SPEAKING (in full duplex the mic is open then too, so not "the mic shut") */
+#if CONFIG_MUSE_VOICE_SOFTWARE_AEC
+        bool speaking = muse_vc_gate_audible(&c.gate, now) && !aec_reply.barged && !(ptt && (c.held || c.release_until));
+#else
         bool speaking = muse_vc_gate_audible(&c.gate, now) && !(ptt && (c.held || c.release_until));
+#endif
         if (ptt && !c.held && !status.sending &&
             ((!status.heard && !status.reply_open) || (status.reply_done && !speaking))) c.awaiting = false;
         if (ptt && (status.heard || status.reply_open) && !status.reply_done) c.awaiting = true;
@@ -3501,6 +3600,12 @@ static void run_call(bool ptt, size_t waking_chunks)
         else if (ptt && status.reply_lost) muse_state_set_caption("Reply missed, hold to try again");
         if (c.hung_up && now > c.give_up) break;
     }
+#if CONFIG_MUSE_VOICE_SOFTWARE_AEC
+    if (aec && aec_reply.active) {
+        muse_vc_talk_quiet(&c.talk);
+        aec_reply_log_and_reset(&aec_reply, &c.talk, false);
+    }
+#endif
 #if CONFIG_LV_USE_SNAPSHOT
     ESP_LOGI(TAG, "playback timing: longest_write_gap_ms=%u empty_in_tail=%u write_errors=%u",
              (unsigned)(longest_write_gap / 1000), empty_during_speech, write_errors);
