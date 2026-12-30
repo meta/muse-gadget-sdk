@@ -271,12 +271,15 @@ static void run(void *arg) {
     muse_avatar_pack_t pack={0};uint8_t *bytes=NULL,*scratch=NULL;
     muse_vdec_t *dec=NULL;int clip=-1;uint32_t cursor=0,frame=0;
     int64_t due=0,paused_since=0,last_pub=0,admission_since=0,next_decode=0;
+    int resident=-1;   /* -1: full validated pack, otherwise only this clip */
+    bool reload=false;
     bool idle_stop=false,yielded=false,admission_failed=false;
     for(;;) {
         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
         if(atomic_load(&s_yields)) {yielded=true;break;}
         if(!bound || !atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) break;
-        if(wanted_epoch!=epoch) {
+        if(wanted_epoch!=epoch || reload) {
+            reload=false;resident=-1;
             muse_vdec_close(dec);dec=NULL;heap_caps_free(bytes);bytes=NULL;clip=-1;
             atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);epoch=wanted_epoch;
             bool no_room;
@@ -307,11 +310,34 @@ static void run(void *arg) {
         paused_since=0;
         if(want>=MUSE_AVATAR_CLIPS || !(pack.coverage&(1u<<want))) {vTaskDelay(pdMS_TO_TICKS(40));continue;}
         if(want!=clip || !dec) {
+            if(resident>=0 && resident!=want) {
+                /* Recheck binding and validate the complete file before using a different clip. */
+                reload=true;
+                continue;
+            }
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
             atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
             size_t free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),dec_need=0;
-            if(free_psram<RESERVE || decoder_bytes(&pack,want,scratch!=NULL,&dec_need)>free_psram-RESERVE ||
+            size_t need=decoder_bytes(&pack,want,scratch!=NULL,&dec_need);
+            muse_avatar_clip_t *selected=&pack.clip[want];
+            /* Copy only if this would admit the decoder without dipping into
+             * the reserve even transiently. Failed allocation leaves the
+             * original intact for the existing bounded admission retry. */
+            if(resident<0 && free_psram>=RESERVE+selected->bytes &&
+               need>free_psram-RESERVE && need-(free_psram-RESERVE)<=pack.size-selected->bytes &&
+               heap_caps_get_free_size(MUSE_SIMD_CAPS)>=MOTION_SRAM_MIN) {
+                uint8_t *one=heap_caps_malloc(selected->bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+                if(one) {
+                    memcpy(one,bytes+selected->offset,selected->bytes);
+                    heap_caps_free(bytes);bytes=one;
+                    pack.data=one;pack.size=selected->bytes;selected->offset=0;resident=want;
+                    atomic_store(&s_loaded,(unsigned)pack.size);
+                    atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
+                    free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+                }
+            }
+            if(free_psram<RESERVE || need>free_psram-RESERVE ||
                heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN) {
                 /* Keep the pack and wait briefly for room instead of
                  * exiting at once: exit reloads the pack from flash, and the

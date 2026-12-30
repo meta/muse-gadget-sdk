@@ -523,7 +523,10 @@ class AvatarMotionRuntime(unittest.TestCase):
             with self.subTest(board=board):
                 self.run_worker(board, [22])
 
-    def run_worker(self, board, scenarios):
+    def test_admit_after_compaction_then_change_pose(self):
+        self.run_worker(None, [10], bulky=True)
+
+    def run_worker(self, board, scenarios, bulky=False):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
             stage_motion(stage)
@@ -533,6 +536,12 @@ class AvatarMotionRuntime(unittest.TestCase):
             (stage / 'test.c').write_text(HARNESS)
             unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
             pack = bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8})
+            if bulky:
+                # Over the 8 KiB headroom in scenario 10. Both poses still
+                # have to play, accounting for every byte and the reserve.
+                pack = bytes(32) + clips.make_pack(bytes(32), {
+                    'idle': [unit] * 8, 'working': [unit] * 8, 'waking': [unit + b'x' * 16000],
+                })
             exe = str(stage / 'motion')
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
