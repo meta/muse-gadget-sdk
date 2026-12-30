@@ -41,7 +41,6 @@ static uint32_t s_withdrawn;   /* muse_review_drop()s so far */
 typedef struct {
     char message[80];
     size_t from, to;
-    uint32_t key;
     bool shortened;   /* the text was cut short here (a reply stored after that keeps nothing, and says nothing) */
 } part_t;
 static part_t s_parts[REVIEW_PARTS];
@@ -132,7 +131,6 @@ void muse_review_store_reply(uint32_t turn, const char *message, const char *tex
         if (message && message[0] && s_nparts < REVIEW_PARTS) {
             part_t *part = &s_parts[s_nparts++];
             strlcpy(part->message, message, sizeof(part->message));
-            part->key = s_content_version;
             part->from = from;
             part->to = strlen(s_text);
             part->shortened = cut && s_shortened;
@@ -227,48 +225,6 @@ void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snapsho
         s_ncopied = s_nparts;
     }
     xSemaphoreGive(s_lock);
-}
-
-uint32_t muse_review_key(uint32_t turn, const char *message)
-{
-    if (!s_lock || !message) return 0;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    uint32_t key = 0;
-    for (int i = 0; s_have_turn && turn == s_turn && i < s_nparts; i++) {
-        if (!strcmp(s_parts[i].message, message)) key = s_parts[i].key;
-    }
-    xSemaphoreGive(s_lock);
-    return key;
-}
-
-/* Unlike a Latest Reply snapshot, this never includes a later message queued
- * ahead of playback. Pass NULL to check that an on-screen copy is still valid. */
-bool muse_review_copy(uint32_t key, char *out, size_t cap, bool *shortened)
-{
-    if (!s_lock || !key) return false;
-    xSemaphoreTake(s_lock, portMAX_DELAY);
-    bool found = false;
-    for (int i = 0; s_have_turn && i < s_nparts; i++) {
-        const part_t *p = &s_parts[i];
-        if (p->key != key || p->to <= p->from) continue;
-        size_t start = p->from;
-        while (start < p->to && s_text[start] == '\n') start++;
-        if (start == p->to) break;
-        found = true;
-        if (out && cap) {
-            size_t n = p->to - start;
-            if (shortened) *shortened = p->shortened || n >= cap;
-            if (n >= cap) {
-                n = cap - 1;
-                while (n && ((unsigned char)s_text[start + n] & 0xc0) == 0x80) n--;
-            }
-            memcpy(out, s_text + start, n);
-            out[n] = '\0';
-        }
-        break;
-    }
-    xSemaphoreGive(s_lock);
-    return found;
 }
 
 bool muse_review_step(int direction)

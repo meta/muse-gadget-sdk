@@ -287,6 +287,15 @@ void muse_chat_status(muse_chat_status_t *out)
     }
 }
 
+#if !TEST_READER
+/* No session task in the desktop preview. */
+bool muse_chat_reader_copy(uint32_t key, char *out, size_t cap, bool *shortened)
+{
+    (void)key; (void)out; (void)cap; (void)shortened;
+    return false;
+}
+#endif
+
 /* The latest-reply and Korean caption harnesses link the production text helpers. */
 #if !CONFIG_MUSE_LATEST_REPLY && !MUSE_SIM_CHAT_TEXT
 void muse_chat_set_caption_px(int width_px, int (*glyph_px)(uint32_t letter, uint32_t next))

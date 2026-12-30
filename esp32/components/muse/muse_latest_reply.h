@@ -18,7 +18,6 @@
 
 #include <stdbool.h>
 #include "lvgl.h"
-#include "muse_state.h"
 
 /* LVGL-task-only view of the latest locally received answer. */
 typedef const lv_font_t *(*muse_latest_reply_font_t)(const char *text);
@@ -26,9 +25,6 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
 lv_obj_t *muse_latest_reply_tile(void);
 void muse_latest_reply_set_visible(bool visible);
 void muse_latest_reply_tick(void);
-
-/* The in-place preview on the face. False leaves normal paging in charge. */
-bool muse_reader_tick(lv_obj_t *face, const lv_font_t *font, muse_mode_t mode, bool allowed);
 
 #if LV_USE_SNAPSHOT
 /* Serial bench requests, queued for the LVGL task; false for unknown keys. */

@@ -749,3 +749,17 @@ bool muse_text_strip_widgets(char *s, bool clipped)
     *w = '\0';
     return any;
 }
+
+/* Mark truncation in the display copy without growing its fixed buffer. */
+void muse_text_prepare_reply(char *text, size_t cap, bool shortened)
+{
+    muse_text_strip_markdown(text, 0);
+    muse_text_to_caption(text, cap);
+    if (!shortened || cap < 4) return;
+    size_t end = strlen(text);
+    if (end > cap - 4) {
+        end = cap - 4; // three dots and the terminating NUL
+        while (end && ((unsigned char)text[end] & 0xc0) == 0x80) end--;
+    }
+    memcpy(text + end, "...", 4);
+}

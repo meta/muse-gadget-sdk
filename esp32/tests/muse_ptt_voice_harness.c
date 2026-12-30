@@ -422,6 +422,9 @@ muse_chat_ev_t muse_chat_turn_event(char *p,size_t n) {
     return ev;
 }
 bool muse_chat_turn_caption(size_t x,char *p,size_t n) { (void)x;(void)p;(void)n;return false; }
+bool muse_chat_has_tts(void) { return false; }
+uint32_t muse_chat_reader_key(int message) { (void)message; return 0; }
+void muse_state_set_reader(muse_reader_t reader) { (void)reader; }
 float muse_turn_progress(size_t played,int *message) {
     (void)played;
     if (!ring_script) { *message=-1; return 0; }

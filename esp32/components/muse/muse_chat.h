@@ -207,13 +207,12 @@ bool muse_chat_turn_caption(size_t played, char *out, size_t cap);
 float muse_turn_progress(size_t played, int *message);
 
 /* Voice session only. Playback may trail the decoder by several messages. */
-bool muse_chat_text_only(int message);
 bool muse_chat_has_tts(void);
-#if CONFIG_MUSE_LATEST_REPLY
-/* Voice task. Only a reply actually paced as text has a review key.
- * Use the message index from muse_turn_progress, even after decoding ends. */
+/* Use the playback index from muse_turn_progress. A key identifies one
+ * completed caption, including when the same message is restored. */
 uint32_t muse_chat_reader_key(int message);
-#endif
+/* UI task. Pass NULL for out to check a previously copied preview. */
+bool muse_chat_reader_copy(uint32_t key, char *out, size_t cap, bool *shortened);
 
 /*
  * For a caption font whose letters differ in width: pages also wrap each line

@@ -56,9 +56,8 @@ static bool muse_voice_reply_waiting(void) { return atomic_load(&s_reply_waiting
 static int step, scenario, captions, silence_writes;
 static muse_reader_t reader;
 void muse_state_set_reader(muse_reader_t r) { reader=r; }
-bool muse_chat_text_only(int message) { return message==0 && scenario!=3; }
 bool muse_chat_has_tts(void) { return false; }
-uint32_t muse_chat_reader_key(int message) { return message==0 ? 42 : 0; }
+uint32_t muse_chat_reader_key(int message) { return message==0 && scenario!=3 ? 42 : 0; }
 static bool sent;
 static bool emptied;          /* scenario 3: the reply taken back while it's being said */
 static char last_caption[64];

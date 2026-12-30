@@ -76,6 +76,7 @@ class Dictation(unittest.TestCase):
         start = source[start_at:source.index('static void handle(const cmd_t &cmd)', start_at)]
         code = r'''
 #include <atomic>
+#include <mutex>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>

@@ -1560,11 +1560,8 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
 #if CONFIG_MUSE_VOICE_SESSION
             /* The decoder can already be several messages ahead. A real
              * voice can also start with silence, so never infer this from level. */
-            muse_reader_t reader = { .progress = next, .text_only = muse_chat_text_only(message) };
-#if CONFIG_MUSE_LATEST_REPLY
-            reader.key = muse_chat_reader_key(message);
-#endif
-            muse_state_set_reader(reader);
+            uint32_t key = muse_chat_reader_key(message);
+            muse_state_set_reader((muse_reader_t){ .key = key, .progress = next, .text_only = key != 0 });
 #endif
             if (message != progress_message) {
                 progress_message = message;

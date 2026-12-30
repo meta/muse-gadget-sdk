@@ -688,18 +688,26 @@ enable live voice calls, and is off by default for every board. It isn't
 available on the SenseCAP Watcher (a short wheel click sleeps) or on
 e-paper boards with the FreeInk UI.
 
+### Reading text-only replies
+
+When a voice note gets a text-only reply, Muse stays still while the text
+advances at reading pace. Spoken replies and live calls keep their usual
+captions. Compact screens keep their caption strip or full-screen pages.
+Link devices continue to page by time.
+
+On touch screens with a dedicated reading area, a voice session can preview
+up to 1,023 UTF-8 bytes per message in a 1 KiB PSRAM buffer. With no speech
+provider, three dots pulse while you wait. Each new line fades in. Scroll
+up to reread earlier lines and return to the bottom to follow along again.
+The last message stays on Main for 12 seconds after the reply ends or your
+last touch. Tap the text to dismiss it or start another note at any time.
+If space or memory is tight, the usual pages remain available.
+
 ### Latest reply on the Waveshare 1.75C
 
-With `CONFIG_MUSE_LATEST_REPLY` (on by default for the 1.75C), voice notes
-that receive a text-only reply use a smaller, idle Muse on Main. With no
-text-to-speech provider, three dots pulse while you wait. Each new line
-fades in at the existing caption pace. Scroll up to reread earlier lines
-and return to the bottom to follow along again. The last message stays on
-Main for 12 seconds after the reply ends or your last touch. Tap the text
-to dismiss it or start another note at any time. Spoken replies and live
-calls keep their usual captions.
+`CONFIG_MUSE_LATEST_REPLY` (on by default for the 1.75C) adds a separate
+history page. The inline reader works with this option off too.
 
-Main previews up to 1,023 UTF-8 bytes per message in a 1 KiB PSRAM buffer.
 Swipe right from Main to reread the latest answer received by the gadget. Scroll vertically;
 swipe left to return. The same three bottom dots indicate Latest reply, Main,
 and Settings on all three screens. The reader uses the main screen's pixel

@@ -66,6 +66,7 @@ class ChatSession(unittest.TestCase):
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <mutex>
 #include "host_compat.h"
 #include "cJSON.h"
 #include "muse_options.h"
@@ -341,18 +342,13 @@ static void tts_reset(const uint8_t *mp3, size_t len, muse_tts_state_t st, bool 
     fake_mp3_off = 0;
     if (!s_turn.mp3) s_turn.mp3 = static_cast<uint8_t *>(malloc(MP3_BUF));
 }
+static void row(const char *kind, const char *id, const char *fields);
 static void reader_uses_the_playing_message() {
-#if CONFIG_MUSE_LATEST_REPLY
-    assert(muse_review_init() == 0);
-#endif
     assert(!muse_chat_has_tts());
     voice_reply({"Read this first"});
     start_tts();
-    assert(muse_chat_text_only(0) && !muse_chat_text_only(-1) && !muse_chat_text_only(1));
-#if CONFIG_MUSE_LATEST_REPLY
     uint32_t first = muse_chat_reader_key(0);
     assert(first && !muse_chat_reader_key(-1) && !muse_chat_reader_key(1));
-#endif
     /* The first message is queued. Its silence is still playing as the
      * decoder starts speech for a second message. */
     s_turn.msgs[0].tts = TTS_FINISHED;
@@ -366,20 +362,40 @@ static void reader_uses_the_playing_message() {
     tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
     start_tts();
     assert(s_turn.spoken && s_turn.tts_msg == 1);
-    assert(muse_chat_text_only(0) && !muse_chat_text_only(1));
-#if CONFIG_MUSE_LATEST_REPLY
     assert(muse_chat_reader_key(0) == first && !muse_chat_reader_key(1));
     char copy[80];
-    assert(muse_review_copy(first, copy, sizeof(copy), nullptr) && !strcmp(copy, "Read this first"));
-#endif
+    assert(muse_chat_reader_copy(first, copy, sizeof(copy), nullptr) && !strcmp(copy, "Read this first"));
     tts_st = MUSE_TTS_FAILED;
     tts_pump();
-    assert(s_turn.silent && muse_chat_text_only(1));
+    assert(s_turn.silent && muse_chat_reader_key(1));
+    uint32_t second = muse_chat_reader_key(1);
+    assert(second && second != first);
+    assert(muse_chat_reader_copy(second, copy, sizeof(copy), nullptr) && !strcmp(copy, "Say this"));
     empty_done_message(1);
-    assert(!muse_chat_text_only(1));
+    assert(!muse_chat_reader_copy(second, nullptr, 0, nullptr));
+    assert(!muse_chat_reader_key(1));
     message_done(1, "Restored", true);
-    assert(muse_chat_text_only(1));
+    assert(muse_chat_reader_key(1));
+    assert(muse_chat_reader_key(1) != second && !muse_chat_reader_copy(second, nullptr, 0, nullptr));
     muse_tts_set_provider(nullptr);
+    voice_reply({"First message in the next turn"});
+    start_tts();
+    assert(!muse_chat_reader_copy(first, nullptr, 0, nullptr));
+    assert(muse_chat_reader_key(0) != first);
+    uint32_t current = muse_chat_reader_key(0);
+    clear_reader_keys();
+    assert(!muse_chat_reader_copy(current, nullptr, 0, nullptr));
+    voice_reply({"abcd\xc3\xa9" "tail"});
+    start_tts();
+    bool shortened = false;
+    assert(muse_chat_reader_copy(muse_chat_reader_key(0), copy, 6, &shortened));
+    assert(shortened && !strcmp(copy, "abcd"));
+    uint32_t held = muse_chat_reader_key(0);
+    turn_finish();
+    row("message.assistant", "other", R"("display_text":"")");
+    assert(muse_chat_reader_copy(held, nullptr, 0, nullptr));
+    row("message.assistant", "long", R"("display_text":"")");
+    assert(!muse_chat_reader_copy(held, nullptr, 0, nullptr));
     s_turn.texts = nullptr;
 }
 static void spoken_by_the_provider() {
@@ -413,7 +429,7 @@ static void provider_declines_or_fails() {
     tts_reset(nullptr, 0, MUSE_TTS_IDLE, false);
     voice_reply({"Short reply"});
     start_tts();
-    assert(tts_starts == 1 && s_turn.silent && !s_turn.spoken && muse_chat_text_only(0));
+    assert(tts_starts == 1 && s_turn.silent && !s_turn.spoken && muse_chat_reader_key(0));
     assert(s_turn.msgs[0].pcm_frames == (uint32_t)(11 * MIC_RATE / TEXT_CHARS_PER_S));
     /* Failed before any audio: the same silent pacing takes over. */
     tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
@@ -433,7 +449,7 @@ static void provider_declines_or_fails() {
     tts_st = MUSE_TTS_FAILED;
     tts_pump();
     assert(!s_turn.silent && s_turn.mp3_ended && s_turn.mp3_len == sizeof(part));
-    assert(!muse_chat_text_only(0));
+    assert(!muse_chat_reader_key(0));
     muse_tts_set_provider(nullptr);
     s_turn.texts = nullptr;
 }

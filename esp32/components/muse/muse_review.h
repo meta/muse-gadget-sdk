@@ -51,11 +51,6 @@ typedef struct {
 /* Copy a stable snapshot without opening or changing Watcher review.
  * out may be NULL to poll metadata. Call from tasks, never interrupt handlers. */
 void muse_review_snapshot(char *out, size_t cap, muse_review_snapshot_t *snapshot);
-/* The face follows the message at the playback cursor. A key expires when
- * that message is withdrawn, replaced or forgotten. Zero means no copy. */
-uint32_t muse_review_key(uint32_t turn, const char *message);
-bool muse_review_copy(uint32_t key, char *out, size_t cap, bool *shortened);
-
 bool muse_review_step(int direction);
 void muse_review_close(void);
 /* The account changed (muse_account_forget()): the reply kept goes, and a turn handed out before this never stores
