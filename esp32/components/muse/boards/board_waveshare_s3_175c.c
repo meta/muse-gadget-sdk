@@ -36,6 +36,7 @@
 #include "esp_log.h"
 #include "esp_lv_adapter.h"
 #include "muse_lcd_touch_read.h"
+#include "muse_amoled_touch.h"
 #include "muse_lvgl_hold.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -192,6 +193,7 @@ static lv_display_t *display_start(lv_indev_t **touch)
     esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
     tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_cfg);
+    if (*touch) touch_capture(disp, *touch, s_tp);
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
@@ -224,6 +226,7 @@ static void send_sleep(void *sleep)
  * enters deep standby, whose wake pulses the reset line shared with touch. */
 static void panel_sleep(bool sleep)
 {
+    touch_pause(sleep);
     muse_lcd_bands_run(send_sleep, &sleep);
     vTaskDelay(pdMS_TO_TICKS(120));   /* settle before the next command */
 }
