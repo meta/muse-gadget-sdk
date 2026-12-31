@@ -44,6 +44,8 @@ static int s_reads;
 static int s_next_mv, s_high_reads;
 static int s_last_read = -1;   /* the register read last */
 static int s_read_order[16], s_read_n;   /* the registers read, in order (the first 16) */
+#define OP_WRITE 0x100
+static int s_ops[64], s_op_n;   /* every transfer tried, in order: a read's register, a write's | OP_WRITE (the first 64) */
 static int s_fail_read = -1, s_fail_write = -1;
 static bool s_fail_after_write;   /* s_fail_write's write takes effect, then reports its error */
 static esp_err_t s_fail_err = ESP_ERR_TIMEOUT;   /* what a failed transfer returns */
@@ -64,6 +66,9 @@ esp_err_t i2c_master_bus_add_device(i2c_master_bus_handle_t bus, const i2c_devic
 esp_err_t i2c_master_transmit(i2c_master_dev_handle_t dev, const uint8_t *buf, size_t len, int timeout_ms)
 {
     assert(dev == &s_axp && len == 2 && timeout_ms > 0);
+    if (s_op_n < 64) {
+        s_ops[s_op_n++] = OP_WRITE | buf[0];
+    }
     if (buf[0] == s_fail_write && !s_fail_after_write) {
         return s_fail_err;
     }
@@ -84,6 +89,9 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t
     s_last_read = wbuf[0];
     if (s_read_n < 16) {
         s_read_order[s_read_n++] = wbuf[0];
+    }
+    if (s_op_n < 64) {
+        s_ops[s_op_n++] = wbuf[0];
     }
     if (wbuf[0] == s_fail_read) {
         return s_fail_err;
@@ -111,23 +119,69 @@ static int total_writes(void)
     return n;
 }
 
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_ESPTOOLPY_FLASHSIZE_32MB && CONFIG_MUSE_ROUND_TERMINATION_25MA
-static void round_termination(void)
+/* The 1.75C's factory charger profile (REG62 200 mA, REG63 25 mA with termination off, REG64 4.1 V, REG67), on USB
+ * and charging at 4098 mV, with the battery reading already on. */
+static void factory_profile(void)
 {
-    assert(attach(&s_bus) == ESP_OK);
     s_regs[0x62] = 8;
+    s_regs[0x63] = 1;
     s_regs[0x64] = 2;
     s_regs[0x67] = 0xe6;
     s_regs[REG_STATUS1] = 0x38;
     s_regs[REG_STATUS2] = 0x33;
     s_regs[REG_VBAT_H] = 16;
     s_regs[REG_VBAT_L] = 2;
+    s_regs[REG_BAT_DETECT] = 1;
+    s_regs[REG_GAUGE_CTRL] = GAUGE_ON;
+    s_regs[REG_ADC_ENABLE] = 1;
+}
+
+/* muse_pmu_early()'s first attach, up to the board's step: what turned it on and off, then the battery reading's
+ * three enables. Then the reading: status, percentage and VBAT (high, low, high). */
+static const int s_early_first[] = { REG_PWRON_STATUS, REG_PWROFF_STATUS, REG_BAT_DETECT, REG_ADC_ENABLE,
+                                     REG_GAUGE_CTRL };
+static const int s_early_reading[] = { REG_STATUS1, REG_STATUS2, REG_BAT_PERCENT, REG_VBAT_H, REG_VBAT_L, REG_VBAT_H };
+
+/* s_ops from *at, as expected: n transfers. */
+static void ops_are(int *at, const int *expected, int n)
+{
+    assert(*at + n <= s_op_n);
+    for (int i = 0; i < n; i++) {
+        assert(s_ops[*at + i] == expected[i]);
+    }
+    *at += n;
+}
+
+#if !CONFIG_MUSE_PMU_EARLY_BOARD
+/* Without a board step (every board but a 1.75C with CONFIG_MUSE_ROUND_TERMINATION_25MA), the early check only
+ * reads, the 1.75C's factory profile included: REG63 is left as it is. */
+static void early_check_only_reads(void)
+{
+    factory_profile();
+    muse_cd_reading_t power;
+    assert(muse_pmu_early(&s_bus, &power) == ESP_OK && power.usb && power.battery_mv == 4098);
+    int at = 0;
+    ops_are(&at, s_early_first, 5);
+    ops_are(&at, s_early_reading, 6);
+    assert(at == s_op_n && !total_writes() && s_regs[0x63] == 1);
+}
+#endif
+
+#if CONFIG_MUSE_ROUND_TERMINATION_25MA
+/* The trial, cut from board_waveshare_s3_175c.c by test_muse_pmu.py: muse_pmu_early() calls its
+ * muse_pmu_early_board(). */
+#include "board_pmu_early.c"
+
+static void round_termination(void)
+{
+    assert(attach(&s_bus) == ESP_OK);
+    factory_profile();
     for (int value = 0; value <= 255; ++value) {
         if (value == 1) {
             continue;
         }
         s_regs[0x63] = value;
-        assert((enable_round_termination() == ESP_OK) == (value == 0x11));
+        assert((enable_round_termination(s_dev) == ESP_OK) == (value == 0x11));
     }
     s_regs[0x63] = 1;
     const uint8_t invalid[][2] = {
@@ -138,25 +192,32 @@ static void round_termination(void)
     for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
         uint8_t reg = invalid[i][0], saved = s_regs[reg];
         s_regs[reg] = invalid[i][1];
-        assert(enable_round_termination() != ESP_OK);
+        assert(enable_round_termination(s_dev) != ESP_OK);
         s_regs[reg] = saved;
     }
-    s_regs[REG_BAT_DETECT] = 1;
-    s_regs[REG_GAUGE_CTRL] = GAUGE_ON;
-    s_regs[REG_ADC_ENABLE] = 1;
     s_fail_read = REG_VBAT_L;
-    assert(enable_round_termination() != ESP_OK && !total_writes());
+    assert(enable_round_termination(s_dev) != ESP_OK && !total_writes());
     s_fail_read = -1;
+    /* Through muse_pmu_early(), as charge dark calls it: at the first attach, after the battery reading is on and
+     * before the first reading. A write that lands but reports an error is tried once. */
     s_fail_write = 0x63;
     s_fail_after_write = true;
+    s_op_n = 0;
     muse_cd_reading_t power;
     assert(muse_pmu_early(&s_bus, &power) == ESP_OK);
     assert(s_regs[0x63] == 0x11 && total_writes() == 1);
+    static const int trial[] = { 0x62, 0x64, 0x67, 0x63, REG_STATUS1, REG_STATUS2, REG_VBAT_H, REG_VBAT_L, REG_VBAT_H,
+                                 OP_WRITE | 0x63 };
+    int at = 0;
+    ops_are(&at, s_early_first, 5);
+    ops_are(&at, trial, 10);
+    ops_are(&at, s_early_reading, 6);
+    assert(at == s_op_n);
     s_regs[0x63] = 1;
     assert(muse_pmu_early(&s_bus, &power) == ESP_OK && total_writes() == 1);
     s_fail_write = -1;
-    assert(enable_round_termination() == ESP_OK && s_regs[0x63] == 0x11);
-    assert(enable_round_termination() == ESP_OK && total_writes() == 2);
+    assert(enable_round_termination(s_dev) == ESP_OK && s_regs[0x63] == 0x11);
+    assert(enable_round_termination(s_dev) == ESP_OK && total_writes() == 2);
 }
 #endif
 
@@ -532,7 +593,7 @@ int main(int argc, char **argv)
     case 3: no_pmu(); break;
     case 4: sixteen_second_shutdown_follows_the_hold(); break;
     case 5: sixteen_second_errors(); break;
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_ESPTOOLPY_FLASHSIZE_32MB && CONFIG_MUSE_ROUND_TERMINATION_25MA
+#if CONFIG_MUSE_ROUND_TERMINATION_25MA
     case 12: round_termination(); break;
 #endif
     case 6: low_battery_cut(); break;
@@ -540,6 +601,9 @@ int main(int argc, char **argv)
     case 8: checked_key_read(); break;
     case 9: latched_press_seen_up_at_the_read_before(); break;
     case 10: voltage_across_byte_boundary(); break;
+#if !CONFIG_MUSE_PMU_EARLY_BOARD
+    case 13: early_check_only_reads(); break;
+#endif
     default: return 2;
     }
     return 0;

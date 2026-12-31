@@ -86,6 +86,68 @@ static esp_err_t early_power(muse_cd_reading_t *out)
     return ESP_OK;
 }
 
+#if CONFIG_MUSE_ROUND_TERMINATION_25MA
+/* Bench trial for a specific factory setup (AXP2101 registers 0x62-64
+ * and 0x67). Observe the original voltage, current and timer limits.
+ * Never change the threshold, restart charging or undo an enabled bit.
+ * muse_pmu_early() runs it from early_power() above, at its first attach,
+ * on the device it attached, with its transfers (50 ms timeouts). */
+#define AXP_STATUS1 0x00   /* VBUS good, battery present, regulation */
+#define AXP_STATUS2 0x01   /* the charger's state */
+#define AXP_VBAT_H 0x34    /* bits[4:0]; 1 mV per count with AXP_VBAT_L */
+#define AXP_VBAT_L 0x35
+
+static esp_err_t axp_rd(i2c_master_dev_handle_t pmu, uint8_t reg, uint8_t *val)
+{
+    return i2c_master_transmit_receive(pmu, &reg, 1, val, 1, 50);
+}
+
+static esp_err_t axp_wr(i2c_master_dev_handle_t pmu, uint8_t reg, uint8_t val)
+{
+    uint8_t buf[2] = { reg, val };
+    return i2c_master_transmit(pmu, buf, sizeof(buf), 50);
+}
+
+static esp_err_t enable_round_termination(i2c_master_dev_handle_t pmu)
+{
+    uint8_t cc, target, timer, term, s1, s2, hi, lo, check;
+    if (axp_rd(pmu, 0x62, &cc) != ESP_OK || axp_rd(pmu, 0x64, &target) != ESP_OK ||
+        axp_rd(pmu, 0x67, &timer) != ESP_OK || axp_rd(pmu, 0x63, &term) != ESP_OK ||
+        axp_rd(pmu, AXP_STATUS1, &s1) != ESP_OK || axp_rd(pmu, AXP_STATUS2, &s2) != ESP_OK) {
+        return ESP_FAIL;
+    }
+    /* Require USB, battery, no input or thermal regulation and normal mode. */
+    if (cc != 0x08 || target != 0x02 || timer != 0xe6 || (s1 & 0x2f) != 0x28 ||
+        (s2 & 0x08) || (s2 & 7) > 5 || (s2 & 0x60) == 0x60) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (term == 0x11) {
+        return ESP_OK;
+    }
+    if (term != 0x01 || axp_rd(pmu, AXP_VBAT_H, &hi) != ESP_OK || axp_rd(pmu, AXP_VBAT_L, &lo) != ESP_OK ||
+        axp_rd(pmu, AXP_VBAT_H, &check) != ESP_OK || (hi & 31) != (check & 31)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    unsigned mv = ((hi & 31) << 8) | lo;
+    if (!mv || mv > 4100) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (axp_wr(pmu, 0x63, term | 0x10) != ESP_OK || axp_rd(pmu, 0x63, &check) != ESP_OK || check != 0x11) {
+        return ESP_FAIL;
+    }
+    return ESP_OK;
+}
+
+/* muse_pmu_early()'s board step (CONFIG_MUSE_PMU_EARLY_BOARD, muse_pmu.h): first attach only, never retried, since
+ * a failed transfer can have taken effect. */
+void muse_pmu_early_board(i2c_master_dev_handle_t dev)
+{
+    if (enable_round_termination(dev) != ESP_OK) {
+        ESP_LOGW(TAG, "25 mA termination skipped or unconfirmed");
+    }
+}
+#endif
+
 /* SAFE mode's key: BOOT (GPIO0), read raw: SAFE skips init(). */
 static bool safe_key(void)
 {

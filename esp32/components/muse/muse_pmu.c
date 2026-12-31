@@ -428,41 +428,6 @@ esp_err_t muse_pmu_read_power_gauged(muse_power_t *out)
     return ESP_OK;
 }
 
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_ESPTOOLPY_FLASHSIZE_32MB && CONFIG_MUSE_ROUND_TERMINATION_25MA
-/* Bench trial for a specific factory setup (AXP2101 registers 0x62-64
- * and 0x67). Observe the original voltage, current and timer limits.
- * Never change the threshold, restart charging or undo an enabled bit. */
-static esp_err_t enable_round_termination(void)
-{
-    uint8_t cc, target, timer, term, s1, s2, hi, lo, check;
-    if (rd(0x62, &cc) != ESP_OK || rd(0x64, &target) != ESP_OK ||
-        rd(0x67, &timer) != ESP_OK || rd(0x63, &term) != ESP_OK ||
-        rd(REG_STATUS1, &s1) != ESP_OK || rd(REG_STATUS2, &s2) != ESP_OK) {
-        return ESP_FAIL;
-    }
-    /* Require USB, battery, no input or thermal regulation and normal mode. */
-    if (cc != 0x08 || target != 0x02 || timer != 0xe6 || (s1 & 0x2f) != 0x28 ||
-        (s2 & 0x08) || (s2 & 7) > 5 || (s2 & 0x60) == 0x60) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (term == 0x11) {
-        return ESP_OK;
-    }
-    if (term != 0x01 || rd(REG_VBAT_H, &hi) != ESP_OK || rd(REG_VBAT_L, &lo) != ESP_OK ||
-        rd(REG_VBAT_H, &check) != ESP_OK || (hi & 31) != (check & 31)) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    unsigned mv = ((hi & 31) << 8) | lo;
-    if (!mv || mv > 4100) {
-        return ESP_ERR_INVALID_STATE;
-    }
-    if (wr(0x63, term | 0x10) != ESP_OK || rd(0x63, &check) != ESP_OK || check != 0x11) {
-        return ESP_FAIL;
-    }
-    return ESP_OK;
-}
-#endif
-
 /*
  * (muse_charge_dark.h). Whether VBUS insertion turns the AXP2101 on is
  * fixed in its eFuse ("VBUS low go high ... configured by customization",
@@ -485,11 +450,8 @@ esp_err_t muse_pmu_early(i2c_master_bus_handle_t bus, muse_cd_reading_t *out)
         if (battery_reading_on()) {
             vTaskDelay(pdMS_TO_TICKS(500));   /* a detection and an ADC pass before the first reading */
         }
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_ESPTOOLPY_FLASHSIZE_32MB && CONFIG_MUSE_ROUND_TERMINATION_25MA
-        /* First attach only. A failed transfer can have taken effect. */
-        if (enable_round_termination() != ESP_OK) {
-            ESP_LOGW(TAG, "25 mA termination skipped or unconfirmed");
-        }
+#if CONFIG_MUSE_PMU_EARLY_BOARD
+        muse_pmu_early_board(s_dev);   /* first attach only */
 #endif
     }
     muse_power_t p = { 0 };

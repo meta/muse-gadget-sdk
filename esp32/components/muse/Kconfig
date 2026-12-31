@@ -400,12 +400,23 @@ menu "Muse"
     config MUSE_ROUND_TERMINATION_25MA
         bool "Experimental 1.75C charge termination for a verified cell"
         depends on MUSE_BOARD_WAVESHARE_S3_175C && ESPTOOLPY_FLASHSIZE_32MB
+        # Only charge dark's early power-up check runs it (muse_pmu_early),
+        # and the power-test image never reaches that.
+        depends on MUSE_CHARGE_DARK && !MUSE_POWER_TEST
         default n
+        select MUSE_PMU_EARLY_BOARD
         help
             Bench evaluation only. Leave off unless the supplier confirms
             25 mA termination, 4.10 V and 200 mA for the fitted cell.
             On USB boot the PMU may retain the change across a firmware
             rollback. This does not identify the cell or measure current.
+
+    config MUSE_PMU_EARLY_BOARD
+        bool
+        help
+            Selected by a board option whose board file defines
+            muse_pmu_early_board() (muse_pmu.h). muse_pmu_early() calls it
+            once per boot, at its first attach.
 
     config MUSE_SCREEN_ROTATION
         bool "Rotate the display using the motion sensor"
