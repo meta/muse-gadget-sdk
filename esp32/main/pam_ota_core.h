@@ -58,9 +58,12 @@ bool pam_ota_url_allowed(const char *url);
  * or non-hex character. */
 bool pam_ota_parse_sha256(const char *hex, uint8_t out[32]);
 
-/* Same version policy as main/ota.c: numeric MAJOR.MINOR.PATCH wins; if equal,
- * any string difference (e.g. X.Y.Z+g<sha>) counts as newer and identical
- * strings count as not newer. Placeholder 999.0.0 accepts any different string. */
+/* Strict semantic-version precedence: only numeric MAJOR.MINOR.PATCH decides.
+ * Build metadata (`+g<sha>`, `.dirty`; cmake/version.cmake) is ignored, and
+ * equal numbers are not newer whatever the strings differ in, so a clean
+ * release X.Y.Z and its dev builds never offer each other as an update.
+ * Placeholder 999.0.0 (before version.txt held a real release) accepts any
+ * candidate that is not also 999.0.0. */
 bool pam_ota_version_is_newer(const char *cand, const char *cur);
 
 /* Strictly parses and validates a manifest v1 JSON document.

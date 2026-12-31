@@ -15,15 +15,21 @@
 
 """Build and optionally publish a Pam puck OTA release to GitHub Releases.
 
-Default mode is dry-run: builds the pam-puck profile (without any SDK-token
-fragment), verifies no token/Wi-Fi secrets are embedded, runs relevant host
-tests, writes pam-puck-<sanitized-version>.bin and pam-puck-manifest.json
-locally, and prints the exact gh command without uploading or creating a tag.
+Releases are semantic versions: esp32/version.txt holds MAJOR.MINOR.PATCH and
+is bumped in the release PR before merge (MAJOR = pairing/NVS/OTA-incompatible,
+MINOR = feature, PATCH = fix). The script reads that number, builds the
+pam-puck profile with -DPROJECT_VER=<version.txt> (no SDK-token fragment) so
+the embedded esp_app_desc_t.version is the clean release string, verifies no
+token/Wi-Fi secrets are embedded, runs relevant host tests, writes
+pam-puck-v<version>.bin and pam-puck-manifest.json locally, and prints the
+exact gh command without uploading or creating a tag.
 
-Pass --publish explicitly to create the GitHub release on the fork.
-After creating a new release and verifying its uploaded assets, --publish
-deletes older pam-puck-* releases and their tags so only the latest firmware
-release is kept in storage.
+Default mode is dry-run. Pass --publish explicitly to create the GitHub
+release and tag pam-puck-v<version> on the fork. After creating a new release
+and verifying its uploaded assets, --publish deletes older pam-puck-*
+releases and their tags so only the latest firmware release is kept in
+storage; publishing a version that already exists is refused (bump
+version.txt instead).
 Stdlib only; does not depend on GitHub Actions.
 """
 
@@ -42,6 +48,9 @@ import sys
 
 REPO_SLUG = "utsavdotpro/muse-gadget-sdk"
 RELEASE_URL_PREFIX = f"https://github.com/{REPO_SLUG}/releases/download"
+# Every OTA release is tagged and named pam-puck-vX.Y.Z. The pam-puck- prefix
+# is also what the latest-only cleanup matches, so keep it.
+RELEASE_TAG_PREFIX = "pam-puck-"
 EXPECTED_BOARD_DEFAULT = "muse-gadget-waveshare-s3-175c"
 SLOT_LIMIT_BYTES = 4 * 1024 * 1024
 MIN_IMAGE_BYTES = 256
@@ -49,6 +58,10 @@ ESP_APP_DESC_MAGIC = 0xABCD5432
 ESP_APP_DESC_OFFSET = 32
 ESP_APP_DESC_VERSION_OFFSET = ESP_APP_DESC_OFFSET + 16
 ESP_APP_DESC_VERSION_LEN = 32
+
+VERSION_FILE_NAME = "version.txt"
+RELEASE_VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
+PLACEHOLDER_VERSION = "999.0.0"
 
 SDKCONFIG_DEFAULTS = (
     "sdkconfig.defaults;"
@@ -90,17 +103,28 @@ def run_cmd(
     return result
 
 
-def sanitize_version(version: str) -> str:
-    """Sanitize version for GitHub release tags and asset filenames.
+def parse_release_version(text: str) -> str:
+    """Return the MAJOR.MINOR.PATCH release number held in version.txt."""
+    version = text.strip()
+    if not RELEASE_VERSION_RE.fullmatch(version):
+        raise PublishError(
+            f"version.txt must hold MAJOR.MINOR.PATCH, not {version!r}"
+        )
+    if version == PLACEHOLDER_VERSION:
+        raise PublishError(
+            "version.txt holds 999.0.0, the old placeholder; give a real release number"
+        )
+    return version
 
-    GitHub Releases rewrites '+' to '.' in uploaded asset filenames, so both
-    the tag and filename replace '+' and other non-[A-Za-z0-9._-] chars with
-    '-'. The manifest's `version` field keeps the exact embedded string.
-    """
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", version).strip("-.")
-    if not cleaned:
-        raise PublishError(f"cannot sanitize empty version {version!r}")
-    return cleaned
+
+def read_release_version(esp32_dir: Path) -> str:
+    """Read the release version from <esp32>/version.txt (never from the cwd)."""
+    path = esp32_dir / VERSION_FILE_NAME
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise PublishError(f"cannot read release version from {path}: {exc}") from exc
+    return parse_release_version(text)
 
 
 def parse_sdkconfig(text: str) -> dict[str, str]:
@@ -211,10 +235,10 @@ def build_manifest(
         raise PublishError("sha256 must be 64 lowercase hex characters")
     if not re.fullmatch(r"[0-9a-fA-F]{8,40}", git_sha):
         raise PublishError(f"invalid git_sha {git_sha!r}")
+    version = parse_release_version(version)
 
-    sanitized = sanitize_version(version)
-    tag = f"pam-puck-{sanitized}"
-    filename = f"pam-puck-{sanitized}.bin"
+    tag = f"{RELEASE_TAG_PREFIX}v{version}"
+    filename = f"{RELEASE_TAG_PREFIX}v{version}.bin"
     url = f"{RELEASE_URL_PREFIX}/{tag}/{filename}"
     manifest: dict[str, object] = {
         "schema": 1,
@@ -260,7 +284,9 @@ def check_release_absent(repo_root: Path, tag: str) -> None:
         cwd=repo_root,
     ).stdout.strip()
     if remote_tag:
-        raise PublishError(f"tag {tag} already exists on origin; refusing to overwrite")
+        raise PublishError(
+            f"tag {tag} already exists on origin; bump esp32/version.txt for a new release"
+        )
 
     gh_check = run_cmd(
         ["gh", "release", "view", tag, "--repo", REPO_SLUG],
@@ -268,7 +294,10 @@ def check_release_absent(repo_root: Path, tag: str) -> None:
         check=False,
     )
     if gh_check.returncode == 0:
-        raise PublishError(f"GitHub release {tag} already exists in {REPO_SLUG}; refusing to overwrite")
+        raise PublishError(
+            f"GitHub release {tag} already exists in {REPO_SLUG}; "
+            "bump esp32/version.txt for a new release"
+        )
 
 
 def list_older_pam_releases(repo_root: Path, current_tag: str) -> list[str]:
@@ -355,7 +384,7 @@ def delete_older_pam_releases(repo_root: Path, older_tags: list[str], current_ta
 
 def format_release_notes(*, version: str, git_sha: str, size: int, sha256_hex: str) -> str:
     return (
-        f"Pam puck firmware release `{version}`\n\n"
+        f"Pam puck firmware release `{version}` (semantic version from `esp32/version.txt`)\n\n"
         f"- Commit: `{git_sha}`\n"
         f"- Size: `{size}` bytes\n"
         f"- SHA-256: `{sha256_hex}`\n"
@@ -390,18 +419,25 @@ def build_gh_command(
     ]
 
 
-def validate_image_version_for_head(version: str, head_sha: str) -> None:
-    """Refuse dirty or stale firmware versions that do not match HEAD."""
-    if not version or ".dirty" in version:
+def validate_image_version(version: str, expected: str) -> None:
+    """Require the embedded version to be exactly the version.txt release string.
+
+    Dev/local builds embed X.Y.Z+g<sha> (and .dirty with uncommitted changes)
+    from cmake/version.cmake; those are never publishable. run_build passes
+    -DPROJECT_VER=<version.txt> so a release build embeds the clean number.
+    """
+    if not version:
         raise PublishError(
-            f"refusing to publish: embedded version {version!r} is dirty or empty"
+            f"refusing to publish: embedded firmware version is empty, "
+            f"expected {expected!r} from esp32/version.txt"
         )
-    expected_suffix = f"+g{head_sha[:8].lower()}"
-    if not version.lower().endswith(expected_suffix):
-        raise PublishError(
-            f"refusing to publish: embedded version {version!r} does not end with "
-            f"{expected_suffix!r} for HEAD {head_sha} (stale build cache?)"
-        )
+    if version == expected:
+        return
+    raise PublishError(
+        f"refusing to publish: embedded firmware version {version!r} does not match "
+        f"esp32/version.txt ({expected!r}); bump or fix esp32/version.txt "
+        "(dev builds carry +g<sha> and are not publishable)"
+    )
 
 
 def safe_clean_build_dir(esp32_dir: Path, build_dir: Path) -> None:
@@ -429,7 +465,7 @@ def safe_clean_build_dir(esp32_dir: Path, build_dir: Path) -> None:
         shutil.rmtree(build_resolved)
 
 
-def run_build(esp32_dir: Path, build_dir: Path) -> None:
+def run_build(esp32_dir: Path, build_dir: Path, version: str) -> None:
     if shutil.which("idf.py") is None:
         raise PublishError(
             "idf.py not found in PATH; activate ESP-IDF v6.0.3 (export.sh) before running"
@@ -440,6 +476,7 @@ def run_build(esp32_dir: Path, build_dir: Path) -> None:
         "-B",
         str(build_dir),
         "-DIDF_TARGET=esp32s3",
+        f"-DPROJECT_VER={version}",
         f"-DSDKCONFIG={build_dir / 'sdkconfig'}",
         f"-DSDKCONFIG_DEFAULTS={SDKCONFIG_DEFAULTS}",
         "build",
@@ -497,6 +534,8 @@ def main(argv: list[str] | None = None) -> int:
     build_dir = (args.build_dir or (esp32_dir / "build-pam-puck-release")).resolve()
     out_dir = (args.out_dir or (build_dir / "pam-ota-release")).resolve()
 
+    release_version = read_release_version(esp32_dir)
+
     head_sha = check_git_preflight(
         repo_root,
         publish=args.publish,
@@ -504,7 +543,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if not args.skip_build:
-        run_build(esp32_dir, build_dir)
+        run_build(esp32_dir, build_dir, release_version)
 
     sdkconfig_path = build_dir / "sdkconfig"
     if not sdkconfig_path.exists():
@@ -517,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
         raise PublishError(f"built firmware binary not found: {bin_src}")
 
     version = read_image_version(bin_src)
-    validate_image_version_for_head(version, head_sha)
+    validate_image_version(version, release_version)
     bin_size = bin_src.stat().st_size
     sha256_hex = sha256_file(bin_src)
 
@@ -555,6 +594,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"Prepared release artifact: {bin_dst} ({bin_size} bytes)")
     print(f"Manifest written: {manifest_path}")
+    print(f"Release version {release_version} from {esp32_dir / VERSION_FILE_NAME}")
     print(manifest_json, end="")
 
     if not args.publish:

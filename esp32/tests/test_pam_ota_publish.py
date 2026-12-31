@@ -45,34 +45,91 @@ def _fake_bin(version: str, size: int = 1024) -> bytes:
 
 
 class PublishPamPuckTest(unittest.TestCase):
-    def test_sanitize_version_and_manifest(self) -> None:
-        self.assertEqual(pub.sanitize_version("1.0.0+g7c00e7ea"), "1.0.0-g7c00e7ea")
-        self.assertEqual(pub.sanitize_version("1.0.0+g7c00e7ea.dirty"), "1.0.0-g7c00e7ea.dirty")
+    def test_manifest_tag_filename_and_url(self) -> None:
         sha = "a" * 64
         tag, filename, m = pub.build_manifest(
             board=pub.EXPECTED_BOARD_DEFAULT,
-            version="1.0.0+g7c00e7ea",
-            git_sha="7c00e7ea14118d485252ab3d6c952ccfb5e4ce2c",
+            version="1.1.0",
+            git_sha="5a6031f5f193da1079b111a2f39eac29a78076a4",
             bin_size=1234567,
             sha256_hex=sha,
         )
-        self.assertEqual(tag, "pam-puck-1.0.0-g7c00e7ea")
-        self.assertEqual(filename, "pam-puck-1.0.0-g7c00e7ea.bin")
+        self.assertEqual(tag, "pam-puck-v1.1.0")
+        self.assertEqual(filename, "pam-puck-v1.1.0.bin")
         self.assertEqual(m["schema"], 1)
-        self.assertEqual(m["version"], "1.0.0+g7c00e7ea")
+        self.assertEqual(m["version"], "1.1.0")
+        self.assertEqual(m["git_sha"], "5a6031f5f193da1079b111a2f39eac29a78076a4")
         self.assertEqual(
             m["url"],
             "https://github.com/utsavdotpro/muse-gadget-sdk/releases/download/"
-            "pam-puck-1.0.0-g7c00e7ea/pam-puck-1.0.0-g7c00e7ea.bin",
+            "pam-puck-v1.1.0/pam-puck-v1.1.0.bin",
         )
         self.assertEqual(m["sha256"], sha)
         self.assertEqual(m["size"], 1234567)
+        # The latest-only cleanup matches the pam-puck- prefix, so the tag keeps it.
+        self.assertTrue(tag.startswith("pam-puck-"))
+
+    def test_manifest_rejects_dev_versions(self) -> None:
+        for bad in ("1.1.0+g5a6031f5", "1.1.0+g5a6031f5.dirty", "v1.1.0", "1.1", "999.0.0"):
+            with self.subTest(version=bad):
+                with self.assertRaises(pub.PublishError):
+                    pub.build_manifest(
+                        board=pub.EXPECTED_BOARD_DEFAULT,
+                        version=bad,
+                        git_sha="5a6031f5",
+                        bin_size=1024,
+                        sha256_hex="a" * 64,
+                    )
+
+    def test_release_version_parsing(self) -> None:
+        self.assertEqual(pub.parse_release_version("1.1.0\n"), "1.1.0")
+        self.assertEqual(pub.parse_release_version("  2.10.3  "), "2.10.3")
+        for bad in ("1.1", "v1.1.0", "999.0.0", "", "1.1.0-rc1", "1.1.0+g5a6031f5"):
+            with self.subTest(text=bad):
+                with self.assertRaises(pub.PublishError):
+                    pub.parse_release_version(bad)
+
+    def test_read_release_version_uses_the_esp32_dir(self) -> None:
+        # The path is relative to the esp32 directory, never the cwd.
+        self.assertEqual(pub.read_release_version(ROOT), "1.1.0")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(pub.PublishError):
+                pub.read_release_version(Path(tmp))
+            (Path(tmp) / pub.VERSION_FILE_NAME).write_text("1.1\n")
+            with self.assertRaises(pub.PublishError):
+                pub.read_release_version(Path(tmp))
+
+    def test_run_build_passes_project_ver(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            esp32_dir = Path(tmp) / "esp32"
+            esp32_dir.mkdir()
+            build_dir = esp32_dir / "build-pam-puck-release"
+            commands: list[list[str]] = []
+
+            def fake_run(cmd, **_kw):
+                commands.append(list(cmd))
+                return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+            with (
+                mock.patch.object(pub.shutil, "which", return_value="/usr/bin/idf.py"),
+                mock.patch.object(pub, "run_cmd", side_effect=fake_run),
+            ):
+                pub.run_build(esp32_dir, build_dir, "1.1.0")
+
+            self.assertEqual(len(commands), 1)
+            cmd = commands[0]
+            self.assertEqual(cmd[0], "idf.py")
+            self.assertIn("-DPROJECT_VER=1.1.0", cmd)
+            self.assertIn("build", cmd)
+            self.assertIn("-DIDF_TARGET=esp32s3", cmd)
+            self.assertIn(f"-DSDKCONFIG={build_dir / 'sdkconfig'}", cmd)
+            self.assertIn(f"-DSDKCONFIG_DEFAULTS={pub.SDKCONFIG_DEFAULTS}", cmd)
 
     def test_manifest_rejects_oversize_and_bad_sha(self) -> None:
         with self.assertRaises(pub.PublishError):
             pub.build_manifest(
                 board=pub.EXPECTED_BOARD_DEFAULT,
-                version="1.0.0",
+                version="1.1.0",
                 git_sha="7c00e7ea",
                 bin_size=pub.SLOT_LIMIT_BYTES,
                 sha256_hex="a" * 64,
@@ -80,7 +137,7 @@ class PublishPamPuckTest(unittest.TestCase):
         with self.assertRaises(pub.PublishError):
             pub.build_manifest(
                 board=pub.EXPECTED_BOARD_DEFAULT,
-                version="1.0.0",
+                version="1.1.0",
                 git_sha="7c00e7ea",
                 bin_size=1024,
                 sha256_hex="bad",
@@ -183,7 +240,7 @@ class PublishPamPuckTest(unittest.TestCase):
             build_dir = Path(tmp) / "build"
             out_dir = Path(tmp) / "out"
             build_dir.mkdir()
-            raw = _fake_bin("1.0.0+g77777777", 2048)
+            raw = _fake_bin("1.1.0", 2048)
             (build_dir / "muse-gadget.bin").write_bytes(raw)
             (build_dir / "sdkconfig").write_text(
                 'CONFIG_GADGET_SDK_TOKEN=""\n'
@@ -230,6 +287,8 @@ class PublishPamPuckTest(unittest.TestCase):
             manifest = json.loads((out_dir / "pam-puck-manifest.json").read_text())
             self.assertEqual(manifest["sha256"], hashlib.sha256(raw).hexdigest())
             self.assertEqual(manifest["size"], len(raw))
+            self.assertEqual(manifest["version"], "1.1.0")
+            self.assertEqual(manifest["file"], "pam-puck-v1.1.0.bin")
             self.assertTrue((out_dir / manifest["file"]).exists())
 
     def test_keep_only_latest_retention_and_cleanup_guards(self) -> None:
@@ -298,7 +357,7 @@ class PublishPamPuckTest(unittest.TestCase):
             build_dir = Path(tmp) / "build"
             out_dir = Path(tmp) / "out"
             build_dir.mkdir()
-            raw = _fake_bin("1.0.1+gaaaaaaaa", 2048)
+            raw = _fake_bin("1.1.0", 2048)
             (build_dir / "muse-gadget.bin").write_bytes(raw)
             (build_dir / "sdkconfig").write_text(
                 'CONFIG_GADGET_SDK_TOKEN=""\n'
@@ -328,7 +387,7 @@ class PublishPamPuckTest(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
                 if cmd[:3] == ["gh", "release", "view"] and "--json" in cmd:
                     return subprocess.CompletedProcess(
-                        cmd, 0, stdout=json.dumps({"tagName": "pam-puck-1.0.1-gnew1234", "assets": []}), stderr=""
+                        cmd, 0, stdout=json.dumps({"tagName": "pam-puck-v1.1.0", "assets": []}), stderr=""
                     )
                 raise AssertionError(f"unexpected command: {cmd}")
 
@@ -364,7 +423,7 @@ class PublishPamPuckTest(unittest.TestCase):
                         cmd, 0, stdout=json.dumps([{"tagName": "pam-puck-1.0.0-gold"}]), stderr=""
                     )
                 if cmd[:3] == ["gh", "release", "create"]:
-                    order.append("create")
+                    order.append(f"create:{cmd[3]}")
                     return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
                 if cmd[:3] == ["gh", "release", "view"] and "--json" in cmd:
                     order.append("verify")
@@ -372,9 +431,9 @@ class PublishPamPuckTest(unittest.TestCase):
                         cmd,
                         0,
                         stdout=json.dumps({
-                            "tagName": "pam-puck-1.0.1-gaaaaaaaa",
+                            "tagName": "pam-puck-v1.1.0",
                             "assets": [
-                                {"name": "pam-puck-1.0.1-gaaaaaaaa.bin", "size": len(raw)},
+                                {"name": "pam-puck-v1.1.0.bin", "size": len(raw)},
                                 {"name": "pam-puck-manifest.json", "size": 300},
                             ],
                         }),
@@ -396,31 +455,54 @@ class PublishPamPuckTest(unittest.TestCase):
                     "--out-dir", str(out_dir),
                 ])
             self.assertEqual(rc, 0)
-            self.assertEqual(order, ["create", "verify", "delete:pam-puck-1.0.0-gold"])
+            self.assertEqual(
+                order, ["create:pam-puck-v1.1.0", "verify", "delete:pam-puck-1.0.0-gold"]
+            )
 
-    def test_validate_image_version_for_head_and_safe_clean(self) -> None:
+            # The uploaded asset is pam-puck-v<version>.bin from version.txt.
+            manifest = json.loads((out_dir / "pam-puck-manifest.json").read_text())
+            self.assertEqual(manifest["version"], "1.1.0")
+            self.assertEqual(manifest["file"], "pam-puck-v1.1.0.bin")
+            self.assertEqual(
+                manifest["url"],
+                "https://github.com/utsavdotpro/muse-gadget-sdk/releases/download/"
+                "pam-puck-v1.1.0/pam-puck-v1.1.0.bin",
+            )
+
+    def test_validate_image_version_and_safe_clean(self) -> None:
         head = "54aab83a78a17714e8266ca422adad458abbf5d7"
-        pub.validate_image_version_for_head("1.0.0+g54aab83a", head)
-        pub.validate_image_version_for_head("1.0.0+g54AAB83A", head)
+        # The embedded version must be exactly version.txt's release string.
+        pub.validate_image_version("1.1.0", "1.1.0")
 
         for bad in (
             "",
+            "1.1.0+g5a6031f5",
+            "1.1.0+g5a6031f5.dirty",
+            "1.1.0+g5A6031F5",
+            "1.1.0.dirty",
+            "1.1.0+nogit",
             "1.0.0",
-            "1.0.0+nogit",
-            "1.0.0+gc8614ee1",
-            "1.0.0+g54aab83a.dirty",
-            "1.0.0+gc8614ee1.dirty",
+            "1.1.1",
+            "1.1",
         ):
             with self.subTest(version=bad):
-                with self.assertRaises(pub.PublishError):
-                    pub.validate_image_version_for_head(bad, head)
+                with self.assertRaises(pub.PublishError) as ctx:
+                    pub.validate_image_version(bad, "1.1.0")
+                # The error names both strings so the publisher knows what to fix.
+                self.assertIn("esp32/version.txt", str(ctx.exception))
 
-        # main() refuses stale embedded version before writing manifest or invoking gh.
+        with self.assertRaises(pub.PublishError) as ctx:
+            pub.validate_image_version("1.1.0+g5a6031f5", "1.1.0")
+        self.assertIn("1.1.0+g5a6031f5", str(ctx.exception))
+        self.assertIn("'1.1.0'", str(ctx.exception))
+
+        # main() refuses a dev build (embedded +g<sha>) before writing any manifest
+        # or invoking gh, and names both the embedded string and version.txt.
         with tempfile.TemporaryDirectory() as tmp:
             build_dir = Path(tmp) / "build"
             out_dir = Path(tmp) / "out"
             build_dir.mkdir()
-            (build_dir / "muse-gadget.bin").write_bytes(_fake_bin("1.0.0+gc8614ee1", 2048))
+            (build_dir / "muse-gadget.bin").write_bytes(_fake_bin("1.1.0+g5a6031f5", 2048))
             (build_dir / "sdkconfig").write_text(
                 'CONFIG_GADGET_SDK_TOKEN=""\n'
                 '# CONFIG_HOMEHUB_OTA_ENABLED is not set\n'
@@ -448,7 +530,8 @@ class PublishPamPuckTest(unittest.TestCase):
                         "--build-dir", str(build_dir),
                         "--out-dir", str(out_dir),
                     ])
-            self.assertIn("+g54aab83a", str(ctx.exception))
+            self.assertIn("1.1.0+g5a6031f5", str(ctx.exception))
+            self.assertIn("esp32/version.txt", str(ctx.exception))
             self.assertFalse((out_dir / "pam-puck-manifest.json").exists())
 
         # safe_clean_build_dir deletes only guarded build-pam-puck* dirs inside esp32/.

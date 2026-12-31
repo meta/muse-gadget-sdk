@@ -110,9 +110,37 @@ Flash the first `CONFIG_MUSE_PAM_OTA=y` build once over USB (app-only, into
 the confirmed boot slot, without erasing NVS/files/`mg_queue`). Every release
 after that can be installed in one click from the puck.
 
+### Version scheme (semantic versions)
+
+Releases are semantic versions, and `esp32/version.txt` is the single source
+of truth. It holds `MAJOR.MINOR.PATCH`; `cmake/version.cmake` turns it into
+the version string every image embeds in `esp_app_desc_t.version`, which the
+puck's **Settings > About** FW row shows.
+
+| Bump | When |
+|---|---|
+| **MAJOR** | breaking: pairing, NVS or OTA-incompatible changes |
+| **MINOR** | new features (many shipped since the `1.0.0+g…` builds, so the first semantic release is **1.1.0**) |
+| **PATCH** | fixes |
+
+- **Bump `esp32/version.txt` in the release PR, before merge.** It is the
+  version that PR ships; merging without bumping means publishing is refused
+  (the tag already exists).
+- A release build embeds the clean `X.Y.Z` (the publish script passes
+  `-DPROJECT_VER=<version.txt>`, which `version.cmake` documents as winning).
+- Dev and local builds keep showing `X.Y.Z+g<sha8>` (and `.dirty` with
+  uncommitted changes). **They are not publishable**: the script requires the
+  embedded version to be exactly `version.txt`.
+- The puck judges updates by numeric `MAJOR.MINOR.PATCH` only
+  (`pam_ota_version_is_newer`): build metadata (`+g…`) is ignored, and equal
+  numbers are never "newer", so a clean release and its dev builds never
+  offer each other as an update. A puck on `1.0.0+g5a6031f5` therefore
+  updates to `1.1.0` once.
+
 ### Publish steps (Mac, no GitHub Actions)
 
-1. Merge the PR to `main` on `utsavdotpro/muse-gadget-sdk`.
+1. Merge the PR that bumps `esp32/version.txt` to `main` on
+   `utsavdotpro/muse-gadget-sdk`.
 2. Activate ESP-IDF **v6.0.3** in a shell on the Mac.
 3. Run a local dry-run first (builds without any SDK-token fragment, checks
    no token/Wi-Fi secrets are embedded, runs host tests, writes manifest and
@@ -128,37 +156,46 @@ python3 esp32/tools/publish_pam_puck.py
 python3 esp32/tools/publish_pam_puck.py --publish
 ```
 
+The script reads the release number from `esp32/version.txt` (relative to the
+script, never the cwd), refuses anything but `MAJOR.MINOR.PATCH` (and the old
+`999.0.0` placeholder), and builds with `-DPROJECT_VER=<that number>`.
 `--publish` refuses a dirty tree, refuses `HEAD != origin/main` (and refuses
 `--allow-non-main`), refuses any non-empty `CONFIG_GADGET_SDK_TOKEN`,
 `CONFIG_HOMEHUB_WIFI_SSID`, or `CONFIG_HOMEHUB_WIFI_PASSWORD`, refuses
 `CONFIG_HOMEHUB_OTA_ENABLED=y`, and refuses to overwrite an existing tag or
-release. Non-`--skip-build` runs cleanly wipe the dedicated
-`esp32/build-pam-puck-release` directory (guarded to stay inside `esp32/` with
-a `build-pam-puck` prefix and reject symlinks) so CMake never reuses a cached
-`PROJECT_VER`; the script also asserts the embedded binary version is not
-`.dirty` and ends with `+g<HEAD[:8]>` before writing any manifest or creating a
-release. Only the **latest** firmware release is kept in GitHub Releases so
-storage does not fill up: after the new release is created **and** both
-uploaded assets (`pam-puck-<sanitized-version>.bin` with matching size and
-non-empty `pam-puck-manifest.json`) are verified present, `--publish` deletes
-all older `pam-puck-*` releases and their tags (`--cleanup-tag`). Older
-releases are never deleted before the new upload is verified, and any cleanup
-failure is reported loudly as an error. Dry-run prints which older
-`pam-puck-*` releases would be deleted without deleting anything. Because
-GitHub Releases rewrites `+` to `.` in uploaded asset names, the tag and `.bin`
-filename sanitize `+` to `-` (for example `1.0.0+g7c00e7ea` ->
-`pam-puck-1.0.0-g7c00e7ea.bin`), while `manifest.version` keeps the exact
-embedded `esp_app_desc_t.version`.
+release (publishing the same version twice is impossible: bump
+`esp32/version.txt` instead). Non-`--skip-build` runs cleanly wipe the
+dedicated `esp32/build-pam-puck-release` directory (guarded to stay inside
+`esp32/` with a `build-pam-puck` prefix and reject symlinks) so CMake never
+reuses a stale `PROJECT_VER`; the script then asserts the embedded binary
+version is exactly `version.txt` — rejecting `+g…`, `.dirty` and any
+mismatch — before writing any manifest or creating a release. The manifest's
+`version` is that clean number, and `git_sha` is the full `HEAD` sha.
 
-Because no older release archive is kept, rolling back to an older firmware
-build means checking out and republishing that commit (or flashing it over
-USB). No backend or Railway service is used; GitHub Releases alone serves the
-manifest and firmware binary.
+The release is tagged `pam-puck-vX.Y.Z` with the asset
+`pam-puck-vX.Y.Z.bin` (e.g. `pam-puck-v1.1.0` /
+`pam-puck-v1.1.0.bin`) plus `pam-puck-manifest.json`. Only the **latest**
+firmware release is kept in GitHub Releases so storage does not fill up:
+after the new release is created **and** both uploaded assets
+(`pam-puck-vX.Y.Z.bin` with matching size and non-empty
+`pam-puck-manifest.json`) are verified present, `--publish` deletes all older
+`pam-puck-*` releases and their tags (`--cleanup-tag`). Older releases are
+never deleted before the new upload is verified, and any cleanup failure is
+reported loudly as an error. Dry-run prints which older `pam-puck-*` releases
+would be deleted without deleting anything. The `pam-puck-` prefix also keeps
+the fixed
+`releases/latest/download/pam-puck-manifest.json` URL working unchanged.
+
+Rolling back: because only the latest release is kept, publish a **higher
+patch** version (bump `esp32/version.txt`, merge, publish), or flash the
+older build over USB. No backend or Railway service is used; GitHub Releases
+alone serves the manifest and firmware binary.
 
 ### One-click update on the puck
 
 1. Open **Settings > About**. The **FW** row shows the running version
-   (5 taps on **FW** still enables developer mode).
+   (`X.Y.Z` on a release build, `X.Y.Z+g<sha8>` on a dev build; 5 taps on
+   **FW** still enables developer mode).
 2. Tap **Check for update** right below **FW** (no auto-check or auto-install).
 3. States: `Checking...` -> `Up to date <version>` or
    `Update <version> - tap to install`.

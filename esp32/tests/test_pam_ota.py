@@ -102,6 +102,17 @@ int main(void) {
         BOARD, SHA);
     expect_ok(buf);
 
+    /* The clean semver release shape (pam-puck-vX.Y.Z); the parser stays
+     * permissive about build metadata, so the +g fixture above still passes. */
+    snprintf(buf, sizeof(buf),
+        "{\"schema\":1,\"board\":\"%s\",\"version\":\"1.1.0\","
+        "\"git_sha\":\"%s\","
+        "\"file\":\"pam-puck-v1.1.0.bin\","
+        "\"url\":\"https://github.com/utsavdotpro/muse-gadget-sdk/releases/download/pam-puck-v1.1.0/pam-puck-v1.1.0.bin\","
+        "\"sha256\":\"%s\",\"size\":1234567}",
+        BOARD, "5a6031f5f193da1079b111a2f39eac29a78076a4", SHA);
+    expect_ok(buf);
+
     /* Wrong schema values */
     expect_fail(
         "{\"schema\":2,\"board\":\"muse-gadget-waveshare-s3-175c\",\"version\":\"1.0.1\","
@@ -209,13 +220,26 @@ int main(void) {
                                        PAM_OTA_MAX_SLOT_BYTES, &m, err, sizeof(err)));
     }
 
-    /* Version comparisons */
+    /* Version comparisons: strict semver precedence, build metadata ignored. */
     assert(!pam_ota_version_is_newer("1.0.0+g7c00e7ea", "1.0.0+g7c00e7ea"));
-    assert(pam_ota_version_is_newer("1.0.0+gdeadbeef", "1.0.0+g7c00e7ea"));
+    assert(!pam_ota_version_is_newer("1.0.0+gdeadbeef", "1.0.0+g7c00e7ea"));
     assert(pam_ota_version_is_newer("1.0.1", "1.0.0+g7c00e7ea"));
     assert(pam_ota_version_is_newer("1.1.0", "1.0.9"));
     assert(!pam_ota_version_is_newer("0.9.9", "1.0.0+g7c00e7ea"));
+    /* The 1.0.0+g builds -> the first clean semantic release. */
+    assert(pam_ota_version_is_newer("1.1.0", "1.0.0+g5a6031f5"));
+    /* A clean release and its own dev build are never newer than each other. */
+    assert(!pam_ota_version_is_newer("1.1.0+gdeadbeef", "1.1.0"));
+    assert(!pam_ota_version_is_newer("1.1.0", "1.1.0+gdeadbeef"));
+    assert(!pam_ota_version_is_newer("1.1.0", "1.1.0"));
+    /* Patch and major precedence. */
+    assert(pam_ota_version_is_newer("1.1.1", "1.1.0"));
+    assert(!pam_ota_version_is_newer("1.1.0", "1.1.1"));
+    assert(pam_ota_version_is_newer("2.0.0", "1.9.9"));
+    assert(!pam_ota_version_is_newer("1.9.9", "2.0.0"));
+    /* Placeholder. */
     assert(pam_ota_version_is_newer("1.0.0", "999.0.0"));
+    assert(pam_ota_version_is_newer("1.1.0", "999.0.0"));
     assert(!pam_ota_version_is_newer("999.0.0", "999.0.0"));
 
     puts("pam_ota_core passed");

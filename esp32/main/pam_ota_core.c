@@ -135,6 +135,11 @@ static void parse_ver(const char *s, long out[3]) {
     }
 }
 
+/* Strict semantic-version precedence: MAJOR.MINOR.PATCH decides, build
+ * metadata (`+g<sha>`, `.dirty`) is ignored, and equal numbers are not newer
+ * whatever the strings differ in. 999.0.0 was a placeholder every build
+ * carried before version.txt held a real release, so a device running it
+ * takes any candidate that is not also 999.0.0. */
 bool pam_ota_version_is_newer(const char *cand, const char *cur) {
     if (cur && strcmp(cur, "999.0.0") == 0) return cand && strcmp(cand, cur) != 0;
     long a[3], b[3];
@@ -143,7 +148,6 @@ bool pam_ota_version_is_newer(const char *cand, const char *cur) {
     for (int i = 0; i < 3; i++) {
         if (a[i] != b[i]) return a[i] > b[i];
     }
-    if (cand && cur && strcmp(cand, cur) != 0) return true;
     return false;
 }
 
