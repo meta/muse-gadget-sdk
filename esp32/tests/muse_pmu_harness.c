@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define CONFIG_MUSE_AXP2101_CHARGER_LOG 1
 #include "muse_pmu.c"
 
 #define COMMON_CFG 0x10
@@ -40,6 +41,7 @@ static struct fake_i2c_dev s_axp;
 static uint8_t s_regs[256];
 static int s_writes[256];      /* writes per register */
 static int s_reads;
+static int s_next_mv, s_high_reads;
 static int s_last_read = -1;   /* the register read last */
 static int s_read_order[16], s_read_n;   /* the registers read, in order (the first 16) */
 static int s_fail_read = -1, s_fail_write = -1;
@@ -87,6 +89,16 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t
         return s_fail_err;
     }
     *rbuf = s_regs[wbuf[0]];
+    if (wbuf[0] == REG_VBAT_H) {
+        ++s_high_reads;
+        if (s_next_mv < 0) {
+            s_regs[REG_VBAT_H] ^= 1;
+        } else if (s_next_mv) {
+            s_regs[REG_VBAT_H] = s_next_mv >> 8;
+            s_regs[REG_VBAT_L] = s_next_mv & 0xff;
+            s_next_mv = 0;
+        }
+    }
     return ESP_OK;
 }
 
@@ -153,6 +165,28 @@ static void round_termination(void)
 static uint32_t s_prompt_seq, s_seen_up = UINT32_MAX;
 uint32_t muse_link_prompt_seq(void) { return s_prompt_seq; }
 void muse_input_press_seen_up(uint32_t seq) { s_seen_up = seq; }
+
+static void charger_snapshot(void)
+{
+    assert(attach(&s_bus) == ESP_OK);
+    s_regs[REG_STATUS1] = 0x38;
+    s_regs[REG_STATUS2] = 0x33;
+    s_regs[0x62] = 8;
+    s_regs[0x63] = 1;
+    s_regs[0x64] = 2;
+    s_regs[0x67] = 0xe6;
+    log_charger();
+    assert(s_reads == 6);
+    s_regs[0x63] = 0x11;
+    log_charger();
+    s_regs[0x62] = 31;
+    s_regs[0x63] = 15;
+    s_regs[0x64] = 7;
+    log_charger();
+    s_fail_read = 0x63;
+    log_charger();
+    assert(total_writes() == 0);
+}
 
 /* Init: 10 s hold-off in REG27[3:2], every other bit kept. It leaves REG22
  * and REG10 as they are: boards that don't talk on PWR keep the PMU's own
@@ -462,11 +496,37 @@ static void checked_key_read(void)
     assert(muse_pmu_poll_key_witnessed(&ev) == ESP_OK && ev == MUSE_PMU_KEY_PRESS && s_seen_up == 12);
 }
 
+static void voltage_across_byte_boundary(void)
+{
+    assert(attach(&s_bus) == ESP_OK);
+    muse_power_t power;
+    s_regs[STATUS1] = 0x28;
+    s_regs[BAT_PERCENT] = 95;
+    s_regs[REG_VBAT_H] = 0x10;
+    s_regs[REG_VBAT_L] = 1;
+    s_next_mv = 4048;
+    assert(muse_pmu_read_power(&power) == ESP_OK && power.battery_mv == 4048);
+    s_next_mv = 4097;
+    assert(muse_pmu_read_power(&power) == ESP_OK && power.battery_mv == 4097);
+    s_regs[REG_VBAT_L] = 0xd0;
+    assert(muse_pmu_read_power(&power) == ESP_OK && power.battery_mv == 4304);
+    s_next_mv = -1;
+    s_high_reads = 0;
+    assert(muse_pmu_read_power(&power) == ESP_OK && !power.battery_mv && s_high_reads == 6);
+    s_fail_read = REG_VBAT_L;
+    assert(muse_pmu_read_power(&power) == ESP_OK && !power.battery_mv);
+    assert(power.usb && power.battery_pct == 95 && !total_writes());
+    s_regs[STATUS1] = 0;
+    s_high_reads = 0;
+    assert(muse_pmu_read_power(&power) == ESP_OK && !power.battery_mv && !s_high_reads);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
     switch (atoi(argv[1])) {
     case 0: init_sets_hold_off_only(); break;
+    case 11: charger_snapshot(); break;
     case 1: setter_changes_only_bit1(); break;
     case 2: errors_are_returned(); break;
     case 3: no_pmu(); break;
@@ -479,6 +539,7 @@ int main(int argc, char **argv)
     case 7: gauged_reading(); break;
     case 8: checked_key_read(); break;
     case 9: latched_press_seen_up_at_the_read_before(); break;
+    case 10: voltage_across_byte_boundary(); break;
     default: return 2;
     }
     return 0;
