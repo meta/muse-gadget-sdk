@@ -215,6 +215,13 @@ underflow flagged by PortAudio. These are counts of affected callbacks.
 If they accompany missing microphone audio or speaker crackle, compare
 another run with a higher `MUSEGADGET_PA_LATENCY`.
 
+A separate warning reports gaps between buffers read from the Linux SDK's
+bounded microphone queue. This identifies capture discarded when the reader
+falls behind, independently of PortAudio status or server-side input
+suppression. The count excludes capture before the first read, after the last
+read and between separate capture iterators; it is a lower bound, not a
+measurement of all missing microphone samples.
+
 Half duplex is the default: microphone input is gated during audible playback
 and a short settling tail. Silent media does not mute the mic or extend idle
 life. `--full-duplex` disables this echo protection; use headphones or your own
