@@ -868,11 +868,8 @@ final class GadgetLink extends VideoLink {
             }
             if (forCmd == Mg.CMD_STREAM_AUDIO || forCmd == Mg.CMD_CHANGE_DATA_TYPE) {
                 Log.w(TAG, "audio: refused (" + forCmd + " code " + code + ")");
-                synchronized (lock) {
-                    if (forCmd == Mg.CMD_STREAM_AUDIO) {
-                        audioOn = false;
-                        txType = videoType;
-                    }
+                if (forCmd == Mg.CMD_STREAM_AUDIO) {
+                    endAudioFromDevice();
                 }
             }
             if (forCmd == CMD_SET_SETTINGS) {
@@ -921,10 +918,7 @@ final class GadgetLink extends VideoLink {
             } else if (sub == 3) {
                 boolean kept = v.length >= 3 && v[2] == 0;
                 Log.i(TAG, "audio: the gadget stopped playback (" + (kept ? "played out" : "dropped") + ")");
-                synchronized (lock) {
-                    audioOn = false;
-                    txType = videoType;
-                }
+                endAudioFromDevice();
             }
             return;
         }
@@ -1588,6 +1582,16 @@ final class GadgetLink extends VideoLink {
             lock.notifyAll();
         }
         Log.i(TAG, "audio: start_streaming " + (lc3 ? "LC3" : "SBC") + " 16 kHz (" + frameBytes + " B frames)");
+    }
+
+    private void endAudioFromDevice() {
+        synchronized (lock) {
+            audioOn = false;
+            if (txType == audioType) {
+                /* Device-ended playback holds Data until our next change_data_type (mgcommands.h). */
+                txType = 0;
+            }
+        }
     }
 
     void stopAudio() {
