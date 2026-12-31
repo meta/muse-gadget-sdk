@@ -1811,8 +1811,9 @@ static void move_muse(int px, int y)
     lv_anim_set_var(&a, s_canvas);
     lv_anim_set_exec_cb(&a, move_muse_t);
     lv_anim_set_values(&a, 0, 256);
-    lv_anim_set_duration(&a, ANSWER_MS);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    bool lift = s_reading && s_from_px == px && y < s_from_y;
+    lv_anim_set_duration(&a, lift ? 520 : ANSWER_MS);
+    lv_anim_set_path_cb(&a, lift ? lv_anim_path_ease_in_out : lv_anim_path_ease_out);
     lv_anim_start(&a);
 }
 
@@ -1892,7 +1893,6 @@ static void set_answer(int which)
         lv_obj_align(s_reply_lbl, LV_ALIGN_CENTER, 0, l->top + l->h / 2);
         lv_obj_set_style_text_align(s_reply_lbl, l->align, 0);
     }
-    move_muse(l ? l->px : s_canvas_px, l ? l->y : s_big_y);
     update_control_hints(muse_state_mode(NULL));
 }
 
@@ -2390,16 +2390,46 @@ static char *s_preview;
 static uint32_t s_key, s_fade_at, s_fade_ms, s_touched, s_dismissed_key;
 static size_t s_line_start, s_line_end, s_next;
 static bool s_follow, s_complete;
+static uint32_t s_wait_start;
+static int s_rise;
+
+/* Fade out the oldest line only while following. A swipe or completion
+ * restores full contrast without changing any label or its wrapping. */
+static void reader_edge(lv_event_t *event)
+{
+    if (!s_key || !s_follow || s_complete) return;
+    lv_area_t area;
+    lv_obj_get_coords(s_reader_box, &area);
+    int line = lv_font_get_line_height(lv_obj_get_style_text_font(s_lines, 0));
+    if (lv_area_get_height(&area) < 3 * line) return;
+    area.y2 = area.y1 + line + READER_LINE_SPACE;
+    lv_draw_rect_dsc_t shade;
+    lv_draw_rect_dsc_init(&shade);
+    shade.bg_grad.dir = LV_GRAD_DIR_VER;
+    shade.bg_grad.stops[0].color = shade.bg_grad.stops[1].color = lv_color_hex(muse_theme_background());
+    shade.bg_grad.stops[0].opa = 160;
+    shade.bg_grad.stops[1].opa = 0;
+    lv_draw_rect(lv_event_get_layer(event), &shade, &area);
+}
 
 static void reader_touch(lv_event_t *event)
 {
     lv_event_code_t code = lv_event_get_code(event);
-    if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
+    if (code == LV_EVENT_SCROLL_BEGIN && s_follow) {
+        /* Only pace the automatic scroll. Finger and momentum keep their own timing. */
+        lv_anim_t *a = lv_event_get_scroll_anim(event);
+        if (!a) return;
+        lv_anim_set_duration(a, 480);
+        lv_anim_set_path_cb(a, lv_anim_path_ease_in_out);
+    } else if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
         s_touched = lv_tick_get();
+        if (s_follow) lv_obj_invalidate(s_reader_box);
         s_follow = false;
-    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_SCROLL_END) {
-        /* Momentum can take a swipe to the bottom after the finger lifts. */
+    } else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_SCROLL_END) && !s_follow) {
+        /* Momentum may finish a swipe. Cancelling an automatic scroll must
+         * never turn off following for the next message. */
         s_follow = lv_obj_get_scroll_bottom(s_reader_box) <= 2;
+        if (s_follow) lv_obj_invalidate(s_reader_box);
     } else if (code == LV_EVENT_SHORT_CLICKED && s_complete) {
         s_dismissed_key = s_key;
     }
@@ -2413,6 +2443,7 @@ static void build_reader(lv_obj_t *face)
     lv_obj_set_scrollbar_mode(s_reader_box, LV_SCROLLBAR_MODE_OFF);
     lv_obj_remove_flag(s_reader_box, LV_OBJ_FLAG_SCROLL_ELASTIC);
     lv_obj_add_event_cb(s_reader_box, reader_touch, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(s_reader_box, reader_edge, LV_EVENT_DRAW_POST, NULL);
     for (int i = 0; i < 3; i++) {
         lv_obj_t *dot = s_dots_wait[i] = lv_obj_create(s_reader_box);
         lv_obj_remove_style_all(dot);
@@ -2431,7 +2462,6 @@ static void build_reader(lv_obj_t *face)
         lv_obj_t *label = labels[i];
         lv_obj_set_width(label, label == s_lines ? LV_PCT(100) : LV_SIZE_CONTENT);
         lv_obj_set_style_text_align(label, label == s_lines ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
-        lv_obj_set_style_text_line_space(label, READER_LINE_SPACE, 0);
         muse_theme_set_style_text_color(label, lv_color_hex(0xeeeeff), 0);
         lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
         lv_label_set_text_static(label, "");
@@ -2477,7 +2507,7 @@ static void reader_advance(const lv_font_t *font, float progress)
     if (s_next < len && s_next <= target) {
         lv_text_attributes_t attr;
         lv_text_attributes_init(&attr);
-        attr.max_width = s_answers[ANSWER_READ].w;
+        attr.max_width = lv_obj_get_width(s_lines);
         size_t start;
         bool new_line = false;
         do {
@@ -2496,8 +2526,9 @@ static void reader_advance(const lv_font_t *font, float progress)
             reader_span(s_lines, 0, s_line_start);
             lv_obj_update_layout(s_lines);
             int width = lv_text_get_line_width(line, s_line_end - s_line_start, font, &attr);
-            int y = s_line_start ? lv_obj_get_height(s_lines) + READER_LINE_SPACE : 0;
-            lv_obj_set_pos(s_prefix, (attr.max_width - width) / 2, y);
+            int y = lv_obj_get_y(s_lines);
+            if (s_line_start) y += lv_obj_get_height(s_lines) + lv_obj_get_style_text_line_space(s_lines, 0);
+            lv_obj_set_pos(s_prefix, lv_obj_get_x(s_lines) + (attr.max_width - width) / 2, y);
             lv_obj_set_y(s_phrase, y);
         }
         reader_span(s_prefix, s_line_start, start);
@@ -2506,15 +2537,32 @@ static void reader_advance(const lv_font_t *font, float progress)
         lv_obj_set_x(s_phrase, lv_obj_get_x(s_prefix) + lv_text_get_width(line, start - s_line_start, font, &attr));
         if (new_line && s_follow) {
             lv_obj_update_layout(s_reader_box);
-            int y = lv_obj_get_scroll_y(s_reader_box) + lv_obj_get_scroll_bottom(s_reader_box);
-            lv_obj_scroll_to_y(s_reader_box, LV_MAX(0, y), LV_ANIM_ON);
+            int distance = lv_obj_get_scroll_bottom(s_reader_box);
+            int y = lv_obj_get_scroll_y(s_reader_box) + distance;
+            /* After returning from another page, skip lines already read. */
+            lv_obj_scroll_to_y(s_reader_box, LV_MAX(0, y),
+                               distance > lv_font_get_line_height(font) * 2 ? LV_ANIM_OFF : LV_ANIM_ON);
         }
         s_fade_at = lv_tick_get();
-        s_fade_ms = LV_CLAMP(200, (s_next - start) * 60, READER_FADE_MS);
+        s_fade_ms = LV_CLAMP(260, (s_next - start) * 60, READER_FADE_MS);
+        int line_height = lv_font_get_line_height(font);
+        s_rise = line_height / 10;
+        if (!start && s_follow) {
+            /* The first words take over the space the dots occupied. */
+            int gap = (lv_obj_get_height(s_reader_box) - line_height) / 2 - lv_obj_get_y(s_prefix);
+            s_rise = LV_CLAMP(s_rise, gap, 2 * line_height);
+        }
     }
     uint32_t elapsed = lv_tick_elaps(s_fade_at);
     float t = elapsed >= s_fade_ms ? 1.f : (float)elapsed / s_fade_ms;
-    lv_opa_t opacity = (lv_opa_t)(LV_OPA_COVER * t * t * (3 - 2 * t));
+    float ease = t * t * (3 - 2 * t);
+    int rise = (int)(s_rise * (1 - ease) + .5f);
+    if (lv_obj_get_style_translate_y(s_phrase, 0) != rise) {
+        /* Visual motion must not lengthen the scrollable page. */
+        lv_obj_set_style_translate_y(s_phrase, rise, 0);
+        lv_obj_set_style_margin_bottom(s_phrase, -rise, 0);
+    }
+    lv_opa_t opacity = (lv_opa_t)(LV_OPA_COVER * ease);
     if (lv_obj_get_style_text_opa(s_phrase, 0) != opacity) lv_obj_set_style_text_opa(s_phrase, opacity, 0);
 }
 
@@ -2558,14 +2606,23 @@ static bool reader_tick(muse_reader_t reader, muse_mode_t mode, float mode_t, bo
     }
     if (!s_reader_box) build_reader(s_face);
     lv_obj_remove_flag(s_reader_box, LV_OBJ_FLAG_HIDDEN);
+    if (waiting && (!s_reading || s_key)) s_wait_start = lv_tick_get();
+    /* Let the avatar clear the dots as it leaves its full-size pose. */
+    int gap = layout->top + layout->h / 2 - s_muse_y - (int)s_muse_src.header.h / 2;
     for (int i = 0; i < 3; i++) {
         lv_obj_set_flag(s_dots_wait[i], LV_OBJ_FLAG_HIDDEN, !waiting);
         if (waiting) {
-            int phase = (lv_tick_get() + (3 - i) * 150) % 1050;
-            lv_obj_set_style_bg_opa(s_dots_wait[i], 60 + LV_ABS(phase - 525) / 3, 0);
+            int phase = (lv_tick_elaps(s_wait_start) + 1100 - i * 150) % 1000;
+            float pulse = phase < 700 ? sinf(phase * (3.141593f / 700)) : 0;
+            pulse *= pulse;
+            lv_obj_set_style_translate_y(s_dots_wait[i], -(int)(3 * pulse + .5f), 0);
+            lv_obj_set_style_bg_opa(s_dots_wait[i], (90 + (int)(165 * pulse)) * LV_CLAMP(0, gap, 16) / 16, 0);
         }
     }
-    int height = rows * pitch - READER_LINE_SPACE;
+    /* Use spare vertical space for leading without dropping a row. */
+    int spare = layout->h + READER_LINE_SPACE - rows * pitch;
+    int extra = LV_MIN(5, spare / (rows - 1));
+    int height = rows * pitch - READER_LINE_SPACE + (rows - 1) * extra;
     int y = s_h / 2 + layout->top + (layout->h - height) / 2;
     /* Both idle and waiting have key zero. A fresh wait must also reset the scroll. */
     if (!s_reading || key != s_key || lv_obj_get_style_text_font(s_lines, 0) != font ||
@@ -2576,10 +2633,13 @@ static bool reader_tick(muse_reader_t reader, muse_mode_t mode, float mode_t, bo
         }
         s_key = key;
         s_line_start = s_line_end = s_next = 0;
-        s_follow = true;
         /* Keep the first line whole when following the last one. */
         lv_obj_set_size(s_reader_box, layout->w, height);
         lv_obj_align(s_reader_box, LV_ALIGN_TOP_MID, 0, y);
+        int width = muse_board->round ? LV_MIN(layout->w, s_w * 2 / 3) : layout->w;
+        lv_obj_set_width(s_lines, width);
+        lv_obj_set_style_text_line_space(s_lines, READER_LINE_SPACE + extra, 0);
+        lv_obj_align(s_lines, LV_ALIGN_TOP_MID, 0, rows >= 4 ? pitch / 2 : 0);
         lv_obj_set_style_text_font(s_lines, font, 0);
         lv_obj_set_style_text_font(s_prefix, font, 0);
         lv_obj_set_style_text_font(s_phrase, font, 0);
@@ -2587,9 +2647,14 @@ static bool reader_tick(muse_reader_t reader, muse_mode_t mode, float mode_t, bo
         lv_label_set_text_static(s_prefix, "");
         lv_label_set_text_static(s_phrase, "");
         lv_obj_scroll_to_y(s_reader_box, 0, LV_ANIM_OFF);
+        /* Resolve the new width and finish any old scroll callbacks first. */
+        lv_obj_update_layout(s_reader_box);
+        s_follow = true;
     }
     if (mode == MUSE_MODE_SPEAKING) s_touched = lv_tick_get();
-    s_complete = key && reader.progress >= 1.0f;
+    bool complete = key && reader.progress >= 1.0f;
+    if (s_complete != complete) lv_obj_invalidate(s_reader_box);
+    s_complete = complete;
     if (key) reader_advance(font, reader.progress);
     return true;
 }
@@ -4992,6 +5057,24 @@ static void update_status(muse_mode_t mode, float now)
     if (s_reading) {
         answer = ANSWER_READ;
         shown = "";
+    }
+    if (answer >= 0 || s_answer >= 0) {
+        const answer_layout_t *l = answer >= 0 ? &s_answers[answer] : NULL;
+        int px = l ? l->px : s_canvas_px, y = l ? l->y : s_big_y;
+#if CONFIG_MUSE_VOICE_SESSION
+        /* Stay close to the dots, then make room as the first phrase rises.
+         * Waiting and reading share ANSWER_READ, even across this move. */
+        if (s_reading) {
+            int max_px = LV_MIN(s_canvas_px, 2 * (l->top - l->y));
+            px = LV_CLAMP(px, LV_MIN(s_w, s_h) / 3, LV_MAX(px, max_px));
+            y = LV_MIN(y, LV_MAX(px / 2 + 8, s_h * 21 / 100) - s_h / 2);
+            if (!s_key) {
+                int dots = l->top + l->h / 2;
+                y += LV_CLAMP(0, dots - y - px / 2 - 18, s_h * 11 / 100);
+            }
+        }
+#endif
+        if (px != s_to_px || y != s_to_y) move_muse(px, y);
     }
     if (answer != s_answer || relaid) {
         set_answer(answer);

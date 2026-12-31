@@ -105,6 +105,8 @@ static void test_settings_return(const char *text)
     advance_reply(100);
     visit("main");
     assert(s_reading && s_key == current && s_next == strlen(text));
+    advance_reply(560);
+    assert(s_follow && lv_obj_get_scroll_bottom(s_reader_box) == 0);
     visit("settings");
     advance_reply(3000);
     visit("main");
@@ -236,10 +238,12 @@ int main(int argc, char **argv)
         advance_reply(160);
         assert(!strcmp(lv_label_get_text(s_prefix), "Let's meet") && lv_obj_get_x(s_prefix) == x);
         assert(!strcmp(lv_label_get_text(s_phrase), "at three") && lv_obj_get_x(s_phrase) > x);
-        assert(lv_obj_get_y(s_phrase) == lv_obj_get_y(s_prefix));
+        assert(lv_obj_get_y(s_phrase) > lv_obj_get_y(s_prefix));
         assert(lv_obj_get_style_text_opa(s_prefix, 0) == LV_OPA_COVER);
         lv_opa_t opacity = lv_obj_get_style_text_opa(s_phrase, 0);
         assert(opacity > 0 && opacity < LV_OPA_COVER);
+        advance_reply(520);
+        assert(lv_obj_get_y(s_phrase) == lv_obj_get_y(s_prefix));
         assert(!lv_obj_is_visible(s_dots_wait[0]));
     }
 
@@ -280,6 +284,18 @@ int main(int argc, char **argv)
     advance_reply(440);
     assert(s_reading && lv_obj_is_visible(s_dots_wait[0]));
     assert(lv_obj_get_scroll_y(s_reader_box) == 0);
+    for (int i = 0; i < 3; i++) {
+        assert(lv_obj_is_visible(s_dots_wait[i]) && lv_obj_get_style_bg_opa(s_dots_wait[i], 0) > 0);
+    }
+    int waiting_y = s_muse_y;
+    int dot_y = lv_obj_get_y(s_dots_wait[1]);
+    advance_reply(300);
+    assert(lv_obj_get_y(s_dots_wait[1]) != dot_y);
+    play(key, 0);
+    advance_reply(160);
+    assert(!lv_obj_is_visible(s_dots_wait[1]) && lv_obj_get_style_translate_y(s_phrase, 0) > 0);
+    advance_reply(500);
+    assert(s_muse_y < waiting_y && lv_obj_get_style_translate_y(s_phrase, 0) == 0);
 
     muse_state_set_mode(MUSE_MODE_SPEAKING);
     muse_state_set_reader((muse_reader_t){ .text_only = true, .key = key, .progress = .5f });
@@ -336,6 +352,25 @@ int main(int argc, char **argv)
     swipe(x, top, x, top);
     assert(!s_reading);
 
+    /* A replacement may start before the previous scroll animation ends,
+     * even without a waiting or idle frame. */
+    reply = text;
+    play(10, .75f);
+    advance_reply(620);
+    assert(s_follow && lv_obj_get_scroll_bottom(s_reader_box) == 0);
+    play(10, (float)(s_line_end + 1) / strlen(text));
+    advance_reply(160);
+    assert(lv_obj_get_scroll_bottom(s_reader_box) > 0);
+    play(11, .8f);
+    advance_reply(700);
+    assert(s_reading && s_key == 11 && s_follow && lv_obj_get_scroll_bottom(s_reader_box) == 0);
+    /* A silent and a spoken message can share the same SPEAKING mode. */
+    muse_state_set_reader((muse_reader_t){0});
+    muse_state_set_caption("Spoken again");
+    advance_reply(440);
+    assert(!s_reading && s_answer == ANSWER_HEARD && !lv_obj_is_visible(s_dots_wait[0]));
+    assert(lv_obj_is_visible(s_canvas) && !strcmp(lv_label_get_text(s_reply_lbl), "Spoken again"));
+    muse_state_set_caption("%s", "");
     if (s_tv) test_settings_return(text);
     return 0;
 }
