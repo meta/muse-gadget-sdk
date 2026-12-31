@@ -27,6 +27,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <string>
 #include <vector>
@@ -431,8 +432,10 @@ static void setup()
 /* A voice note's turn, as a press starts one (CMD_BEGIN): its request is open, with its head, as the note records. */
 static void note_turn(uint32_t gen)
 {
+    set_reader_slot(0, true);   /* the previous reply may still be on screen */
     turn_begin(gen);
     CHECK(s_turn.phase == P_LISTEN && s_turn.chat_id);
+    CHECK(!s_reader_keys[0]);
 }
 
 /* The session task's pass between commands, as far as the subscription goes (chat_task()). */
