@@ -81,7 +81,7 @@ static size_t strlcpy(char *dst,const char *src,size_t n) {
 static void go_idle(const char *text) { (void)text; mode=MUSE_MODE_IDLE; progress=0; }
 static bool got_event(int event) {
     (void)event;
-    return scenario==1 && step==3;
+    return (scenario==1 && step==3) || (scenario==5 && step==0);
 }
 void muse_chat_turn_cancel(void) {}
 muse_chat_ev_t muse_chat_turn_event(char *text,size_t cap) {
@@ -94,6 +94,14 @@ muse_chat_ev_t muse_chat_turn_event(char *text,size_t cap) {
     if (step==7) { step++; return MUSE_CHAT_EV_DONE; }
     return MUSE_CHAT_EV_NONE;
 #endif
+    /* Text arrives before the first frame, or a press cancels the wait. */
+    if (scenario==4 && step==0) {
+        assert(reader.waiting);
+        step++;
+        strcpy(text,"reply");
+        return MUSE_CHAT_EV_REPLY;
+    }
+    if (scenario==4 && step==2) { step++; return MUSE_CHAT_EV_DONE; }
     if (step==3 && scenario==2) return MUSE_CHAT_EV_ERROR;
     if (step==2 && scenario==3 && !emptied) { emptied=true; return MUSE_CHAT_EV_REPLY; }
     if (step==5) { step++; return MUSE_CHAT_EV_DONE; }
@@ -109,6 +117,11 @@ size_t muse_chat_turn_read(int16_t *buf,size_t frames,int wait_ms) {
     step++;
     return 0;
 #endif
+    if (scenario==4) {
+        assert(!reader.waiting && !reader.key && step<4);
+        step++;
+        return 0;
+    }
     assert(step<7);
     if (step==0) assert(reader.waiting);
     if (step==1) assert(!reader.waiting && reader.text_only==(scenario!=3) && reader.progress==1);
@@ -166,12 +179,16 @@ int main(void) {
     assert(ok && step==9);
     return 0;
 #endif
-    for (scenario=0;scenario<4;scenario++) {
+    for (scenario=0;scenario<6;scenario++) {
         step=0; now=1000000; progress=0; captions=0; silence_writes=0; emptied=false;
         sent=false;
         bool delivered=false;
         bool interrupted=chat_reply(&delivered,"SENDING VOICE NOTE",true);
-        assert(interrupted==(scenario==1));
+        assert(interrupted==(scenario==1 || scenario==5));
+        if (scenario>=4) {
+            assert(delivered && !reader.waiting && step==(scenario==4 ? 4 : 0));
+            continue;
+        }
         assert(!atomic_load(&s_reply_waiting));
         assert(silence_writes>=2 && captions>0);
         if (scenario==0 || scenario==3) assert(delivered && progress==1);

@@ -1469,6 +1469,10 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
                 }
                 break;
             case MUSE_CHAT_EV_REPLY:
+#if CONFIG_MUSE_VOICE_SESSION
+                /* The first text ends the wait, even if playback has no frames yet. */
+                if (!speaking && !replied) muse_state_set_reader((muse_reader_t){0});
+#endif
 #if CONFIG_MUSE_REPLY_NOTIFY
                 if (!replied) {
                     /* In place of a vibration motor: flash the screen and,
@@ -1512,6 +1516,7 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
         if (got_event(MUSE_PTT_DOWN)) {
             ESP_LOGI(TAG, "reply interrupted");
             atomic_store(&s_reply_waiting, false);
+            muse_state_set_reader((muse_reader_t){0});
             muse_chat_turn_cancel();
             muse_state_set_progress(0);
             muse_state_set_level(0);
@@ -1523,6 +1528,7 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
                                                        * voice loop starts it), once any note is with Muse */
             ESP_LOGI(TAG, "reply interrupted by a call");
             atomic_store(&s_reply_waiting, false);
+            muse_state_set_reader((muse_reader_t){0});
             muse_chat_turn_cancel();
             muse_state_set_progress(0);
             muse_state_set_level(0);

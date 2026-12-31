@@ -151,6 +151,11 @@ int main(int argc, char **argv)
     sim_services_reset();
     lv_init();
     muse_state_init();
+    const char *cjk = "我们去，书店见。";
+    assert(reader_phrase_len(cjk, strlen(cjk)) == strlen("我们去，"));
+    const char *english = "Let's meet at three";
+    assert(reader_phrase_len(english, strlen(english)) == strlen("Let's meet "));
+    assert(reader_phrase_len(english, 5) == 5);  /* wrapped after the first word */
     muse_board_t board = *sim_board_get();
     board.width = atoi(argv[1]);
     board.height = atoi(argv[2]);
@@ -179,6 +184,18 @@ int main(int argc, char **argv)
         assert(!s_text_reply);
         return 0;
     }
+    /* An odd-width page still includes its rightmost pixel. */
+    int original = muse_settings_text_size();
+    for (int size = 0; size < MUSE_TEXT_SIZES; size++) {
+        muse_settings_set_text_size(size);
+        advance_reply(120);
+        if (!s_reading) continue;
+        lv_area_t bounds = reply_area(&s_answers[ANSWER_READ]);
+        lv_area_t actual = tile_coords(s_reader_box);
+        assert(actual.x1 == bounds.x1 && actual.x2 == bounds.x2);
+    }
+    muse_settings_set_text_size(original);
+    advance_reply(120);
     lv_indev_set_read_cb(s_indev, read_pointer);
     static const char part[] = "Let's meet at three by the old clock in the train station. "
                                "If you get there early, look for the bookshop opposite the ticket office. "
@@ -187,7 +204,12 @@ int main(int argc, char **argv)
     char text[READER_CAP] = "";
     for (int i = 0; i < 4; i++) strlcat(text, part, sizeof(text));
     assert(s_reading && s_answer == ANSWER_READ);
-    assert(!lv_obj_has_flag(s_dots_wait[0], LV_OBJ_FLAG_HIDDEN));
+    assert(lv_obj_is_visible(s_dots_wait[0]));
+    if (s_ndots) assert(lv_obj_has_flag(s_dots[0], LV_OBJ_FLAG_HIDDEN));
+    /* The first reply can arrive while still in THINKING, before playback. */
+    muse_state_set_reader((muse_reader_t){0});
+    advance_reply(120);
+    assert(!s_reading && !lv_obj_is_visible(s_dots_wait[0]));
 
     reply = text;
     uint32_t key = current = 1;
@@ -206,6 +228,20 @@ int main(int argc, char **argv)
     assert(lv_obj_get_style_text_opa(s_phrase, 0) < LV_OPA_COVER);
     advance_reply(500);
     assert(lv_obj_get_style_text_opa(s_phrase, 0) == LV_OPA_COVER);
+    if (board.width == 466) {
+        /* The second phrase fades on the same line without shifting the first. */
+        assert(!strcmp(lv_label_get_text(s_phrase), "Let's meet") && s_next < s_line_end);
+        int x = lv_obj_get_x(s_phrase);
+        play(key, (float)(s_next + 1) / strlen(text));
+        advance_reply(160);
+        assert(!strcmp(lv_label_get_text(s_prefix), "Let's meet") && lv_obj_get_x(s_prefix) == x);
+        assert(!strcmp(lv_label_get_text(s_phrase), "at three") && lv_obj_get_x(s_phrase) > x);
+        assert(lv_obj_get_y(s_phrase) == lv_obj_get_y(s_prefix));
+        assert(lv_obj_get_style_text_opa(s_prefix, 0) == LV_OPA_COVER);
+        lv_opa_t opacity = lv_obj_get_style_text_opa(s_phrase, 0);
+        assert(opacity > 0 && opacity < LV_OPA_COVER);
+        assert(!lv_obj_is_visible(s_dots_wait[0]));
+    }
 
     muse_state_set_reader((muse_reader_t){ .text_only = true, .key = key, .progress = .8f });
     advance_reply(800);

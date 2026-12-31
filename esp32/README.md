@@ -697,7 +697,8 @@ Link devices continue to page by time.
 
 On touch screens with a dedicated reading area, a voice session can preview
 up to 1,023 UTF-8 bytes per message in a 1 KiB PSRAM buffer. With no speech
-provider, three dots pulse while you wait. Each new line fades in. Scroll
+provider, three dots pulse until the first text arrives. Short phrases
+fade in without moving the words already on the line. Scroll
 up to reread earlier lines and return to the bottom to follow along again.
 The last message stays on Main for 12 seconds after the reply ends or your
 last touch. Tap the text to dismiss it or start another note at any time.
