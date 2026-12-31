@@ -611,15 +611,27 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     if(MUSE_SIM_SANITIZERS)
         target_link_options(muse_reader_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
-    # Width, height, round, touch. No Latest Reply tile on any of these.
+    # Width, height, round, touch, and "mic" for talk only through an on-screen mic below the text (the
+    # EchoEar-2ST's, with the face below). No Latest Reply tile on any of these.
     add_test(NAME muse_reader_w175 COMMAND muse_reader_test 466 466 1 1)
     add_test(NAME muse_reader_185b COMMAND muse_reader_test 360 360 1 1)
     add_test(NAME muse_reader_35c COMMAND muse_reader_test 480 320 0 1)
     add_test(NAME muse_reader_large COMMAND muse_reader_test 480 800 0 1)
     add_test(NAME muse_reader_keys COMMAND muse_reader_test 360 360 1 0)
     add_test(NAME muse_reader_long COMMAND muse_reader_test 172 640 0 0)
+    # The Wi-Fi image's face (no BLE home): the web flasher's W175, and the EchoEar-2ST's mic.
+    add_executable(muse_reader_face_test tests/reader_harness.c ${caption_sources})
+    target_include_directories(muse_reader_face_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_reader_face_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_reader_face_test PRIVATE ${caption_compile_options})
+    target_compile_definitions(muse_reader_face_test PRIVATE TEST_READER=1 TEST_READER_FACE=1)
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_reader_face_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_reader_face_w175 COMMAND muse_reader_face_test 466 466 1 1)
+    add_test(NAME muse_reader_face_echoear COMMAND muse_reader_face_test 360 360 1 1 mic)
     set_tests_properties(muse_reader_w175 muse_reader_185b muse_reader_35c muse_reader_large
-                         muse_reader_keys muse_reader_long PROPERTIES
+                         muse_reader_keys muse_reader_long muse_reader_face_w175 muse_reader_face_echoear PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     add_executable(muse_latest_reply_test tests/latest_reply_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_review.c"

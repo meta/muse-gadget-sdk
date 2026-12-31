@@ -2689,7 +2689,7 @@ static void forget_reply_text(int i)
     }
     s_reply_shown[0] = '\0';
 #if CONFIG_MUSE_BOARD_WXM_WG1200
-    if (s_turn.ui_text) {
+    if (s_turn.ui_text && s_turn.phase != P_IDLE) {   /* a finished turn's page is already down */
         muse_state_set_caption("%s", "");
         show_ui_reply_page();   /* another message's page, if one has text */
         return;
@@ -3278,10 +3278,11 @@ static void on_event(cJSON *line)
         final_text = nullptr;   /* it may have been owned */
         if (emptied && (row || i < 0 || !s_turn.msgs[i].done)) {   /* after it's done, only its row says so */
             id_remember(s_withdrawn, &s_nwithdrawn, id);
-            /* A completed preview may still be on the face after turn_finish(). */
+            /* The turn may have finished with its playback still queued: the
+             * voice task's caption and a completed preview both lose its text. */
             if (row && s_turn.phase == P_IDLE) {
                 int held = find_msg(id);
-                if (held >= 0) set_reader_slot(held, false);
+                if (held >= 0) forget_reply_text(held);
             }
         } else if (row && given) {
             withdrawn_forget(id);   /* given text again */
@@ -5493,6 +5494,17 @@ extern "C" float muse_turn_progress(size_t played, int *message)
     if (complete) return 1;
     float fraction = (float)elapsed / frames;
     return fraction < 0.99f ? fraction : 0.99f;
+}
+
+extern "C" float muse_chat_reader_shown(size_t played, int message)
+{
+    if (message < 0 || message >= s_turn.nmsgs) return 0;
+    const msg_t &m = s_turn.msgs[message];
+    size_t len = s_turn.texts ? CAPTION_LEN(s_turn.texts + message * TEXT_MAX) : m.len;
+    uint32_t frames = reply_frames(m, len);
+    if (played < m.pcm_start) return 0;
+    if (!frames || played - m.pcm_start >= frames) return 1;
+    return (float)(played - m.pcm_start) / frames;
 }
 
 extern "C" bool muse_chat_turn_caption(size_t played, char *out, size_t cap)

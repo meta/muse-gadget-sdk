@@ -707,6 +707,7 @@ static lv_obj_t *s_ptt_hint, *s_spk_hint, *s_pwr_hint;
 #define RIM_ICON_PX 32
 #define RIM_ICON_BOX 36
 #define RIM_CLEAR 4   /* px kept between a rim icon and what it mustn't cover */
+#define MIC_TOUCH_PAD 12   /* the on-screen mic's touch area past its icon */
 static muse_button_hint_t s_rim[3];   /* rim_controls: talk, speaker, power, where drawn (place_rim_hints) */
 static int s_rotation;                /* the Rotation row the screen runs (muse_ui_rotation) */
 
@@ -1434,7 +1435,7 @@ static void build_button_icons(lv_obj_t *face)
     set_mic_color(COLOR_DIM);
     if (muse_board->touch_talk) {
         lv_obj_add_flag(s_mic_icon, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_ext_click_area(s_mic_icon, 12);
+        lv_obj_set_ext_click_area(s_mic_icon, MIC_TOUCH_PAD);
         for (uint32_t i = 0; i < lv_obj_get_child_count(s_mic_icon); i++) {
             lv_obj_remove_flag(lv_obj_get_child(s_mic_icon, i), LV_OBJ_FLAG_CLICKABLE);
         }
@@ -1985,8 +1986,11 @@ static int reply_bottom(int w, int ring_in)
     return bottom;
 }
 
-/* How far down a read page `w` px wide from `top` can reach: as reply_bottom, and clear of the rim icons. */
-static int read_bottom(int w, int top, int ring_in)
+static lv_area_t tile_coords(lv_obj_t *o);
+
+/* How far down a read page `w` px wide from `top` can reach: as reply_bottom, and clear of the rim icons and of
+ * an on-screen mic below it, the board's only talk control, with its touch area (`mic`: its box, or empty). */
+static int read_bottom(int w, int top, int ring_in, const lv_area_t *mic)
 {
     int bottom = reply_bottom(w, ring_in);
     for (int i = 0; i < 3; i++) {
@@ -1995,6 +1999,10 @@ static int read_bottom(int w, int top, int ring_in)
         if (areas_near(&a, &page, RIM_CLEAR)) {
             bottom = a.y1 - RIM_CLEAR - s_h / 2;
         }
+    }
+    lv_area_t page = { s_w / 2 - w / 2, s_h / 2 + top, s_w / 2 + w / 2 - 1, s_h / 2 + bottom - 1 };
+    if (mic->y1 > page.y1 && areas_near(mic, &page, MIC_TOUCH_PAD)) {
+        bottom = mic->y1 - MIC_TOUCH_PAD - s_h / 2;
     }
     return bottom;
 }
@@ -2336,6 +2344,11 @@ static void layout_read(int size)
 #endif
     }
     int ring_in = s_ring_in, top = s_read_top;
+    lv_area_t mic = { 1, 1, 0, 0 };
+    if (muse_board->touch_talk && s_mic_icon) {
+        lv_obj_update_layout(s_mic_icon);
+        mic = tile_coords(s_mic_icon);
+    }
     int cw = lv_font_get_glyph_width(l->font, 'M', ' ') * l->scale;
     int pitch = (lv_font_get_line_height(l->font) + CAPTION_LINE_SPACE) * l->scale;
     set_reply_box(l, 4, 1, top, cw, pitch);
@@ -2354,7 +2367,7 @@ static void layout_read(int size)
     int hangul_w = lv_font_get_glyph_width(caption_font(), 0xAC00, 0) * l->scale;
 #endif
     for (int c = 4; c <= max_cols && fits_across(c * cw, top, ring_in); c++) {
-        int n = (read_bottom(c * cw, top, ring_in) - top + CAPTION_LINE_SPACE) / pitch;
+        int n = (read_bottom(c * cw, top, ring_in, &mic) - top + CAPTION_LINE_SPACE) / pitch;
         /* A third of the caption spare for characters wider than a byte. */
         while ((c + 1) * n > MUSE_CAPTION_MAX * 2 / 3) {
             n--;
@@ -2372,7 +2385,7 @@ static void layout_read(int size)
         }
     }
     /* Centre the reading area between the avatar and the round bezel. */
-    int available = read_bottom(l->w, top, ring_in) - top;
+    int available = read_bottom(l->w, top, ring_in, &mic) - top;
     l->top = top + (available - l->h) / 2;
     ESP_LOGI(TAG, "read pages at text size %d: %d x %d", size, l->cols, l->lines);
 }
@@ -2489,9 +2502,16 @@ static size_t reader_phrase_len(const char *text, uint32_t len)
     return i;
 }
 
+/* Show text[start, end) without the last line's own break: LVGL adds a row for
+ * a trailing break, and only that one goes, so a blank line before it keeps
+ * its row. A wrapped line's hanging spaces go instead. */
 static void reader_span(lv_obj_t *label, size_t start, size_t end)
 {
-    while (end > start && lv_text_is_hanging_space(s_preview[end - 1])) end--;
+    if (end > start && (s_preview[end - 1] == '\n' || s_preview[end - 1] == '\r')) {
+        end--;
+    } else {
+        while (end > start && s_preview[end - 1] == ' ') end--;
+    }
     char saved = s_preview[end];
     s_preview[end] = '\0';
     lv_label_set_text(label, s_preview + start);
@@ -2500,10 +2520,10 @@ static void reader_span(lv_obj_t *label, size_t start, size_t end)
 
 /* Measure the whole line before showing its first phrase. The finished
  * lines and the opaque prefix stay put while only the new words fade in. */
-static void reader_advance(const lv_font_t *font, float progress)
+static void reader_advance(const lv_font_t *font, float shown)
 {
     size_t len = strlen(s_preview);
-    size_t target = (size_t)(progress * len);
+    size_t target = (size_t)(shown * len);
     if (s_next < len && s_next <= target) {
         lv_text_attributes_t attr;
         lv_text_attributes_init(&attr);
@@ -2655,7 +2675,7 @@ static bool reader_tick(muse_reader_t reader, muse_mode_t mode, float mode_t, bo
     bool complete = key && reader.progress >= 1.0f;
     if (s_complete != complete) lv_obj_invalidate(s_reader_box);
     s_complete = complete;
-    if (key) reader_advance(font, reader.progress);
+    if (key) reader_advance(font, reader.shown);
     return true;
 }
 #endif

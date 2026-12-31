@@ -70,7 +70,8 @@ void muse_state_init(void);
  * A missing preview key leaves the paged caption in charge even for text. */
 typedef struct {
     uint32_t key;
-    float progress;
+    float progress;   /* 1: the message and its closing hold have played */
+    float shown;      /* the share of its text that has had its reading time */
     bool waiting;
     bool text_only;
 } muse_reader_t;

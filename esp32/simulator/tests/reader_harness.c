@@ -17,6 +17,12 @@
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>
+#ifdef TEST_READER_FACE
+/* The host builds the BLE home; the Wi-Fi image (the web flasher's W175, the EchoEar-2ST) draws the face. */
+#include "muse_home_ui.h"
+#undef MUSE_HOME_UI
+#define MUSE_HOME_UI 0
+#endif
 #include "esp_heap_caps.h"
 #include "sim_board.h"
 #include "sim_platform.h"
@@ -82,11 +88,27 @@ static void visit(const char *page)
     assert(lv_tileview_get_tile_active(s_tv) == (!strcmp(page, "settings") ? s_settings : s_face));
 }
 
+/* The voice task's frame: the ring's progress, and here the text's own share alike. */
+static void read_at(uint32_t key, float progress)
+{
+    muse_state_set_reader((muse_reader_t){ .text_only = true, .key = key, .progress = progress, .shown = progress });
+}
+
 static void play(uint32_t key, float progress)
 {
     current = key;
     muse_state_set_mode(MUSE_MODE_SPEAKING);
-    muse_state_set_reader((muse_reader_t){ .text_only = true, .key = key, .progress = progress });
+    read_at(key, progress);
+}
+
+/* The on-screen mic (an EchoEar-2ST's only talk control) stays up, clear of the text and its touch. */
+static void check_mic(void)
+{
+    if (!muse_board->touch_talk) return;
+    assert(s_mic_icon && !lv_obj_has_flag(s_mic_icon, LV_OBJ_FLAG_HIDDEN));
+    if (!s_reader_box || lv_obj_has_flag(s_reader_box, LV_OBJ_FLAG_HIDDEN)) return;
+    lv_area_t mic = tile_coords(s_mic_icon), box = tile_coords(s_reader_box);
+    assert(box.y2 + MIC_TOUCH_PAD < mic.y1);
 }
 
 static void test_settings_return(const char *text)
@@ -146,9 +168,63 @@ static void test_settings_return(const char *text)
     assert(!s_reading);
 }
 
+/* A queued message follows this one's closing hold, through which the ring
+ * stays at 99%: the text has had its time, so its last phrase shows first. */
+static void test_last_phrase_before_the_next(void)
+{
+    static char text[601];
+    for (int i = 0; i < 596; i++) text[i] = i % 5 == 4 ? ' ' : 'a' + i % 5;
+    strlcpy(text + 596, "\nNo.", 5);
+    reply = text;
+    play(20, .5f);
+    advance_reply(620);
+    assert(s_reading && s_key == 20 && s_next < strlen(text));
+    muse_state_set_reader((muse_reader_t){ .text_only = true, .key = 20, .progress = .99f, .shown = 1 });
+    advance_reply(620);
+    assert(s_next == strlen(text) && !strcmp(lv_label_get_text(s_phrase), "No."));
+    check_mic();
+    reply = "Next message";
+    play(21, 0);
+    advance_reply(120);
+    assert(s_reading && s_key == 21);
+}
+
+/* A blank line keeps its row, and a line stays where it first showed. */
+static void test_paragraphs(void)
+{
+    static const char text[] = "Line one\n\nLine two\nLine three\nLine four";
+    static const struct { size_t at; int row; } lines[] = { { 0, 0 }, { 10, 2 }, { 19, 3 }, { 30, 4 } };
+    reply = text;
+    play(40, 0);
+    for (size_t i = 0; i < sizeof(lines) / sizeof(lines[0]); i++) {
+        read_at(40, (lines[i].at + .5f) / strlen(text));
+        advance_reply(620);
+        assert(s_reading && s_line_start == lines[i].at);
+        int pitch = lv_font_get_line_height(lv_obj_get_style_text_font(s_lines, 0)) +
+                    lv_obj_get_style_text_line_space(s_lines, 0);
+        assert(lv_obj_get_y(s_prefix) - lv_obj_get_y(s_lines) == lines[i].row * pitch);
+        assert(lv_obj_get_y(s_phrase) == lv_obj_get_y(s_prefix));
+    }
+    assert(!strcmp(lv_label_get_text(s_lines), "Line one\n\nLine two\nLine three"));
+}
+
+/* A full preview that its stand-ins grow keeps its start, marked as cut. */
+static void test_full_preview_keeps_its_start(void)
+{
+    static char text[READER_CAP];
+    strlcpy(text, "\xc2\xa3", sizeof(text));   /* the pound sign: "GBP" on screen */
+    while (strlen(text) < READER_CAP - 1) strlcat(text, "Five pounds each. ", sizeof(text));
+    reply = text;
+    play(30, 1);
+    advance_reply(620);
+    assert(s_reading && s_key == 30 && !strncmp(s_preview, "GBPFive pounds each. ", 21));
+    assert(strlen(s_preview) == READER_CAP - 1 && !strcmp(s_preview + READER_CAP - 4, "..."));
+    assert(!strncmp(lv_label_get_text(s_lines)[0] ? lv_label_get_text(s_lines) : lv_label_get_text(s_prefix), "GBP", 3));
+}
+
 int main(int argc, char **argv)
 {
-    assert(argc == 5);
+    assert(argc == 5 || argc == 6);
     sim_time_reset();
     sim_services_reset();
     lv_init();
@@ -163,6 +239,12 @@ int main(int argc, char **argv)
     board.height = atoi(argv[2]);
     board.round = atoi(argv[3]);
     board.touch = atoi(argv[4]);
+    if (argc == 6 && !strcmp(argv[5], "mic")) {
+        /* As the EchoEar-2ST: talk only through the on-screen mic, under the text. */
+        board.touch_talk = true;
+        board.talk_button = "screen microphone";
+        board.talk_hint = (muse_button_hint_t){ LV_ALIGN_BOTTOM_MID, 0, -40 };
+    }
     muse_board = &board;
     assert(muse_ui_start() == ESP_OK);
     muse_ui_show_face();
@@ -195,6 +277,7 @@ int main(int argc, char **argv)
         lv_area_t bounds = reply_area(&s_answers[ANSWER_READ]);
         lv_area_t actual = tile_coords(s_reader_box);
         assert(actual.x1 == bounds.x1 && actual.x2 == bounds.x2);
+        check_mic();
     }
     muse_settings_set_text_size(original);
     advance_reply(120);
@@ -208,7 +291,14 @@ int main(int argc, char **argv)
     assert(s_reading && s_answer == ANSWER_READ);
     assert(lv_obj_is_visible(s_dots_wait[0]));
     if (s_ndots) assert(lv_obj_has_flag(s_dots[0], LV_OBJ_FLAG_HIDDEN));
-    /* The first reply can arrive while still in THINKING, before playback. */
+    check_mic();
+    /* The first text can stream in while still in THINKING, before playback:
+     * the wait goes on, with no caption layout in between. */
+    muse_state_set_caption("Let's meet at three");
+    advance_reply(120);
+    assert(s_reading && s_answer == ANSWER_READ && lv_obj_is_visible(s_dots_wait[0]));
+    assert(!strlen(lv_label_get_text(s_reply_lbl)));
+    /* A wait that ends without playback (a press) takes the dots down. */
     muse_state_set_reader((muse_reader_t){0});
     advance_reply(120);
     assert(!s_reading && !lv_obj_is_visible(s_dots_wait[0]));
@@ -225,6 +315,7 @@ int main(int argc, char **argv)
     fail_display_alloc = false;
     advance_reply(160);
     assert(s_reading && !strcmp(s_preview, text));
+    check_mic();
     assert(lv_obj_has_flag(s_dots_wait[1], LV_OBJ_FLAG_HIDDEN));
     assert(!strlen(lv_label_get_text(s_lines)) && strlen(lv_label_get_text(s_phrase)));
     assert(lv_obj_get_style_text_opa(s_phrase, 0) < LV_OPA_COVER);
@@ -247,7 +338,7 @@ int main(int argc, char **argv)
         assert(!lv_obj_is_visible(s_dots_wait[0]));
     }
 
-    muse_state_set_reader((muse_reader_t){ .text_only = true, .key = key, .progress = .8f });
+    read_at(key, .8f);
     advance_reply(800);
     assert(lv_obj_get_scroll_y(s_reader_box) > 0 && lv_obj_get_scroll_bottom(s_reader_box) == 0);
     lv_area_t box = tile_coords(s_reader_box);
@@ -257,7 +348,7 @@ int main(int argc, char **argv)
     swipe(x, top, x, bottom);
     int y = lv_obj_get_scroll_y(s_reader_box);
     assert(!s_follow && lv_obj_get_scroll_bottom(s_reader_box) > 0);
-    muse_state_set_reader((muse_reader_t){ .text_only = true, .key = key, .progress = 1 });
+    read_at(key, 1);
     advance_reply(600);
     assert(lv_obj_get_scroll_y(s_reader_box) == y && s_next == strlen(text));
     /* A narrow screen wraps more lines. Follow resumes only at the bottom. */
@@ -271,6 +362,7 @@ int main(int argc, char **argv)
     muse_state_set_caption("%s", "");
     advance_reply(500);
     assert(s_reading);
+    check_mic();
     swipe(x, top, x, bottom);
     assert(lv_obj_get_scroll_bottom(s_reader_box) > 0 && s_reading);
     advance_reply(READER_HOLD_MS - 1000);   /* the swipe extended the original deadline */
@@ -298,7 +390,7 @@ int main(int argc, char **argv)
     assert(s_muse_y < waiting_y && lv_obj_get_style_translate_y(s_phrase, 0) == 0);
 
     muse_state_set_mode(MUSE_MODE_SPEAKING);
-    muse_state_set_reader((muse_reader_t){ .text_only = true, .key = key, .progress = .5f });
+    read_at(key, .5f);
     advance_reply(100);
     assert(s_reading);
     current = 0;  /* withdrawn */
@@ -318,7 +410,7 @@ int main(int argc, char **argv)
     advance_reply(400);
     assert(!s_reading && s_answer == ANSWER_HEARD);
 
-    muse_state_set_reader((muse_reader_t){ .text_only = true, .key = second, .progress = 1 });
+    read_at(second, 1);
     advance_reply(100);
     muse_state_set_mode(MUSE_MODE_IDLE);
     muse_state_set_caption("Reply incomplete");
@@ -343,7 +435,7 @@ int main(int argc, char **argv)
     long_line[sizeof(long_line) - 1] = 0;
     reply = long_line;
     current = 3;
-    muse_state_set_reader((muse_reader_t){ .text_only = true, .key = current, .progress = 1 });
+    read_at(current, 1);
     advance_reply(500);
     assert(s_reading && !strcmp(s_preview + READER_CAP - 4, "..."));
     muse_state_set_mode(MUSE_MODE_IDLE);
@@ -371,6 +463,9 @@ int main(int argc, char **argv)
     assert(!s_reading && s_answer == ANSWER_HEARD && !lv_obj_is_visible(s_dots_wait[0]));
     assert(lv_obj_is_visible(s_canvas) && !strcmp(lv_label_get_text(s_reply_lbl), "Spoken again"));
     muse_state_set_caption("%s", "");
+    test_last_phrase_before_the_next();
+    test_paragraphs();
+    test_full_preview_keeps_its_start();
     if (s_tv) test_settings_return(text);
     return 0;
 }

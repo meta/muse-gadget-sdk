@@ -58,6 +58,8 @@ static muse_reader_t reader;
 void muse_state_set_reader(muse_reader_t r) { reader=r; }
 bool muse_chat_has_tts(void) { return false; }
 uint32_t muse_chat_reader_key(int message) { return message==0 && scenario!=3 ? 42 : 0; }
+/* The text's own share, apart from the ring's: the first message's text has had its time. */
+float muse_chat_reader_shown(size_t played,int message) { (void)played; return message==0 ? 1 : .25f; }
 static bool sent;
 static bool emptied;          /* scenario 3: the reply taken back while it's being said */
 static char last_caption[64];
@@ -118,15 +120,16 @@ size_t muse_chat_turn_read(int16_t *buf,size_t frames,int wait_ms) {
     return 0;
 #endif
     if (scenario==4) {
-        assert(!reader.waiting && !reader.key && step<4);
+        /* Streamed text keeps the wait until a message plays: no caption layout in between. */
+        assert(reader.waiting && !reader.key && step<4);
         step++;
         return 0;
     }
     assert(step<7);
     if (step==0) assert(reader.waiting);
-    if (step==1) assert(!reader.waiting && reader.text_only==(scenario!=3) && reader.progress==1);
+    if (step==1) assert(!reader.waiting && reader.text_only==(scenario!=3) && reader.progress==1 && reader.shown==1);
     /* Identical zero samples, but the second message has speech. */
-    if (step==4) assert(!reader.waiting && !reader.text_only && reader.progress==.2f);
+    if (step==4) assert(!reader.waiting && !reader.text_only && reader.progress==.2f && reader.shown==.25f);
     if (step==1) {
         assert(mode==MUSE_MODE_SPEAKING && !atomic_load(&s_reply_waiting));
         now+=100000; /* a brief underflow must not flicker the avatar */

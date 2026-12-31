@@ -1463,16 +1463,14 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
                     muse_state_set_caption("Note sent, waiting for Muse");
                     bool waiting = true;
 #if CONFIG_MUSE_VOICE_SESSION
+                    /* Until its first message plays: text streamed before then
+                     * must not swap the reading layout for the caption's. */
                     waiting = !muse_chat_has_tts();
 #endif
                     muse_state_set_reader((muse_reader_t){ .waiting = waiting });
                 }
                 break;
             case MUSE_CHAT_EV_REPLY:
-#if CONFIG_MUSE_VOICE_SESSION
-                /* The first text ends the wait, even if playback has no frames yet. */
-                if (!speaking && !replied) muse_state_set_reader((muse_reader_t){0});
-#endif
 #if CONFIG_MUSE_REPLY_NOTIFY
                 if (!replied) {
                     /* In place of a vibration motor: flash the screen and,
@@ -1567,7 +1565,9 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
             /* The decoder can already be several messages ahead. A real
              * voice can also start with silence, so never infer this from level. */
             uint32_t key = muse_chat_reader_key(message);
-            muse_state_set_reader((muse_reader_t){ .key = key, .progress = next, .text_only = key != 0 });
+            muse_state_set_reader((muse_reader_t){ .key = key, .progress = next,
+                                                   .shown = muse_chat_reader_shown(played, message),
+                                                   .text_only = key != 0 });
 #endif
             if (message != progress_message) {
                 progress_message = message;
@@ -1612,7 +1612,11 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
     }
     if (!played) {
         /* No speech (TTS unavailable): leave the reply text up for a moment. */
+#if CONFIG_MUSE_VOICE_SESSION
+        muse_state_set_reader((muse_reader_t){0});   /* the wait for a message to play ends with the turn */
+#else
         if (!replied) muse_state_set_reader((muse_reader_t){0});
+#endif
         vTaskDelay(pdMS_TO_TICKS(2500));
     } else {
         /* Keep the final caption and full ring visible long enough to register.
@@ -1674,9 +1678,10 @@ static void go_idle_for(const char *caption, uint32_t hint_ms)
 {
     muse_state_poke();   /* the reading clock starts when the turn ends, not at the press (#286) */
     muse_state_set_progress(0);
-    set_mode(MUSE_MODE_IDLE);
+    /* The caption first: the UI, on the other core, never sees idle beside the reply's last page. */
     if (hint_ms) muse_state_set_hint_for(caption, hint_ms);
     else (void)muse_state_set_caption_owned("%s", caption);   /* a turn's outcome: research never covers it */
+    set_mode(MUSE_MODE_IDLE);
     s_fail_caption = false;   /* a newer caption replaces a failed turn's */
 }
 

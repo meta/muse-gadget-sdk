@@ -51,12 +51,9 @@ class ChatSession(unittest.TestCase):
         # The muse_tts.h hook (provider, tts_speak, tts_pump) and start_tts.
         tts = source.index('/* ---- Speaking replies (muse_tts.h)')
         start_tts = source[tts:source.index('\n}\n', source.index('static void start_tts(void)')) + 3]
-        # The voice task's caption lookup, with the playback-cursor helpers it uses.
-        lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('static uint32_t reply_frames(')]
-        frames = source.index('static uint32_t reply_frames(')
-        lookup += source[frames:source.index('\n}\n', frames) + 3]
+        # The voice task's caption lookup, with the playback-cursor helpers it uses (its ring and the reader's share).
         caption = source.index('extern "C" bool muse_chat_turn_caption(')
-        lookup += source[caption:source.index('\n}\n', caption) + 3]
+        lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('\n}\n', caption) + 3]
         code = r'''
 #include <atomic>
 #include <cassert>
@@ -396,6 +393,58 @@ static void reader_uses_the_playing_message() {
     assert(muse_chat_reader_copy(held, nullptr, 0, nullptr));
     row("message.assistant", "long", R"("display_text":"")");
     assert(!muse_chat_reader_copy(held, nullptr, 0, nullptr));
+    s_turn.texts = nullptr;
+}
+/* Two messages read in silence, the first 600 bytes ending in a short last line: by the voice task's reads, its
+ * text's share reaches that line before the second message takes over at the end of its closing hold, though the
+ * ring holds below 1 throughout (the next message follows at once). */
+static void reader_reaches_the_last_line() {
+    static char first[601];
+    for (int i = 0; i < 596; i++) first[i] = i % 5 == 4 ? ' ' : 'a' + i % 5;
+    strcpy(first + 596, "\nNo.");
+    voice_reply({first});
+    start_tts();
+    msg_t &m = s_turn.msgs[0];
+    /* As pace_silently() leaves it: the text's time and the hold queued, the message finished. */
+    m.pcm_end = s_turn.pcm_out = m.pcm_start + m.pcm_frames + TEXT_HOLD_S * MIC_RATE;
+    m.tts = TTS_FINISHED;
+    s_turn.tts_msg = -1;
+    s_turn.silent = false;
+    event("delta.message_start", "next", "note");
+    event("delta.text_append", "next", "", "The next message");
+    event("delta.message_done", "next");
+    start_tts();
+    assert(s_turn.msgs[1].pcm_start == m.pcm_end && muse_chat_reader_key(1));
+    float shown = 0, ring = 0;
+    bool next = false;
+    for (size_t played = 0; played < m.pcm_end + 4 * 320; played += 320) {   /* the voice task's reads */
+        int message;
+        float progress = muse_turn_progress(played, &message);
+        if (message == 0) {
+            ring = progress > ring ? progress : ring;
+            float s = muse_chat_reader_shown(played, 0);
+            shown = s > shown ? s : shown;
+        }
+        next = next || message == 1;
+    }
+    assert(next && ring < 1);
+    assert((size_t)(shown * strlen(first)) >= strlen(first) - 3);   /* "No." */
+    s_turn.texts = nullptr;
+}
+/* A row empties the message after the turn has finished while its silence still plays: the voice task's caption
+ * at the playback cursor loses its text, as the completed preview does. */
+static void withdrawn_while_its_silence_drains() {
+    voice_reply({"Taken back later"});
+    start_tts();
+    uint32_t key = muse_chat_reader_key(0);
+    char page[64];
+    assert(key && muse_chat_turn_caption(MIC_RATE, page, sizeof(page)) && !strcmp(page, "Taken back later"));
+    turn_finish();
+    captions = 0;
+    row("message.assistant", "long", R"("display_text":"")");
+    assert(!muse_chat_reader_copy(key, nullptr, 0, nullptr));
+    assert(muse_chat_turn_caption(MIC_RATE, page, sizeof(page)) && !page[0]);
+    assert(captions == 1 && !last_caption[0]);   /* and the voice task is told */
     s_turn.texts = nullptr;
 }
 static void spoken_by_the_provider() {
@@ -2392,6 +2441,8 @@ int main(int argc, char **argv) {
     case 4: character_split_across_pieces(); break;
     case 5: paced_to_the_kept_text(); break;
     case 205: reader_uses_the_playing_message(); break;
+    case 206: reader_reaches_the_last_line(); break;
+    case 207: withdrawn_while_its_silence_drains(); break;
     case 200: spoken_by_the_provider(); break;
     case 201: provider_declines_or_fails(); break;
     case 202: provider_must_be_whole(); break;
@@ -3088,6 +3139,18 @@ int main(int argc, char **argv) {
         for binary in (self.binary, self.binary.parent / 'session-latest'):
             with self.subTest(binary=binary.name):
                 result = subprocess.run([str(binary), '205'], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_reader_reaches_the_last_line_before_the_next_message(self):
+        for binary in (self.binary, self.binary.parent / 'session-latest'):
+            with self.subTest(binary=binary.name):
+                result = subprocess.run([str(binary), '206'], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_reply_withdrawn_while_its_silence_drains_leaves_the_caption(self):
+        for binary in (self.binary, self.binary.parent / 'session-latest'):
+            with self.subTest(binary=binary.name):
+                result = subprocess.run([str(binary), '207'], capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_latest_reply_capture_and_caption_pace(self):
