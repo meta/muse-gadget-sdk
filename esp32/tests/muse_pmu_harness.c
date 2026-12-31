@@ -40,6 +40,7 @@ static struct fake_i2c_dev s_axp;
 static uint8_t s_regs[256];
 static int s_writes[256];      /* writes per register */
 static int s_reads;
+static int s_next_mv, s_high_reads;
 static int s_last_read = -1;   /* the register read last */
 static int s_read_order[16], s_read_n;   /* the registers read, in order (the first 16) */
 static int s_fail_read = -1, s_fail_write = -1;
@@ -87,6 +88,16 @@ esp_err_t i2c_master_transmit_receive(i2c_master_dev_handle_t dev, const uint8_t
         return s_fail_err;
     }
     *rbuf = s_regs[wbuf[0]];
+    if (wbuf[0] == REG_VBAT_H) {
+        ++s_high_reads;
+        if (s_next_mv < 0) {
+            s_regs[REG_VBAT_H] ^= 1;
+        } else if (s_next_mv) {
+            s_regs[REG_VBAT_H] = s_next_mv >> 8;
+            s_regs[REG_VBAT_L] = s_next_mv & 0xff;
+            s_next_mv = 0;
+        }
+    }
     return ESP_OK;
 }
 
@@ -413,6 +424,31 @@ static void checked_key_read(void)
     assert(muse_pmu_poll_key_witnessed(&ev) == ESP_OK && ev == MUSE_PMU_KEY_PRESS && s_seen_up == 12);
 }
 
+static void voltage_across_byte_boundary(void)
+{
+    assert(attach(&s_bus) == ESP_OK);
+    muse_power_t power;
+    s_regs[STATUS1] = 0x28;
+    s_regs[BAT_PERCENT] = 95;
+    s_regs[REG_VBAT_H] = 0x10;
+    s_regs[REG_VBAT_L] = 1;
+    s_next_mv = 4048;
+    assert(muse_pmu_read_power(&power) == ESP_OK && power.battery_mv == 4048);
+    s_next_mv = 4097;
+    assert(muse_pmu_read_power(&power) == ESP_OK && power.battery_mv == 4097);
+    s_regs[REG_VBAT_L] = 0xd0;
+    assert(muse_pmu_read_power(&power) == ESP_OK && power.battery_mv == 4304);
+    s_next_mv = -1;
+    s_high_reads = 0;
+    assert(muse_pmu_read_power(&power) == ESP_OK && !power.battery_mv && s_high_reads == 6);
+    s_fail_read = REG_VBAT_L;
+    assert(muse_pmu_read_power(&power) == ESP_OK && !power.battery_mv);
+    assert(power.usb && power.battery_pct == 95 && !total_writes());
+    s_regs[STATUS1] = 0;
+    s_high_reads = 0;
+    assert(muse_pmu_read_power(&power) == ESP_OK && !power.battery_mv && !s_high_reads);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 2);
@@ -427,6 +463,7 @@ int main(int argc, char **argv)
     case 7: gauged_reading(); break;
     case 8: checked_key_read(); break;
     case 9: latched_press_seen_up_at_the_read_before(); break;
+    case 10: voltage_across_byte_boundary(); break;
     default: return 2;
     }
     return 0;

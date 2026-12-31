@@ -100,6 +100,9 @@ class MusePmu(unittest.TestCase):
     def test_a_latched_press_was_seen_up_at_the_read_before(self):
         self.run_case(9)
 
+    def test_voltage_across_byte_boundary(self):
+        self.run_case(10)
+
 
 # Fakes for the boards' poll_buttons(): GPIO buttons and the PMU's latched key
 # edges, one queued per poll, and every muse_pmu_set_key_shutdown() call.
@@ -614,7 +617,7 @@ int main(int argc, char **argv) {
         # follows muse_pmu_poll_key_witnessed() up to the power reading.
         read = pmu[pmu.index("/* PWR down after the edges reported so far"):pmu.index("\nunsigned muse_pmu_poll_key(void)")]
         read += pmu[pmu.index("esp_err_t muse_pmu_poll_key_witnessed("):
-                    pmu.index("/* The reading, and in *has_battery")]
+                    pmu.index("/* VBAT spans two I2C reads")]
         self.build_and_run("stackchan_latch%d" % case, defines(source, r"PMU_KEY_EVERY|KEY_FRESH_MS")
                            + "\n" + defines(pmu, r"REG_INTSTS2|PKEY_\w+") + r"""
 #include <stdint.h>

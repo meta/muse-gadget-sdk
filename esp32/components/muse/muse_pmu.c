@@ -330,10 +330,28 @@ bool muse_pmu_key_press_due(void)
     return s_press_due;
 }
 
+/* VBAT spans two I2C reads. A change from 0x1001 to 0x0fd0 between
+ * them can produce a spurious 0x10d0 (4304 mV). Retry a page change
+ * twice, then report the existing unavailable value. Keep stable highs. */
+static uint16_t battery_mv(void)
+{
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        uint8_t hi, lo, check;
+        if (rd(REG_VBAT_H, &hi) != ESP_OK || rd(REG_VBAT_L, &lo) != ESP_OK ||
+            rd(REG_VBAT_H, &check) != ESP_OK) {
+            return 0;
+        }
+        if ((hi & 0x1f) == (check & 0x1f)) {
+            return ((hi & 0x1f) << 8) | lo;
+        }
+    }
+    return 0;
+}
+
 /* The reading, and in *has_battery whether the AXP2101 sees a battery (REG00[3]). */
 static esp_err_t read_power(muse_power_t *out, bool *has_battery)
 {
-    uint8_t s1, s2, pct, hi, lo;
+    uint8_t s1, s2, pct;
     if (!s_dev) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -353,8 +371,8 @@ static esp_err_t read_power(muse_power_t *out, bool *has_battery)
     if (battery && rd(REG_BAT_PERCENT, &pct) == ESP_OK && pct <= 100) {
         out->battery_pct = pct;
     }
-    if (battery && rd(REG_VBAT_H, &hi) == ESP_OK && rd(REG_VBAT_L, &lo) == ESP_OK) {
-        out->battery_mv = (hi & 0x1F) << 8 | lo;
+    if (battery) {
+        out->battery_mv = battery_mv();
     }
     return ESP_OK;
 }
