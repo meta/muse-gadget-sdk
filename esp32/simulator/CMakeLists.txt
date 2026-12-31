@@ -506,7 +506,8 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         target_link_options(muse_avatar_motion_ui_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_avatar_motion_ui COMMAND muse_avatar_motion_ui_test)
-    set_tests_properties(muse_avatar_motion_ui PROPERTIES
+    add_test(NAME muse_avatar_motion_ui_compact COMMAND muse_avatar_motion_ui_test compact)
+    set_tests_properties(muse_avatar_motion_ui muse_avatar_motion_ui_compact PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
 
     foreach(panel IN ITEMS 18 175C)

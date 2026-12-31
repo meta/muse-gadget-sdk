@@ -948,6 +948,16 @@ static void avatar_refresh(lv_event_t *event)
 {
     muse_avatar_motion_refresh(lv_event_get_code(event) == LV_EVENT_REFR_START);
 }
+/* The clip decoder steps aside while a swipe moves the screen: a volume drag,
+ * or the tiles scrolling or resting off the face. LVGL moves the tiles in the
+ * input read that starts the drag, and the frame tick stops before the face
+ * from the first pixel off it, so the position counts, not only the scroll.
+ * Read from LVGL's own state every frame, never latched here. */
+static void avatar_swipe_sync(void)
+{
+    bool tiles = s_tv && (lv_obj_is_scrolling(s_tv) || lv_obj_get_scroll_x(s_tv) != lv_obj_get_x(s_face));
+    muse_avatar_motion_swiping(s_volume_swiping || tiles);
+}
 #endif
 static const muse_avatar_image_t *display_personal_avatar(void)
 {
@@ -5196,6 +5206,12 @@ static void frame_tick_body(void)
 #endif
         s_last_mode = mode;
     }
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
+    /* Ahead of every return below (sleep, video, an app, the menu, an image,
+     * the tiles off the face): the pause starts with a swipe's first frame
+     * and ends with the first frame the face is back and still. */
+    avatar_swipe_sync();
+#endif
     passcode_rules_tick();
     update_card_wake();
     if (update_sleep()) {
@@ -5332,10 +5348,7 @@ static void frame_tick_body(void)
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
-    /* Poll actual scroll state so a lost release cannot latch a pause.
-     * Only the movie worker yields. Touch and call controls stay live. */
-    muse_avatar_motion_swiping(s_volume_swiping || (s_tv && lv_obj_is_scrolling(s_tv)));
-    muse_avatar_motion_tick(&pose);
+    muse_avatar_motion_tick(&pose);   /* during a volume drag it asks nothing (avatar_swipe_sync) */
 #endif
     const muse_avatar_image_t *personal = display_personal_avatar();
     if (personal) {

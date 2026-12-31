@@ -17,7 +17,9 @@ void muse_avatar_motion_refresh(bool begin);
 /* UI asks for a clip each visible home frame. Missing rigs keep the personal
  * frame; pet/speech feedback is applied to it by the UI, never another avatar. */
 void muse_avatar_motion_tick(const muse_pose_t *pose);
-/* Called on UI ticks, including the first tick after scrolling settles. */
+/* Set by the UI every frame: a volume drag, or the tiles moving or off the
+ * face. While it holds, the worker pauses at once, as it does 200 ms after the
+ * UI's frames stop, and tick neither renews the UI's demand nor starts it. */
 void muse_avatar_motion_swiping(bool active);
 const muse_avatar_image_t *muse_avatar_motion_acquire(void);
 void muse_avatar_motion_bind(const uint8_t source[32],const uint8_t binding[32]);
