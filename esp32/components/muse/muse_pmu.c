@@ -126,6 +126,32 @@ static esp_err_t attach(i2c_master_bus_handle_t bus)
     return i2c_master_bus_add_device(bus, &cfg, &s_dev);
 }
 
+#if CONFIG_MUSE_AXP2101_CHARGER_LOG
+/* AXP2101 sections 6.7 and 6.13. Configuration limits, not current samples.
+ * Preserve raw codes for reserved values and timer interpretation. */
+static void log_charger(void)
+{
+    static const uint16_t targets[] = {0, 4000, 4100, 4200, 4350, 4400, 0, 0};
+    static const char *const phases[] = {
+        "trickle", "precharge", "CC", "CV", "done", "idle", "reserved", "reserved",
+    };
+    uint8_t s1, s2, cc, term, target, timer;
+    if (rd(REG_STATUS1, &s1) != ESP_OK || rd(REG_STATUS2, &s2) != ESP_OK ||
+        rd(0x62, &cc) != ESP_OK || rd(0x63, &term) != ESP_OK ||
+        rd(0x64, &target) != ESP_OK || rd(0x67, &timer) != ESP_OK) {
+        ESP_LOGW(TAG, "charger snapshot unavailable");
+        return;
+    }
+    unsigned n = cc & 31;
+    int limit = n <= 8 ? 25 * (int)n : n <= 21 ? 200 + 100 * ((int)n - 8) : -1;
+    int threshold = (term & 15) <= 8 ? 25 * (term & 15) : -1;
+    ESP_LOGI(TAG, "charger phase=%s status=%02x/%02x target_mV=%u limit_mA=%d "
+             "termination=%s threshold_mA=%d regs[62,63,64,67]=%02x/%02x/%02x/%02x",
+             phases[s2 & 7], s1, s2, targets[target & 7], limit,
+             (term & 0x10) ? "on" : "off", threshold, cc, term, target, timer);
+}
+#endif
+
 esp_err_t muse_pmu_init(i2c_master_bus_handle_t bus, bool key_irqs)
 {
     ESP_RETURN_ON_ERROR(attach(bus), TAG, "add device");
@@ -160,6 +186,9 @@ esp_err_t muse_pmu_init(i2c_master_bus_handle_t bus, bool key_irqs)
     rd(REG_PWROFF_STATUS, &off);
     ESP_LOGI(TAG, "AXP2101 ready (hardware PWR hold-off 10 s, COMMON_CFG %02x, PWROFF_EN %02x, last off %02x)",
              common, en, off);
+#if CONFIG_MUSE_AXP2101_CHARGER_LOG
+    log_charger();
+#endif
     return ESP_OK;
 }
 

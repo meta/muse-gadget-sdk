@@ -407,6 +407,14 @@ menu "Muse"
             Auto samples the accelerometer while awake. Lift to wake and
             face-down quiet stay independent. Off by default.
 
+    config MUSE_AXP2101_CHARGER_LOG
+        bool "Log the AXP2101 charger configuration at PMU init"
+        default n
+        help
+            For boards using muse_pmu_init. Read six status and configuration
+            registers once at initialization. The log shows configured limits,
+            not measured currents. No charger register writes or periodic reads.
+
     config MUSE_MOTION_GESTURES
         bool "Lift to wake and face-down quiet (1.75C or S3-18)"
         depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_18

@@ -73,6 +73,14 @@ class MusePmu(unittest.TestCase):
     def test_init_sets_10s_hold_off_and_leaves_key_shutdowns(self):
         self.run_case(0)
 
+    def test_read_only_charger_snapshot(self):
+        result = subprocess.run([str(self.binary), "11"], capture_output=True, text=True, check=True)
+        self.assertIn("phase=CV status=38/33 target_mV=4100 limit_mA=200 termination=off threshold_mA=25", result.stderr)
+        self.assertIn("termination=on threshold_mA=25 regs[62,63,64,67]=08/11/02/e6", result.stderr)
+        self.assertIn("target_mV=0 limit_mA=-1 termination=off threshold_mA=-1", result.stderr)
+        self.assertEqual(result.stderr.count("charger phase="), 3)
+        self.assertIn("charger snapshot unavailable", result.stderr)
+
     def test_key_shutdown_changes_only_its_bit(self):
         self.run_case(1)
 

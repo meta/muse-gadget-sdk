@@ -454,6 +454,16 @@ and board-owned matrices; no core rename is needed. The shared host CLI is
 firmware-reported board name, with `--device` as an override and Watcher as the
 legacy-only fallback.
 
+### AXP2101 charger diagnostics
+
+On boards using `muse_pmu_init`, enable `CONFIG_MUSE_AXP2101_CHARGER_LOG` for a
+read-only charger snapshot at initialization. The line includes the charge
+phase, raw status and registers 0x62, 0x63, 0x64 and 0x67 (timer). A target of
+0 or a limit of -1 means a reserved code. The current values are programmed
+limits. The termination flag determines whether the threshold is enabled.
+Timer bits describe the configured timing policy. See the [register
+tables](https://files.waveshare.com/wiki/common/X-power-AXP2101_SWcharge_V1.0.pdf#page=38).
+
 ## Hack and extend it
 
 Every board's settings live in a small `devices/sdkconfig.<board>` file loaded

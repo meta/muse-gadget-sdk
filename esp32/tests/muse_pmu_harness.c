@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define CONFIG_MUSE_AXP2101_CHARGER_LOG 1
 #include "muse_pmu.c"
 
 #define COMMON_CFG 0x10
@@ -104,6 +105,28 @@ static int total_writes(void)
 static uint32_t s_prompt_seq, s_seen_up = UINT32_MAX;
 uint32_t muse_link_prompt_seq(void) { return s_prompt_seq; }
 void muse_input_press_seen_up(uint32_t seq) { s_seen_up = seq; }
+
+static void charger_snapshot(void)
+{
+    assert(attach(&s_bus) == ESP_OK);
+    s_regs[REG_STATUS1] = 0x38;
+    s_regs[REG_STATUS2] = 0x33;
+    s_regs[0x62] = 8;
+    s_regs[0x63] = 1;
+    s_regs[0x64] = 2;
+    s_regs[0x67] = 0xe6;
+    log_charger();
+    assert(s_reads == 6);
+    s_regs[0x63] = 0x11;
+    log_charger();
+    s_regs[0x62] = 31;
+    s_regs[0x63] = 15;
+    s_regs[0x64] = 7;
+    log_charger();
+    s_fail_read = 0x63;
+    log_charger();
+    assert(total_writes() == 0);
+}
 
 /* Init: 10 s hold-off in REG27[3:2], every other bit kept. It leaves REG22
  * and REG10 as they are: boards that don't talk on PWR keep the PMU's own
@@ -418,6 +441,7 @@ int main(int argc, char **argv)
     assert(argc == 2);
     switch (atoi(argv[1])) {
     case 0: init_sets_hold_off_only(); break;
+    case 11: charger_snapshot(); break;
     case 1: setter_changes_only_bit1(); break;
     case 2: errors_are_returned(); break;
     case 3: no_pmu(); break;
