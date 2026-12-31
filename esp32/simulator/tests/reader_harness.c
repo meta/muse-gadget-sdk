@@ -274,6 +274,13 @@ int main(int argc, char **argv)
     advance_reply(1000);
     assert(!s_reading);
 
+    /* After a scrolled reply expires the next wait starts in the viewport. */
+    muse_state_set_mode(MUSE_MODE_THINKING);
+    muse_state_set_reader((muse_reader_t){ .waiting = true });
+    advance_reply(440);
+    assert(s_reading && lv_obj_is_visible(s_dots_wait[0]));
+    assert(lv_obj_get_scroll_y(s_reader_box) == 0);
+
     muse_state_set_mode(MUSE_MODE_SPEAKING);
     muse_state_set_reader((muse_reader_t){ .text_only = true, .key = key, .progress = .5f });
     advance_reply(100);

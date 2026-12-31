@@ -2417,6 +2417,7 @@ static void build_reader(lv_obj_t *face)
         lv_obj_t *dot = s_dots_wait[i] = lv_obj_create(s_reader_box);
         lv_obj_remove_style_all(dot);
         lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(dot, LV_OBJ_FLAG_FLOATING);   /* never scroll with the previous reply */
         lv_obj_set_size(dot, 10, 10);
         lv_obj_align(dot, LV_ALIGN_CENTER, (i - 1) * 21, 0);
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
@@ -2566,7 +2567,8 @@ static bool reader_tick(muse_reader_t reader, muse_mode_t mode, float mode_t, bo
     }
     int height = rows * pitch - READER_LINE_SPACE;
     int y = s_h / 2 + layout->top + (layout->h - height) / 2;
-    if (key != s_key || lv_obj_get_style_text_font(s_lines, 0) != font ||
+    /* Both idle and waiting have key zero. A fresh wait must also reset the scroll. */
+    if (!s_reading || key != s_key || lv_obj_get_style_text_font(s_lines, 0) != font ||
         lv_obj_get_width(s_reader_box) != layout->w || lv_obj_get_height(s_reader_box) != height ||
         lv_obj_get_y(s_reader_box) != y) {
         if (key && key != s_key) {
