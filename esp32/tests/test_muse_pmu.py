@@ -85,6 +85,14 @@ class MusePmu(unittest.TestCase):
     def test_16s_shutdown_is_off_only_while_held(self):
         self.run_case(4)
 
+    def test_round_termination_trial(self):
+        trial = Path(self.tmp.name) / "round"
+        subprocess.run([*cc(), "-std=gnu11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
+                        "-DCONFIG_MUSE_BOARD_WAVESHARE_S3_175C=1", "-DCONFIG_ESPTOOLPY_FLASHSIZE_32MB=1",
+                        "-DCONFIG_MUSE_ROUND_TERMINATION_25MA=1", "-I", str(TESTS / "pmu_fakes"),
+                        "-I", str(MUSE), str(TESTS / "muse_pmu_harness.c"), "-o", str(trial)], check=True)
+        subprocess.run([str(trial), "12"], check=True)
+
     def test_16s_shutdown_errors(self):
         self.run_case(5)
 

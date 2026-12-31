@@ -99,6 +99,55 @@ static int total_writes(void)
     return n;
 }
 
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_ESPTOOLPY_FLASHSIZE_32MB && CONFIG_MUSE_ROUND_TERMINATION_25MA
+static void round_termination(void)
+{
+    assert(attach(&s_bus) == ESP_OK);
+    s_regs[0x62] = 8;
+    s_regs[0x64] = 2;
+    s_regs[0x67] = 0xe6;
+    s_regs[REG_STATUS1] = 0x38;
+    s_regs[REG_STATUS2] = 0x33;
+    s_regs[REG_VBAT_H] = 16;
+    s_regs[REG_VBAT_L] = 2;
+    for (int value = 0; value <= 255; ++value) {
+        if (value == 1) {
+            continue;
+        }
+        s_regs[0x63] = value;
+        assert((enable_round_termination() == ESP_OK) == (value == 0x11));
+    }
+    s_regs[0x63] = 1;
+    const uint8_t invalid[][2] = {
+        {0x62, 10}, {0x64, 3}, {0x67, 0xa6}, {REG_STATUS1, 0x18}, {REG_STATUS1, 0x30},
+        {REG_STATUS1, 0x39}, {REG_STATUS1, 0x3a}, {REG_STATUS1, 0x3c}, {REG_STATUS2, 0x3b},
+        {REG_STATUS2, 0x36}, {REG_STATUS2, 0x73}, {REG_VBAT_L, 5},
+    };
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        uint8_t reg = invalid[i][0], saved = s_regs[reg];
+        s_regs[reg] = invalid[i][1];
+        assert(enable_round_termination() != ESP_OK);
+        s_regs[reg] = saved;
+    }
+    s_regs[REG_BAT_DETECT] = 1;
+    s_regs[REG_GAUGE_CTRL] = GAUGE_ON;
+    s_regs[REG_ADC_ENABLE] = 1;
+    s_fail_read = REG_VBAT_L;
+    assert(enable_round_termination() != ESP_OK && !total_writes());
+    s_fail_read = -1;
+    s_fail_write = 0x63;
+    s_fail_after_write = true;
+    muse_cd_reading_t power;
+    assert(muse_pmu_early(&s_bus, &power) == ESP_OK);
+    assert(s_regs[0x63] == 0x11 && total_writes() == 1);
+    s_regs[0x63] = 1;
+    assert(muse_pmu_early(&s_bus, &power) == ESP_OK && total_writes() == 1);
+    s_fail_write = -1;
+    assert(enable_round_termination() == ESP_OK && s_regs[0x63] == 0x11);
+    assert(enable_round_termination() == ESP_OK && total_writes() == 2);
+}
+#endif
+
 /* The pairing prompt's showings (muse_link.c's), and where the last press reported was last seen up
  * (muse_input.c's): set to UINT32_MAX until one is. */
 static uint32_t s_prompt_seq, s_seen_up = UINT32_MAX;
@@ -423,6 +472,9 @@ int main(int argc, char **argv)
     case 3: no_pmu(); break;
     case 4: sixteen_second_shutdown_follows_the_hold(); break;
     case 5: sixteen_second_errors(); break;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C && CONFIG_ESPTOOLPY_FLASHSIZE_32MB && CONFIG_MUSE_ROUND_TERMINATION_25MA
+    case 12: round_termination(); break;
+#endif
     case 6: low_battery_cut(); break;
     case 7: gauged_reading(); break;
     case 8: checked_key_read(); break;

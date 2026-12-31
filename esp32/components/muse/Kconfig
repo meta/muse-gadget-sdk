@@ -397,6 +397,16 @@ menu "Muse"
             its calls tell Muse it has no screen ("screen": false), and it
             has no wake word: nothing on it shows that it's listening.
 
+    config MUSE_ROUND_TERMINATION_25MA
+        bool "Experimental 1.75C charge termination for a verified cell"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C && ESPTOOLPY_FLASHSIZE_32MB
+        default n
+        help
+            Bench evaluation only. Leave off unless the supplier confirms
+            25 mA termination, 4.10 V and 200 mA for the fitted cell.
+            On USB boot the PMU may retain the change across a firmware
+            rollback. This does not identify the cell or measure current.
+
     config MUSE_SCREEN_ROTATION
         bool "Rotate the display using the motion sensor"
         depends on MUSE_MOTION_GESTURES && !MUSE_VIDEO
