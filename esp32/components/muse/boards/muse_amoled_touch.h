@@ -17,49 +17,77 @@
 #pragma once
 
 #include "esp_timer.h"
+#include "muse_lcd_touch_read.h"
 #include "muse_press_order.h"
 
-/* A single IRQ-backed panel, owned by the LVGL task. Preserve the
- * adapter's normal read path, including mirror and lost-press handling. */
+/* A single IRQ-backed panel read through muse_lcd_touch_read. Its state is the LVGL task's: the flush callback and
+ * LVGL's own read of the panel. A read outside LVGL's (the input task's, while LVGL is paused) is the adapter's.
+ * Preserve the adapter's normal read path, including mirror and lost-press handling. */
 static lv_timer_t *s_input_timer;
 static bool s_dark;
 static lv_indev_read_cb_t s_adapter_read;
-static bool s_pressed, s_pending;
-static lv_point_t s_first;
+static bool s_pressed, s_pending, s_sampled, s_last_due;
+static lv_point_t s_first, s_last;
 static uint32_t s_first_seq;
 static int64_t s_first_us;
 
 /* The adapter coalesces interrupts. Sample it between strips while LVGL
- * is drawing, so a fast drag doesn't start halfway across the screen.
+ * is drawing, so a fast drag doesn't start halfway across the screen and
+ * a fast swipe keeps its movement: the first point, then the last one.
  * No IRQ means this only checks a semaphore. Never dispatch UI events
- * inside a flush, or consume a second report before delivering the first. */
+ * inside a flush, or consume a second report before delivering the first:
+ * a lift or a failed read ends the sampling, and the adapter's next read,
+ * LVGL's, reports it. A lost press waiting for its lift is LVGL's to read. */
 static void touch_between_strips(lv_event_t *event)
 {
-    if (s_dark || s_pressed || s_pending || lv_indev_active()) return;
+    if (s_dark || lv_indev_active() || s_muse_lcd_touch.gone || (s_pending ? s_sampled : s_pressed)) return;
     lv_indev_t *input = lv_event_get_user_data(event);
     lv_indev_data_t sample = {0};
     uint32_t seq = muse_link_prompt_seq();
     s_adapter_read(input, &sample);
-    if (sample.state != LV_INDEV_STATE_PRESSED) return;
-    s_first = sample.point;
+    bool finger = sample.state == LV_INDEV_STATE_PRESSED;
+    if (s_pending) {
+        if (finger && !s_muse_lcd_touch.unsure && seq == s_first_seq) s_last = sample.point;
+        else s_sampled = true;
+        return;
+    }
+    if (!finger) return;
+    s_first = s_last = sample.point;
     s_first_seq = seq;
     s_first_us = esp_timer_get_time();
     s_pending = true;
+    s_sampled = false;
     lv_timer_ready(s_input_timer);
 }
 
+/* LVGL's read: a touch taken between strips first, its first point and
+ * then its last if it moved (points only: every lift is the adapter's,
+ * which keeps the last point it read), then the adapter's reads. A touch
+ * taken under an earlier showing of the prompt is held out to its lift for
+ * every reader, as a lost press (no finger, and no lift for pairing). One
+ * not read within 100 ms is read afresh, as the adapter alone would. */
 static void touch_read(lv_indev_t *input, lv_indev_data_t *data)
 {
-    bool pending = s_pending;
-    s_pending = false;
-    if (pending && !s_dark && s_first_seq == muse_link_prompt_seq() &&
-        esp_timer_get_time() - s_first_us < 100000) {
-        data->state = LV_INDEV_STATE_PRESSED;
-        data->point = s_first;
-        data->continue_reading = true;  /* consume the latest move or lift now */
-    } else {
+    if (lv_indev_active() != input) {
         s_adapter_read(input, data);
-        if (pending && data->state == LV_INDEV_STATE_PRESSED) lv_indev_wait_release(input);
+        return;
+    }
+    bool held = s_pending || s_last_due;
+    bool stale = held && s_first_seq != muse_link_prompt_seq();
+    if (held && !stale && !s_dark && esp_timer_get_time() - s_first_us < 100000) {
+        data->state = LV_INDEV_STATE_PRESSED;
+        data->point = s_pending ? s_first : s_last;
+        data->continue_reading = true;  /* the next sample now */
+        s_last_due = s_pending && (s_last.x != s_first.x || s_last.y != s_first.y);
+        s_pending = false;
+    } else {
+        s_pending = s_last_due = false;
+        s_adapter_read(input, data);
+        if (stale && data->state == LV_INDEV_STATE_PRESSED) {
+            muse_input_touch_unread();
+            muse_lcd_touch_lose();
+            data->state = LV_INDEV_STATE_RELEASED;
+        }
     }
     s_pressed = data->state == LV_INDEV_STATE_PRESSED;
 }
@@ -78,6 +106,6 @@ static void touch_capture(lv_display_t *display, lv_indev_t *input, esp_lcd_touc
 static void touch_pause(bool sleep)
 {
     s_dark = sleep;
-    s_pending = false;
+    s_pending = s_last_due = false;
     if (s_input_timer && LV_DEF_REFR_PERIOD > 8) lv_timer_set_period(s_input_timer, sleep ? LV_DEF_REFR_PERIOD : 8);
 }
