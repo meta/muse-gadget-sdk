@@ -59,7 +59,7 @@ class AmoledTouch(unittest.TestCase):
         tmp = Path(cls.tmp.name)
         # The harness defines what these would.
         for name in ("esp_err.h", "esp_lcd_touch.h", "esp_lcd_panel_io.h", "esp_lcd_panel_io_interface.h",
-                     "esp_timer.h", "lvgl.h", "muse_input.h"):
+                     "esp_timer.h", "lvgl.h", "muse_input.h", "muse_ui.h"):
             (tmp / name).write_text("#pragma once\n")
         (tmp / "apply.cmake").write_text(APPLY)
         (tmp / "adapter.c").write_text(CONTEXT + VECTOR.read_text())
@@ -90,6 +90,15 @@ class AmoledTouch(unittest.TestCase):
 
     def test_a_swipe_from_confirm_that_lifts_before_the_next_read_stays_a_swipe(self) -> None:
         self.case("swipe_lifts_before_the_next_read")
+
+    def test_a_swipe_from_confirm_that_comes_back_inside_the_slop_stays_a_swipe(self) -> None:
+        self.case("swipe_out_and_back")
+
+    def test_a_swipe_up_from_confirm_that_comes_back_inside_the_slop_stays_a_swipe(self) -> None:
+        self.case("swipe_up_and_back")
+
+    def test_a_tap_that_wobbles_inside_the_slop_confirms(self) -> None:
+        self.case("tap_that_wobbles")
 
     def test_a_tap_inside_one_refresh_confirms(self) -> None:
         self.case("tap_inside_one_refresh")

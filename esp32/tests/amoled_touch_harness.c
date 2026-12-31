@@ -138,6 +138,8 @@ void muse_input_touch_unread(void) { touch_unread = true; }
 void muse_input_touch_read_failed(bool failed) { touch_failed = failed; }
 void muse_input_touch_mark_lost(void) { lost_outside++; }
 
+bool muse_ui_touch_swiped(void);   /* the UI's swipe tracker, below */
+
 #include "muse_lcd_touch_read.h"
 #include "esp_lv_adapter_touch_read.c"
 #include "muse_amoled_touch.h"
@@ -158,7 +160,9 @@ static const char *running;
 
 /* The UI: LVGL ignores a press waiting for release until a read with no finger, which ends it with no click
  * (lv_indev.c); Confirm takes a tap that went down and lifted on its generous hit area (muse_ui.c's on_pair_ok), never
- * a swipe (muse_swipe.h: its tracker at the touch-down, while it's down and at the lift's own point). */
+ * a swipe (muse_swipe.h). muse_ui.c's tracker takes LVGL's point at the touch-down, at the lift (its own point), on a
+ * timer between LVGL's reads while it's down (swipe_tick: never inside one read, however many samples it has) and
+ * whenever something asks (muse_ui_touch_swiped). */
 static const lv_point_t CONFIRM = { 233, 330 };
 #define CONFIRM_REACH 60
 static bool on_confirm(lv_point_t p)
@@ -171,6 +175,11 @@ static struct {
     muse_swipe_t swipe;
     int presses, confirms, swipes, lost;
 } ui;
+bool muse_ui_touch_swiped(void)
+{
+    if (ui.down) muse_swipe_sample(&ui.swipe, true, ui.at.x, ui.at.y);
+    return ui.swipe.swiped;
+}
 static void ui_sample(lv_indev_t *indev, const lv_indev_data_t *d)
 {
     bool pressed = d->state == LV_INDEV_STATE_PRESSED;
@@ -184,14 +193,14 @@ static void ui_sample(lv_indev_t *indev, const lv_indev_data_t *d)
         return;
     }
     if (pressed) {
+        ui.at = d->point;
         if (!ui.down) {
             ui.down = true;
             ui.start = d->point;
             ui.presses++;
             ui.swipe.down = false;
+            muse_swipe_sample(&ui.swipe, true, d->point.x, d->point.y);
         }
-        muse_swipe_sample(&ui.swipe, true, d->point.x, d->point.y);
-        ui.at = d->point;
     } else if (ui.down) {
         ui.down = false;
         ui.at = d->point;
@@ -258,6 +267,7 @@ static void start(void)
  * LVGL reads again at once while the read asks to (continue_reading). */
 static void lvgl_read(void)
 {
+    (void)muse_ui_touch_swiped();   /* the tracker's timer, before this read */
     indev.timer.ready = false;
     indev_act = &indev;
     bool more = true;
@@ -321,6 +331,68 @@ static void swipe_lifts_before_the_next_read(void)
     CHECK(ui.swipes == 1 && ui.confirms == 0);
     CHECK(ble_downs == 1 && ble_ups == 1 && ble_last.y == CONFIRM.y - 45);
     CHECK(lifts_on_glass == 0);
+}
+
+/* A swipe from Confirm that went past the slop and came back inside it before it lifted, all during one refresh:
+ * LVGL gets its farthest point too, between its first and its last, and the UI's swipe tracker takes it, so it stays
+ * a swipe (past the slop is for good: muse_swipe.h) and Confirm takes no tap. It lifts where the finger left. */
+static void swipe_out_and_back(void)
+{
+    start();
+    finger_at(CONFIRM.x, CONFIRM.y);
+    strip();
+    finger_at(CONFIRM.x + MUSE_SWIPE_SLOP_PX + 8, CONFIRM.y);   /* past the slop */
+    strip();
+    finger_at(CONFIRM.x + MUSE_SWIPE_SLOP_PX / 2, CONFIRM.y);   /* back inside it */
+    strip();
+    lift();
+    strip();
+    now_us += 20000;
+    lvgl_read();
+    CHECK(ui.presses == 1 && !ui.down);
+    CHECK(ui.start.x == CONFIRM.x && ui.at.x == CONFIRM.x + MUSE_SWIPE_SLOP_PX / 2);
+    CHECK(ui.swipes == 1 && ui.confirms == 0);
+    CHECK(ble_downs == 1 && ble_ups == 1 && ble_last.x == CONFIRM.x + MUSE_SWIPE_SLOP_PX / 2);
+    CHECK(lifts == 1 && lifts_on_glass == 0);
+}
+
+/* The same, up and back, lifting after the refresh's last strip, before LVGL's next read. */
+static void swipe_up_and_back(void)
+{
+    start();
+    finger_at(CONFIRM.x, CONFIRM.y);
+    strip();
+    finger_at(CONFIRM.x, CONFIRM.y - MUSE_SWIPE_SLOP_PX - 8);
+    strip();
+    finger_at(CONFIRM.x, CONFIRM.y - MUSE_SWIPE_SLOP_PX / 3);
+    strip();
+    lift();
+    now_us += 10000;
+    lvgl_read();
+    CHECK(ui.presses == 1 && !ui.down);
+    CHECK(ui.start.y == CONFIRM.y && ui.at.y == CONFIRM.y - MUSE_SWIPE_SLOP_PX / 3);
+    CHECK(ui.swipes == 1 && ui.confirms == 0);
+    CHECK(ble_downs == 1 && ble_ups == 1 && ble_last.y == CONFIRM.y - MUSE_SWIPE_SLOP_PX / 3);
+    CHECK(lifts_on_glass == 0);
+}
+
+/* A tap on Confirm that wobbles inside the slop during one refresh still confirms. */
+static void tap_that_wobbles(void)
+{
+    start();
+    finger_at(CONFIRM.x, CONFIRM.y);
+    strip();
+    finger_at(CONFIRM.x + MUSE_SWIPE_SLOP_PX - 4, CONFIRM.y - MUSE_SWIPE_SLOP_PX / 2);
+    strip();
+    finger_at(CONFIRM.x + MUSE_SWIPE_SLOP_PX / 4, CONFIRM.y);
+    strip();
+    lift();
+    strip();
+    now_us += 10000;
+    lvgl_read();
+    CHECK(ui.presses == 1 && !ui.down && ui.confirms == 1 && ui.swipes == 0);
+    CHECK(ble_downs == 1 && ble_ups == 1);
+    CHECK(lifts == 1 && lifts_on_glass == 0);
 }
 
 /* A tap on Confirm inside one refresh is delivered, down then up, and confirms. */
@@ -501,6 +573,9 @@ static const struct {
 } CASES[] = {
     { "swipe_lifts_during_the_refresh", swipe_lifts_during_the_refresh },
     { "swipe_lifts_before_the_next_read", swipe_lifts_before_the_next_read },
+    { "swipe_out_and_back", swipe_out_and_back },
+    { "swipe_up_and_back", swipe_up_and_back },
+    { "tap_that_wobbles", tap_that_wobbles },
     { "tap_inside_one_refresh", tap_inside_one_refresh },
     { "drag_starts_where_it_went_down", drag_starts_where_it_went_down },
     { "finger_from_before_the_prompt", finger_from_before_the_prompt },
