@@ -870,7 +870,8 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
  * each with its own open decoder, so each one takes its own strip: with one
  * shared strip, a tile blended rows the other had just scaled into it.
  */
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE \
+#if (CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175) \
+    && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE \
     && !MUSE_HOME_UI && !CONFIG_MUSE_UI_THEME
 /* A personal pose can extend past the progress arc. Put the ring behind
  * that image only. Ten RGB565+A8 rows fit the old 16-row RGB565 budget. */
@@ -942,6 +943,12 @@ static lv_result_t muse_dec_info(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
 }
 
 #if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+static void avatar_refresh(lv_event_t *event)
+{
+    muse_avatar_motion_refresh(lv_event_get_code(event) == LV_EVENT_REFR_START);
+}
+#endif
 static const muse_avatar_image_t *display_personal_avatar(void)
 {
 #if CONFIG_MUSE_PIXEL_AVATAR
@@ -3898,6 +3905,10 @@ static void build_overlays(void)
     /* The mic ring (muse_mic_ring.h): painted into every area on its way to
      * the panel, over everything LVGL draws (on_flush_start). */
     lv_display_add_event_cb(lv_display_get_default(), on_flush_start, LV_EVENT_FLUSH_START, NULL);
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
+    lv_display_add_event_cb(lv_display_get_default(), avatar_refresh, LV_EVENT_REFR_START, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), avatar_refresh, LV_EVENT_REFR_READY, NULL);
+#endif
     s_mic_ring_ready = true;
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_RENDER_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_REFR_READY, NULL);

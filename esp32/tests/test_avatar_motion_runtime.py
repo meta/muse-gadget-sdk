@@ -101,6 +101,16 @@ bool muse_avatar_files_space(size_t bytes) {(void)bytes;return true;}
 /* Scenarios 10, 11 and 13-15 count every byte against a fixed PSRAM total. */
 static pthread_mutex_t heap_lock=PTHREAD_MUTEX_INITIALIZER;
 static const muse_avatar_image_t *pinned;   /* 15: a reader holding a frame (a console export) */
+static int64_t refresh_ends;   /* 13, 18, 23, 32, 33: when a display refresh pinning a frame ends (INT64_MAX: not yet known) */
+static int64_t last_shown,next_shown;   /* 23, 32, 33: when the clip's last frame showed, and the next loop's first */
+#define LOOP_REFRESH (scenario==23 || scenario==32 || scenario==33)
+/* 32: that refresh ends inside the decoder's readmission (its SPS check), after the worker's first look at free
+ * PSRAM. 33: it ends there on the display's own core, still freeing the frame while the worker decides. */
+static bool end_in_sps;
+static const void *pinned_pixels;
+static pthread_t display_thread;
+static atomic_bool freeing,decided;
+static void *display_ends_refresh(void *arg) {(void)arg;muse_avatar_motion_refresh(false);return NULL;}
 static int64_t released_at,shown_after;static unsigned frames_at_release;
 static void *counted_alloc(size_t bytes,bool zero) {
     size_t *head=malloc(bytes+sizeof(size_t));if(!head)return NULL;*head=bytes;
@@ -116,6 +126,7 @@ void *heap_caps_malloc(size_t bytes,unsigned caps) {
     void *p=counted_alloc(bytes,false);if(scenario==6 && bytes==240*240*2)clock_us+=100000;return p;}
 void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {(void)caps;return counted_alloc(n*bytes,true);}
 void heap_caps_free(void *p) {
+    if(scenario==33 && p && p==pinned_pixels && !atomic_load(&decided)) {atomic_store(&freeing,true);while(!atomic_load(&decided))nap();}
     if(p){size_t *head=(size_t *)p-1;pthread_mutex_lock(&heap_lock);allocations--;if(heap_total)heap_used-=*head;pthread_mutex_unlock(&heap_lock);free(head);}
 }
 /* Scenario 9: what a Waveshare 1.75C with the wake word has free once online. */
@@ -125,7 +136,14 @@ size_t heap_caps_get_free_size(unsigned caps) {
     return heap_total?heap_total-used:scenario==4 && phase==1?32*1024:scenario==9?1300*1024:64*1024*1024;
 }
 muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au,uint32_t len,muse_vdec_needs_t *out) {
-    (void)au;(void)len;*out=(muse_vdec_needs_t){1,fake_dec_bytes(240,240)};return MUSE_VDEC_SPS_READ;
+    (void)au;(void)len;*out=(muse_vdec_needs_t){1,fake_dec_bytes(240,240)};
+    if(end_in_sps && scenario==32) {end_in_sps=false;muse_avatar_motion_refresh(false);refresh_ends=0;}
+    if(end_in_sps && scenario==33) {
+        end_in_sps=false;assert(!pthread_create(&display_thread,NULL,display_ends_refresh,NULL));
+        while(!atomic_load(&freeing))nap();
+        refresh_ends=0;
+    }
+    return MUSE_VDEC_SPS_READ;
 }
 size_t muse_vdec_max_bytes(int w,int h,unsigned refs) {(void)refs;return fake_dec_bytes(w,h);}
 void vTaskDeleteWithCaps(TaskHandle_t task) {assert(!task);}
@@ -169,11 +187,38 @@ void vTaskDelay(TickType_t ticks) {
        (unsigned)decoded==atomic_load(&s_frames) && !changed_at) {
         changed_at=clock_us;decoded_at_change=decoded;if(scenario==29)video_shown=true;
     }
-    if(scenario==15 && !pinned && atomic_load(&s_frames)==3)pinned=muse_avatar_motion_acquire();
+    if(scenario==15 && !pinned && atomic_load(&s_frames)==3) {
+        muse_avatar_motion_refresh(true);
+        pinned=muse_avatar_motion_acquire();
+    }
     if(scenario==15 && pinned && atomic_load(&s_frames)>=4 && atomic_load(&s_skipped)>=4) {
+        assert(pinned!=&s_frame->view);
+        const muse_avatar_image_t *strip=muse_avatar_motion_acquire();
+        assert(strip==pinned);
+        muse_avatar_release(strip);
+        muse_avatar_motion_refresh(false);
+        strip=muse_avatar_motion_acquire();
+        assert(strip==&s_frame->view);
+        muse_avatar_release(strip);
         muse_avatar_release(pinned);pinned=NULL;phase=2;released_at=clock_us;frames_at_release=atomic_load(&s_frames);
     }
     if(scenario==15 && released_at && !shown_after && atomic_load(&s_frames)>frames_at_release)shown_after=clock_us;
+    /* 23: a refresh begun on frame 7 (its strip read and closed) still runs when frame 8, the clip's last, shows,
+     * and ends 10 ms later, while the decoder starts the loop over. */
+    if(LOOP_REFRESH && !refresh_ends && !last_shown && atomic_load(&s_frames)==7 && atomic_load(&s_pending)) {
+        muse_avatar_motion_refresh(true);
+        const muse_avatar_image_t *strip=muse_avatar_motion_acquire();assert(strip==&s_frame->view);muse_avatar_release(strip);
+        refresh_ends=INT64_MAX;pinned_pixels=s_frame->view.data.pixels;
+    }
+    if(LOOP_REFRESH && refresh_ends==INT64_MAX && atomic_load(&s_frames)==8) {
+        last_shown=clock_us;
+        if(scenario==23)refresh_ends=clock_us+10000;else end_in_sps=true;
+    }
+    if(refresh_ends && clock_us>=refresh_ends) {muse_avatar_motion_refresh(false);refresh_ends=0;}
+    /* 33: the worker has chosen its wait; the display finishes freeing the frame. */
+    if(scenario==33 && atomic_load(&freeing) && !atomic_load(&decided)) {atomic_store(&decided,true);assert(!pthread_join(display_thread,NULL));}
+    if(LOOP_REFRESH && last_shown && !next_shown && atomic_load(&s_frames)==9)next_shown=clock_us;
+    if(LOOP_REFRESH && atomic_load(&s_frames)>=12)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==10 && phase==1 && atomic_load(&s_frames)>=9) {atomic_store(&s_want,MUSE_CLIP_WORKING);phase=2;}
     if(scenario==16 && phase==2 && atomic_load(&s_pending)) {
         /* A frame made and waiting for its time counts too: stopping frees it with the rest. */
@@ -196,7 +241,7 @@ void vTaskDelay(TickType_t ticks) {
             assert(muse_avatar_motion_frees(free_now+held) && !muse_avatar_motion_frees(free_now+held+1));
             phase=2;
         }
-        if(scenario==3 || scenario==7 || scenario==12 || (scenario>=24 && scenario!=28))mode=MUSE_MODE_SPEAKING;
+        if(scenario==3 || scenario==7 || scenario==12 || (scenario>=24 && scenario<=31 && scenario!=28))mode=MUSE_MODE_SPEAKING;
         if(scenario==4)atomic_store(&s_want,MUSE_CLIP_WORKING);
         if(scenario==5)atomic_store(&s_installing,true);
     }
@@ -246,7 +291,7 @@ int main(int argc,char **argv) {
     /* 10: barely room above the 512 KiB reserve for pack, decoder, frames and
      * scratch. 11: a 1.75C online, where playback leaves sync under its
      * 1 MiB reserve until the worker yields. */
-    if(scenario==10)heap_total=512*1024+fake_dec_bytes(240,240)+2*(240*240*2+64)+32768+8192;
+    if(scenario==10 || LOOP_REFRESH)heap_total=512*1024+fake_dec_bytes(240,240)+2*(240*240*2+64)+32768+8192;
     if(scenario==11)heap_total=1300*1024;
     /* 13: room to play, but once yielded the kept frame alone leaves sync under its reserve. */
     if(scenario==13)heap_total=1100*1024;
@@ -290,6 +335,11 @@ int main(int argc,char **argv) {
         assert(!muse_avatar_motion_drop_frame());   /* not without a yield */
         assert(muse_avatar_motion_yield(true) && muse_avatar_motion_drop_frame());
         assert(!s_frame && !allocations && heap_caps_get_free_size(0)==free_now+frame);
+        /* A refresh that never ends (its display gone) holds a drop only a bounded while. */
+        publish(make_frame(&pic,240,240,0,epoch,&no_room));muse_avatar_motion_refresh(true);refresh_ends=INT64_MAX;
+        int64_t asked=clock_us;
+        assert(muse_avatar_motion_drop_frame() && clock_us-asked<=1000000 && allocations==2);
+        muse_avatar_motion_refresh(false);refresh_ends=0;assert(!allocations);
         assert(muse_avatar_motion_yield(false));
         puts("PASS a kept frame is room a yield gives");return 0;
     }
@@ -333,16 +383,29 @@ int main(int argc,char **argv) {
     if(scenario==10) {assert(atomic_load(&s_frames)>=14 && opens>=3 && !atomic_load(&s_failed) && heap_min_free>=512*1024 && !allocations);}
     if(scenario==13) {
         /* Yielded, the kept frame alone leaves sync's 8 KB identity request short of its 1 MiB reserve: sync
-         * asks for that frame too, the still shows, and the request fits. Not while playing. */
+         * asks for that frame too, the still shows, and the request fits. Not while playing. A refresh running
+         * meanwhile (a Settings redraw too) keeps the frame to its end, 10 ms on: the drop returns with its room
+         * back then, so sync's one retry fits instead of backing off for a minute. */
         assert(muse_avatar_motion_yield(true) && s_frame && heap_caps_get_free_size(0)<1024*1024+8192);
+        int64_t ends=clock_us+10000;
+        muse_avatar_motion_refresh(true);refresh_ends=ends;
         assert(muse_avatar_motion_drop_frame());
         assert(!muse_avatar_motion_acquire() && !allocations && heap_caps_get_free_size(0)>1024*1024+8192);
+        assert(!refresh_ends && clock_us-ends<=2000);
         assert(!muse_avatar_motion_drop_frame());
         assert(muse_avatar_motion_yield(false) && muse_avatar_motion_yield(false));phase=2;start_worker();
         assert(atomic_load(&s_frames)>=6 && !allocations);
     }
     /* A reader pinning a frame: no third frame under the floor; the skipped slots pass on time, so pictures
      * resume within a frame or two of it letting go, not after the time those slots would have taken. */
+    /* A refresh spanning the clip's last frame and its loop: the frame it pinned is back when it ends, and the next
+     * loop's first picture shows on time, not a second late, wherever the refresh ends against the worker's look at
+     * free PSRAM (32, 33); free PSRAM never dips under the reserve. */
+    if(LOOP_REFRESH) {
+        assert(last_shown && next_shown && next_shown-last_shown<=2*(1000000/16) && opens>=2 && !refresh_ends);
+        assert(scenario!=33 || atomic_load(&decided));
+        assert(heap_min_free>=512*1024 && !allocations);
+    }
     if(scenario==15) {
         assert(atomic_load(&s_frames)>=10 && atomic_load(&s_skipped)>=4 && heap_min_free>=512*1024 && !allocations);
         assert(shown_after && shown_after-released_at<=2*(1000000/16));   /* the test pack plays at 16 fps */
@@ -434,8 +497,11 @@ int main(int argc,char **argv) {
             mode=MUSE_MODE_IDLE;phase=3;start_worker();assert(!s_frame && !allocations && opens==closes);
         } else {
             atomic_store(&s_want,MUSE_CLIP_WORKING); /* retained frame bridges a new clip's warm-up */
+            muse_avatar_motion_refresh(true);
+            muse_avatar_motion_refresh(true);  /* interrupted redraw */
             held=muse_avatar_motion_acquire();assert(held);
             muse_avatar_motion_bind(NULL,NULL);assert(!muse_avatar_motion_acquire() && allocations==2);
+            muse_avatar_motion_refresh(false);
             muse_avatar_release(held);assert(!allocations); /* pinned reader outlives invalidation */
         }
     }
@@ -518,7 +584,7 @@ def stage_motion(stage):
 
 class AvatarMotionRuntime(unittest.TestCase):
     def test_worker_transitions_and_frame_pacing(self):
-        self.run_worker(None, range(22))
+        self.run_worker(None, [*range(22), 23, 32, 33])
 
     def test_s3_18_resume_with_limited_internal_ram(self):
         self.run_worker("18", [22])

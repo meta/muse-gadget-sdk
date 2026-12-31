@@ -509,19 +509,25 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     set_tests_properties(muse_avatar_motion_ui PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
 
-    add_executable(muse_avatar_ring_ui_test tests/avatar_motion_ui_harness.c ${caption_sources}
-        "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
-    target_include_directories(muse_avatar_ring_ui_test PRIVATE ${caption_includes})
-    target_link_libraries(muse_avatar_ring_ui_test PRIVATE ${caption_libraries})
-    target_compile_options(muse_avatar_ring_ui_test PRIVATE ${caption_compile_options})
-    target_compile_definitions(muse_avatar_ring_ui_test PRIVATE CONFIG_MUSE_AVATAR_SYNC=1 CONFIG_MUSE_AVATAR_ANIMATIONS=1
-        TEST_S3_18_RING=1 CONFIG_MUSE_BOARD_WAVESHARE_S3_18=1 CONFIG_MUSE_AVATAR_WHITE_MATTE=1)
-    if(MUSE_SIM_SANITIZERS)
-        target_link_options(muse_avatar_ring_ui_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
-    endif()
-    add_test(NAME muse_avatar_ring_ui COMMAND muse_avatar_ring_ui_test)
-    set_tests_properties(muse_avatar_ring_ui PROPERTIES
-        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    foreach(panel IN ITEMS 18 175C)
+        set(ring_test muse_avatar_ring_ui)
+        if(panel STREQUAL "175C")
+            set(ring_test muse_avatar_round_ring_ui)
+        endif()
+        add_executable(${ring_test}_test tests/avatar_motion_ui_harness.c ${caption_sources}
+            "${MUSE_COMPONENT_DIR}/muse_avatar_render.c")
+        target_include_directories(${ring_test}_test PRIVATE ${caption_includes})
+        target_link_libraries(${ring_test}_test PRIVATE ${caption_libraries})
+        target_compile_options(${ring_test}_test PRIVATE ${caption_compile_options})
+        target_compile_definitions(${ring_test}_test PRIVATE CONFIG_MUSE_AVATAR_SYNC=1 CONFIG_MUSE_AVATAR_ANIMATIONS=1
+            TEST_AVATAR_RING=1 CONFIG_MUSE_BOARD_WAVESHARE_S3_${panel}=1 CONFIG_MUSE_AVATAR_WHITE_MATTE=1)
+        if(MUSE_SIM_SANITIZERS)
+            target_link_options(${ring_test}_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        endif()
+        add_test(NAME ${ring_test} COMMAND ${ring_test}_test)
+        set_tests_properties(${ring_test} PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    endforeach()
 
     add_executable(muse_volume_swipe_test tests/volume_swipe_harness.c ${caption_sources})
     target_include_directories(muse_volume_swipe_test PRIVATE ${caption_includes})
@@ -608,7 +614,8 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         target_link_options(muse_latest_reply_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_latest_reply COMMAND muse_latest_reply_test)
-    set_tests_properties(muse_latest_reply PROPERTIES
+    add_test(NAME muse_latest_reply_s3_18 COMMAND muse_latest_reply_test s3-18)
+    set_tests_properties(muse_latest_reply muse_latest_reply_s3_18 PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
     # CJK beside the screen language's letters on reply pages and the home's state line: a Brazilian Portuguese
     # build with Unifont's CJK, Vietnamese ones with Noto Sans SC's and TC's, and a Portuguese ESP-Mosaico one with its 24 px Korean
