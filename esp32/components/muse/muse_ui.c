@@ -2386,9 +2386,9 @@ static void layout_read(int size)
 
 static lv_obj_t *s_reader_box, *s_lines, *s_phrase, *s_dots_wait[3];
 static char *s_preview;
-static uint32_t s_key, s_fade_at, s_touched;
+static uint32_t s_key, s_fade_at, s_touched, s_dismissed_key;
 static size_t s_next;
-static bool s_follow, s_complete, s_dismissed;
+static bool s_follow, s_complete;
 
 static void reader_touch(lv_event_t *event)
 {
@@ -2400,7 +2400,7 @@ static void reader_touch(lv_event_t *event)
         /* Momentum can take a swipe to the bottom after the finger lifts. */
         s_follow = lv_obj_get_scroll_bottom(s_reader_box) <= 2;
     } else if (code == LV_EVENT_SHORT_CLICKED && s_complete) {
-        s_dismissed = true;
+        s_dismissed_key = s_key;
     }
 }
 
@@ -2474,8 +2474,9 @@ static void reader_advance(const lv_font_t *font, float progress)
     if (lv_obj_get_style_text_opa(s_phrase, 0) != opacity) lv_obj_set_style_text_opa(s_phrase, opacity, 0);
 }
 
-static bool reader_tick(muse_reader_t reader, muse_mode_t mode, bool allowed)
+static bool reader_tick(muse_reader_t reader, muse_mode_t mode, float mode_t, bool allowed)
 {
+    if (mode == MUSE_MODE_IDLE && reader.key == s_dismissed_key) reader.key = 0;
     if (!s_reading && (!allowed || (!reader.waiting && !reader.key))) return false;
     const answer_layout_t *layout = &s_answers[ANSWER_READ];
     static lv_font_t fonts[2];
@@ -2486,19 +2487,20 @@ static bool reader_tick(muse_reader_t reader, muse_mode_t mode, bool allowed)
     allowed = allowed && rows >= 2 && layout->w >= 4 * lv_font_get_line_height(font);
     bool waiting = allowed && mode == MUSE_MODE_THINKING && reader.waiting;
     uint32_t key = allowed && mode == MUSE_MODE_SPEAKING ? reader.key : 0;
-    if (allowed && mode == MUSE_MODE_IDLE && s_complete && !s_dismissed &&
-        lv_tick_elaps(s_touched) < READER_HOLD_MS) {
+    /* Time in Settings counts. Only touching this reply can extend its stay. */
+    if (allowed && mode == MUSE_MODE_IDLE && reader.key &&
+        (mode_t < READER_HOLD_MS / 1000.f || (reader.key == s_key && lv_tick_elaps(s_touched) < READER_HOLD_MS))) {
         /* An error, hint or other idle caption takes precedence. */
         char status[2] = "";
         uint32_t version = UINT32_MAX;
         muse_state_caption(status, sizeof(status), &version);
-        if (!status[0]) key = s_key;
-        reader.progress = 1;
+        if (!status[0]) key = reader.key;
     }
     if (key && !s_preview) s_preview = heap_caps_malloc(READER_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     bool shortened = false;
     if (key && (!s_preview || !muse_chat_reader_copy(key, key == s_key ? NULL : s_preview, READER_CAP, &shortened))) key = 0;
     if (!key && !waiting) {
+        if (mode == MUSE_MODE_IDLE && reader.key) s_dismissed_key = reader.key;
         if (s_reader_box && !lv_obj_has_flag(s_reader_box, LV_OBJ_FLAG_HIDDEN)) {
             lv_obj_add_flag(s_reader_box, LV_OBJ_FLAG_HIDDEN);
             lv_label_set_text_static(s_lines, "");
@@ -2529,7 +2531,6 @@ static bool reader_tick(muse_reader_t reader, muse_mode_t mode, bool allowed)
         s_key = key;
         s_next = 0;
         s_follow = true;
-        s_dismissed = false;
         /* Keep the first line whole when following the last one. */
         lv_obj_set_size(s_reader_box, layout->w, height);
         lv_obj_align(s_reader_box, LV_ALIGN_TOP_MID, 0, y);
@@ -2540,7 +2541,7 @@ static bool reader_tick(muse_reader_t reader, muse_mode_t mode, bool allowed)
         lv_obj_scroll_to_y(s_reader_box, 0, LV_ANIM_OFF);
     }
     if (mode == MUSE_MODE_SPEAKING) s_touched = lv_tick_get();
-    s_complete = key && reader.progress >= .99f;
+    s_complete = key && reader.progress >= 1.0f;
     if (key) reader_advance(font, reader.progress);
     return true;
 }
@@ -5304,7 +5305,7 @@ static void volume_watch(void)
 
 /* Only change the avatar pose and caption layout. The progress ring and
  * input still follow the voice mode, including during silent pacing. */
-static bool update_reader(muse_mode_t mode)
+static bool update_reader(muse_mode_t mode, float mode_t)
 {
     muse_reader_t reader = muse_state_reader();
     bool local_reply = !muse_voice_in_call() && !muse_passcode_ui_locked_face() && !muse_options_ui_open();
@@ -5315,8 +5316,10 @@ static bool update_reader(muse_mode_t mode)
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
     if (muse_review_active()) preview = false;
 #endif
-    s_reading = reader_tick(reader, mode, preview);
+    s_reading = reader_tick(reader, mode, mode_t, preview);
     if (was_reading != s_reading) s_caption_version = UINT32_MAX;
+#else
+    (void)mode_t;
 #endif
     return s_text_reply || s_reading;
 }
@@ -5446,7 +5449,7 @@ static void frame_tick_body(void)
         ((mode == MUSE_MODE_LISTENING) != (muse_voice_call_view() == MUSE_VOICE_VIEW_LISTENING))) level = 0;
     s_level += (level - s_level) * (level > s_level ? 0.6f : 0.2f);
 
-    bool reading = update_reader(mode);
+    bool reading = update_reader(mode, mode_t);
     if (face_bg_up()) {
         /* The avatar face: no Pixel Muse to draw, so the turn shows
          * on the turn dot (s_avatar_up stays false). */

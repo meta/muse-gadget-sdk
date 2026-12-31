@@ -75,6 +75,75 @@ bool muse_chat_reader_copy(uint32_t key, char *out, size_t cap, bool *shortened)
     return true;
 }
 
+static void visit(const char *page)
+{
+    muse_ui_goto(page);
+    advance_reply(120);
+    assert(lv_tileview_get_tile_active(s_tv) == (!strcmp(page, "settings") ? s_settings : s_face));
+}
+
+static void play(uint32_t key, float progress)
+{
+    current = key;
+    muse_state_set_mode(MUSE_MODE_SPEAKING);
+    muse_state_set_reader((muse_reader_t){ .text_only = true, .key = key, .progress = progress });
+}
+
+static void test_settings_return(const char *text)
+{
+    /* The last frame arrives while Settings covers Main. Neither visit
+     * to Settings should reset the deadline or drop the rest of the text. */
+    reply = text;
+    play(4, .5f);
+    advance_reply(120);
+    assert(s_reading && s_next < strlen(text));
+    visit("settings");
+    play(4, 1);
+    advance_reply(300);
+    muse_state_set_mode(MUSE_MODE_IDLE);
+    uint32_t ended = lv_tick_get();
+    advance_reply(100);
+    visit("main");
+    assert(s_reading && s_key == current && s_next == strlen(text));
+    visit("settings");
+    advance_reply(3000);
+    visit("main");
+    advance_reply(READER_HOLD_MS - lv_tick_elaps(ended) - 200);
+    assert(s_reading);
+    advance_reply(400);
+    assert(!s_reading);
+
+    /* A new message can finish without a single intervening Main frame. */
+    play(5, 1);
+    advance_reply(120);
+    visit("settings");
+    reply = "Last message";
+    play(6, 1);
+    muse_state_set_mode(MUSE_MODE_IDLE);
+    visit("main");
+    assert(s_reading && s_key == current && !strcmp(s_preview, reply));
+
+    visit("settings");
+    current = 0;   /* withdrawn while away */
+    visit("main");
+    assert(!s_reading && !s_preview[0]);
+
+    /* 99% is still in flight. An interruption must not start a hold. */
+    play(7, .99f);
+    advance_reply(120);
+    visit("settings");
+    muse_state_set_mode(MUSE_MODE_IDLE);
+    visit("main");
+    assert(!s_reading);
+
+    visit("settings");
+    play(8, 1);
+    muse_state_set_mode(MUSE_MODE_IDLE);
+    advance_reply(READER_HOLD_MS + 100);
+    visit("main");
+    assert(!s_reading);
+}
+
 int main(int argc, char **argv)
 {
     assert(argc == 5);
@@ -164,7 +233,9 @@ int main(int argc, char **argv)
     assert(s_reading);
     swipe(x, top, x, bottom);
     assert(lv_obj_get_scroll_bottom(s_reader_box) > 0 && s_reading);
-    advance_reply(READER_HOLD_MS);
+    advance_reply(READER_HOLD_MS - 1000);   /* the swipe extended the original deadline */
+    assert(s_reading);
+    advance_reply(1000);
     assert(!s_reading);
 
     muse_state_set_mode(MUSE_MODE_SPEAKING);
@@ -221,5 +292,7 @@ int main(int argc, char **argv)
     advance_reply(100);
     swipe(x, top, x, top);
     assert(!s_reading);
+
+    if (s_tv) test_settings_return(text);
     return 0;
 }
