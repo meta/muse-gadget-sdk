@@ -506,3 +506,12 @@ def test_a_lone_surrogate_held_before_the_acknowledgement_reads_like_one_after_i
     assert held_first.acknowledge({"result": {"message_id": "u1"}}) == [
         Reply("r1", "Done ", "Done ", done=False, bound=True),
     ]
+
+
+def test_non_string_parent_ids_are_ignored():
+    turn = shared_turn()
+    assert turn.feed(event("task.status", parent=["u1"], status="completed")) == [TaskFinished()]
+    assert turn.feed(event("delta.message_done", "r1", parent={"id": "u1"}, content="Hi")) == [
+        Reply("r1", "Hi", "", done=True, bound=False),
+    ]
+    assert turn.feed(event("agent.status", parent=123, activity_code="working", activity_text="Busy")) == []
