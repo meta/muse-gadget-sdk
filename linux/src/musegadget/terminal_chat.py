@@ -61,7 +61,7 @@ class LiveUsers:
         if self.session_id and session and session != self.session_id:
             return []
         seq = event.get('seq')
-        if isinstance(seq, int):
+        if isinstance(seq, int) and not isinstance(seq, bool):
             if self.sequence is not None and seq <= self.sequence:
                 return []
             self.sequence = seq
@@ -129,7 +129,7 @@ class LiveReplies:
         # Message rows (message.user, message.assistant) carry the chat's own
         # order, apart from live delta events, so each kind keeps its own.
         seq = event.get("seq")
-        if isinstance(seq, int):
+        if isinstance(seq, int) and not isinstance(seq, bool):
             last = self.row_sequence if name == "message.assistant" else self.sequence
             if last is not None and seq <= last:
                 return ""
