@@ -30,6 +30,7 @@ enum Tests {
     static func main() {
         BenchTests.run()
         CapsTests.run()
+        DataRouteTests.run()
         GadgetLinkProofTests.run()
         PanelScalerTests.run()
         PickUrlTests.run()

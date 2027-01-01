@@ -206,6 +206,18 @@ bool muse_chat_turn_caption(size_t played, char *out, size_t cap);
  * Link-only builds return 0 and -1 (their paging is unchanged). */
 float muse_turn_progress(size_t played, int *message);
 
+/* Voice session only. Playback may trail the decoder by several messages. */
+bool muse_chat_has_tts(void);
+/* Use the playback index from muse_turn_progress. A key identifies one
+ * completed caption, including when the same message is restored. */
+uint32_t muse_chat_reader_key(int message);
+/* How much of that message's text has had its reading time, 0..1. Unlike
+ * muse_turn_progress it reaches 1 before the message's closing hold, which a
+ * queued message can follow directly. Voice task only. */
+float muse_chat_reader_shown(size_t played, int message);
+/* UI task. Pass NULL for out to check a previously copied preview. */
+bool muse_chat_reader_copy(uint32_t key, char *out, size_t cap, bool *shortened);
+
 /*
  * For a caption font whose letters differ in width: pages also wrap each line
  * to width_px, measuring it with glyph_px (a glyph's advance in pixels,
@@ -224,12 +236,34 @@ size_t muse_chat_turn_read(int16_t *pcm, size_t frames, int wait_ms);
 
 /* Bench test: decodes a built-in MP3 to 16 kHz; caller frees *pcm. Returns frames. */
 size_t muse_chat_mp3_selftest(int16_t **pcm);
-/* An MP3 in memory to 16 kHz mono, at most max_frames samples, skipping 8 kHz frames; *truncated (may be
- * NULL): samples were left out, past max_frames or after 32 KB without a frame (64 KB in all). Returns frames.
- * *pcm NULL: out of memory; else the caller frees it, and 0 frames means it isn't MP3. deadline_us
- * (0: none) stops it between frames, cut. Blocks. */
-size_t muse_chat_mp3_decode(const uint8_t *mp3, size_t len, size_t max_frames, int16_t **pcm, bool *truncated,
-                            int64_t deadline_us);
+
+/*
+ * An MP3 decoded to 16 kHz mono a piece at a time as it downloads (sound.play), skipping 8 kHz frames. The
+ * decoder and its bit reservoir, the resampler, the rest of an ID3v2 tag and the bytes searched without a frame
+ * carry from one piece to the next, so a file cut anywhere decodes to the samples it would whole. Its state is
+ * about 16 KB of PSRAM; NULL: out of memory.
+ */
+typedef struct muse_chat_mp3_stream muse_chat_mp3_stream_t;
+typedef struct {
+    size_t used;    /* the bytes it's done with: pass the rest again, first, with what follows them */
+    size_t audio;   /* of those, the bytes in frames that gave samples: frames / audio is the file's rate */
+    size_t skip;    /* the rest of an ID3v2 tag past what it was given: skipped as it comes, or by the caller,
+                     * who says so with muse_chat_mp3_stream_skipped() */
+    bool junk;      /* 32 KB searched without a frame (64 KB in all): the rest isn't MP3, and nothing more decodes */
+} muse_chat_mp3_progress_t;
+/* The most a call that isn't the last leaves unused, unless max_frames or its deadline stopped it. */
+#define MUSE_CHAT_MP3_HOLD (2 * 2304 + 8)
+muse_chat_mp3_stream_t *muse_chat_mp3_stream_new(void);
+void muse_chat_mp3_stream_free(muse_chat_mp3_stream_t *stream);
+/* Decodes mp3[0, len), the file's bytes right after those the calls before used. end: the file ends at len; else
+ * its last MUSE_CHAT_MP3_HOLD bytes wait for what follows. At most max_frames samples, stopping before a frame
+ * that might not fit; deadline_us (0: none) stops it between frames; either way the rest waits for the next call.
+ * Returns frames. *pcm NULL: out of memory; else the caller frees it. Blocks. */
+size_t muse_chat_mp3_stream_decode(muse_chat_mp3_stream_t *stream, const uint8_t *mp3, size_t len, bool end,
+                                   size_t max_frames, int16_t **pcm, muse_chat_mp3_progress_t *progress,
+                                   int64_t deadline_us);
+/* The caller skipped n bytes of progress.skip itself (a Range past them). */
+void muse_chat_mp3_stream_skipped(muse_chat_mp3_stream_t *stream, size_t n);
 
 /*
  * As muse_chat_turn_audio, for a note recorded before the turn began: takes

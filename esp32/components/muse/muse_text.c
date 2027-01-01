@@ -338,9 +338,11 @@ static size_t drop_joined(char *p, size_t n, const char *s)
 }
 #endif
 
-static void fold(char *s, size_t cap, bool keep_latin, bool keep_emoji)
+/* True if the text was cut short to fit cap. */
+static bool fold(char *s, size_t cap, bool keep_latin, bool keep_emoji)
 {
     size_t n = strlen(s);
+    bool cut = false;
 #if CONFIG_MUSE_EMOJI
     keep_emoji = keep_emoji && s_keep_emoji;
 #else
@@ -363,8 +365,17 @@ static void fold(char *s, size_t cap, bool keep_latin, bool keep_emoji)
             continue;
         }
         if (n - len + alen >= cap) {
-            *p = '\0';
-            return;
+            /* What comes first stays: whole characters go from the end to make room. */
+            size_t at = p - s;
+            if (at + alen >= cap || (size_t)alen <= len) {
+                *p = '\0';
+                return true;
+            }
+            size_t end = cap - 1 - (alen - len);
+            while (end > at + len && ((unsigned char)s[end] & 0xc0) == 0x80) end--;
+            s[end] = '\0';
+            n = end;
+            cut = true;
         }
         memmove(p + alen, p + len, n - (p - s) - len + 1);
         memcpy(p, a, alen);
@@ -376,6 +387,7 @@ static void fold(char *s, size_t cap, bool keep_latin, bool keep_emoji)
         }
 #endif
     }
+    return cut;
 }
 
 void muse_text_to_ascii(char *s, size_t cap)
@@ -748,4 +760,18 @@ bool muse_text_strip_widgets(char *s, bool clipped)
     }
     *w = '\0';
     return any;
+}
+
+/* Mark truncation in the display copy without growing its fixed buffer. */
+void muse_text_prepare_reply(char *text, size_t cap, bool shortened)
+{
+    muse_text_strip_markdown(text, 0);
+    shortened |= fold(text, cap, s_keep_latin, true);   /* as muse_text_to_caption() */
+    if (!shortened || cap < 4) return;
+    size_t end = strlen(text);
+    if (end > cap - 4) {
+        end = cap - 4; // three dots and the terminating NUL
+        while (end && ((unsigned char)text[end] & 0xc0) == 0x80) end--;
+    }
+    memcpy(text + end, "...", 4);
 }

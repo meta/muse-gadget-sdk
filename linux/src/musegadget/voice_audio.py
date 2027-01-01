@@ -17,9 +17,9 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import os
-import queue
 import struct
 import sys
 import threading
@@ -31,6 +31,8 @@ from operator import mul
 from pathlib import Path
 
 from musegadget.voice_call import FRAME_BYTES, FRAME_SAMPLES, MAX_PLAYBACK_BYTES, SAMPLE_RATE
+
+log = logging.getLogger(__name__)
 
 # What LiveAudio queues for its sound device before write() refuses more, unless
 # MUSEGADGET_PLAYBACK_QUEUE_FRAMES says otherwise (below).
@@ -293,12 +295,15 @@ class LiveAudio:
             raise RuntimeError("live audio requires musegadget[voice] and PortAudio") from exc
         if sys.byteorder != "little":
             raise RuntimeError("live audio requires a little-endian host")
-        self._capture = queue.Queue(maxsize=8)
+        self._capture = deque(maxlen=8)
+        self._capture_sequence = self._capture_skipped = 0
         self._playback = deque()
         self._playback_bytes = 0
         self.queue_bytes = _playback_queue_bytes()
         self.output_latency = self.input_latency = 0.0
         self._playback_lock = threading.Lock()
+        # Each counter is written only by its own PortAudio callback.
+        self._input_overflows = self._output_underflows = 0
         capture_rate = _choose_capture_rate(sounddevice)
         if capture_rate is None:
             device = sounddevice.query_devices(kind="input")
@@ -352,22 +357,22 @@ class LiveAudio:
         self._playback_callback(outdata, frames, timing, status)
 
     def _capture_callback(self, indata, frames, timing, status) -> None:
+        if status and status.input_overflow:
+            self._input_overflows += 1
         data = bytes(indata)
         if self._decimator is not None:
             data = self._decimator.feed(data)
-        try:
-            self._capture.put_nowait(data)
-        except queue.Full:
-            try:
-                self._capture.get_nowait()
-            except queue.Empty:
-                pass
-            try:
-                self._capture.put_nowait(data)
-            except queue.Full:
-                pass
+        # A bounded deque evicts the oldest frame in the same operation.
+        # A separate full check and eviction can drop a second frame if
+        # frames() has already made room in between.
+        # A sequence on the buffered frame lets the reader count gaps without
+        # a racy queue-full check or a lock in the audio callback.
+        self._capture_sequence += 1
+        self._capture.append((self._capture_sequence, data))
 
     def _playback_callback(self, outdata, frames, timing, status) -> None:
+        if status and status.output_underflow:
+            self._output_underflows += 1
         if self._interpolate:
             # Gather one 24 kHz frame, then interpolate it to the output
             # stream's 48 kHz frame; padding at 24 kHz keeps fragment
@@ -411,14 +416,20 @@ class LiveAudio:
 
     async def frames(self):
         # Admission can take seconds: do not replay pre-call capture.
-        self._clear(self._capture)
+        self._capture.clear()
+        previous = None
         while True:
             if not self._input_stream.active or not self._output_stream.active:
                 raise OSError("audio device stopped")
             try:
-                yield self._capture.get_nowait()
-            except queue.Empty:
+                sequence, frame = self._capture.popleft()
+            except IndexError:
                 await asyncio.sleep(0.01)
+            else:
+                if previous is not None:
+                    self._capture_skipped += sequence - previous - 1
+                previous = sequence
+                yield frame
 
     @property
     def queued_bytes(self) -> int:
@@ -441,14 +452,6 @@ class LiveAudio:
             self._playback_bytes += len(pcm)
             return self._playback_bytes
 
-    @staticmethod
-    def _clear(q) -> None:
-        while True:
-            try:
-                q.get_nowait()
-            except queue.Empty:
-                return
-
     def flush(self) -> int:
         """Discard queued PCM and return the number of bytes removed."""
         with self._playback_lock:
@@ -467,3 +470,10 @@ class LiveAudio:
                     self._output_stream.abort()
         finally:
             self._streams.close()
+        # Both streams have stopped. Keep logging off the audio threads.
+        if self._input_overflows or self._output_underflows:
+            log.warning("PortAudio reported %d input overflows, %d output underflows",
+                        self._input_overflows, self._output_underflows)
+        if self._capture_skipped:
+            log.warning("Live microphone capture queue skipped %d buffers between reads",
+                        self._capture_skipped)

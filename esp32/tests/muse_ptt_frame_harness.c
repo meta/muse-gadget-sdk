@@ -34,6 +34,8 @@ static void *s_tv, *s_face;
 static void send_snapshot(void) {}
 static void image_sync(void) {}
 static void face_bg_sync(void) {}
+static bool reading;
+static bool update_reader(muse_mode_t m, float mode_t) { (void)m; (void)mode_t; return reading; }
 static bool face_bg_up(void) { return false; }   /* the avatar face (mg_face.h): off here */
 static void run_posted(void) {}   /* muse_ui_run_in_lvgl's slot: nothing posted here */
 static void image_hide_locked(void) {}
@@ -100,5 +102,8 @@ int main(int argc,char **argv)
     source_level=0.9f; reply_waiting=false;
     frame_tick(NULL);
     assert(rendered.mode==MUSE_MODE_SPEAKING);
+    reading=true;
+    frame_tick(NULL);
+    assert(rendered.mode==MUSE_MODE_IDLE && mode==MUSE_MODE_SPEAKING);
     return 0;
 }

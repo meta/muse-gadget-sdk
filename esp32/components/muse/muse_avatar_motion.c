@@ -66,14 +66,21 @@ static uint8_t s_source[32],s_binding[32];
 static bool s_bound;
 static unsigned s_epoch=1;
 static frame_t *s_frame;
+static frame_t *s_refresh_frame;
+static bool s_refreshing;
 static atomic_bool s_enabled=true,s_running,s_failed,s_installing;
 static atomic_uint s_yields;
 static atomic_size_t s_held;   /* what the worker holds that a yield frees: pack, scratch, decoder */
 static atomic_size_t s_pending;   /* a frame made and waiting for its time, not yet on show */
+static atomic_size_t s_returning;   /* a refresh's old frame being freed now (refresh_extra) */
 static atomic_int s_want=-1;
 static atomic_uint s_preview;
 static atomic_int_fast64_t s_preview_until;
 static atomic_int_fast64_t s_last_ui;
+static atomic_bool s_swiping;
+void muse_avatar_motion_swiping(bool active) {
+    atomic_store(&s_swiping,active);
+}
 static atomic_uint s_ui_frames;
 static atomic_int_fast64_t s_retry_after;
 static uint32_t s_seen_revision;
@@ -127,14 +134,40 @@ static void release_frame(const muse_avatar_image_t *view) {
     portENTER_CRITICAL(&s_guard);bool last=--f->refs==0;portEXIT_CRITICAL(&s_guard);
     if(last) { heap_caps_free((void *)f->view.data.pixels);heap_caps_free(f); }
 }
+static size_t frame_bytes(const frame_t *f) { return sizeof(frame_t)+(size_t)f->view.data.width*f->view.data.height*2; }
 static void publish(frame_t *f) {
     portENTER_CRITICAL(&s_guard);frame_t *old=s_frame;s_frame=f;portEXIT_CRITICAL(&s_guard);
     if(old) release_frame(&old->view);
 }
+/* A full redraw can reopen the image once per band. Pin the same revision
+ * even if a new frame arrives in between, including the no-frame case.
+ * A second start also releases a pin from an abandoned refresh. */
+void muse_avatar_motion_refresh(bool begin) {
+    portENTER_CRITICAL(&s_guard);
+    frame_t *old=s_refresh_frame;
+    s_refreshing=begin;
+    s_refresh_frame=begin ? s_frame : NULL;
+    if(s_refresh_frame) s_refresh_frame->refs++;
+    size_t returning=old && old!=s_frame?frame_bytes(old):0;
+    atomic_fetch_add(&s_returning,returning);
+    portEXIT_CRITICAL(&s_guard);
+    if(old) release_frame(&old->view);
+    atomic_fetch_sub(&s_returning,returning);
+}
+/* What a refresh holds beyond the published frame, or is freeing now: the
+ * frame it began with, since replaced or dropped. Its room comes back when the
+ * refresh ends. The pin moves to s_returning under the lock and leaves it only
+ * once freed, so its bytes are always here or in free PSRAM. */
+static size_t refresh_extra(void) {
+    portENTER_CRITICAL(&s_guard);
+    frame_t *f=s_refresh_frame!=s_frame?s_refresh_frame:NULL;
+    size_t bytes=(f?frame_bytes(f):0)+atomic_load(&s_returning);
+    portEXIT_CRITICAL(&s_guard);return bytes;
+}
 const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
     if(!muse_avatar_personal_allowed()) return NULL;
     portENTER_CRITICAL(&s_guard);
-    frame_t *f=s_frame;
+    frame_t *f=s_refreshing ? s_refresh_frame : s_frame;
     if(!s_bound || !atomic_load(&s_enabled) || !f || f->epoch!=s_epoch) f=NULL;
     if(f) f->refs++;
     portEXIT_CRITICAL(&s_guard);return f?&f->view:NULL;
@@ -168,13 +201,21 @@ bool muse_avatar_motion_yield(bool yield) {
     return !atomic_load(&s_running);
 }
 bool muse_avatar_motion_playing(void) { return atomic_load(&s_running); }
+static bool let_frame_go(void) {
+    portENTER_CRITICAL(&s_guard);bool had=s_frame!=NULL;portEXIT_CRITICAL(&s_guard);
+    if(had)publish(NULL);
+    /* A refresh keeps its frame to its end, even a redraw without the
+     * avatar, and the caller allocates next: wait for the refresh to let it
+     * go, bounded in case one never ends. */
+    bool pinned=refresh_extra();
+    for(int i=0;i<250 && refresh_extra();i++) vTaskDelay(pdMS_TO_TICKS(2));
+    return had || pinned;
+}
 bool muse_avatar_motion_drop_frame(void) {
     /* Only while a yield holds the worker off: running, it would publish its
      * next picture at once. */
     if(!atomic_load(&s_yields) || atomic_load(&s_running)) return false;
-    portENTER_CRITICAL(&s_guard);bool had=s_frame!=NULL;portEXIT_CRITICAL(&s_guard);
-    if(had)publish(NULL);
-    return had;
+    return let_frame_go();
 }
 bool muse_avatar_motion_frees(size_t need) {
     size_t free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),frame=0;
@@ -271,16 +312,25 @@ static void run(void *arg) {
     muse_avatar_pack_t pack={0};uint8_t *bytes=NULL,*scratch=NULL;
     muse_vdec_t *dec=NULL;int clip=-1;uint32_t cursor=0,frame=0;
     int64_t due=0,paused_since=0,last_pub=0,admission_since=0,next_decode=0;
+    int resident=-1;   /* -1: full validated pack, otherwise only this clip */
+    bool reload=false;
     bool idle_stop=false,yielded=false,admission_failed=false;
     for(;;) {
         unsigned wanted_epoch;bool bound=keys(source,binding,&wanted_epoch);
         if(atomic_load(&s_yields)) {yielded=true;break;}
         if(!bound || !atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) break;
-        if(wanted_epoch!=epoch) {
+        if(wanted_epoch!=epoch || reload) {
+            reload=false;resident=-1;
             muse_vdec_close(dec);dec=NULL;heap_caps_free(bytes);bytes=NULL;clip=-1;
             atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);epoch=wanted_epoch;
             bool no_room;
             bytes=load_pack(source,binding,&pack,&no_room);
+            /* The frame kept across a pose change or a pause, and the scratch copy, hold room the pack needs
+             * again: a pack that loaded with neither loads again at the same pressure. */
+            if(!bytes && no_room) {
+                bool had=scratch!=NULL;heap_caps_free(scratch);scratch=NULL;
+                if(let_frame_go() || had) bytes=load_pack(source,binding,&pack,&no_room);
+            }
             /* Too little room is for now (a voice note's recording, a video): tried again later, as a decoder
              * that can't start is. A pack that isn't there or isn't good stays failed. */
             if(!bytes) {if(no_room)admission_failed=true;else atomic_store(&s_failed,true);break;}
@@ -292,7 +342,7 @@ static void run(void *arg) {
         int64_t now=esp_timer_get_time();
         muse_mode_t mode=muse_state_mode(NULL);
         bool in_call_playback=call_playback(mode);
-        bool paused=muse_state_asleep() || now-atomic_load(&s_last_ui)>200000 || want<0 ||
+        bool paused=atomic_load(&s_swiping) || muse_state_asleep() || now-atomic_load(&s_last_ui)>200000 || want<0 ||
                     ((mode==MUSE_MODE_LISTENING || mode==MUSE_MODE_SPEAKING) && !in_call_playback) ||
                     mode==MUSE_MODE_OFF || atomic_load(&s_installing);
         if(paused) {
@@ -307,12 +357,54 @@ static void run(void *arg) {
         paused_since=0;
         if(want>=MUSE_AVATAR_CLIPS || !(pack.coverage&(1u<<want))) {vTaskDelay(pdMS_TO_TICKS(40));continue;}
         if(want!=clip || !dec) {
+            if(resident>=0 && resident!=want) {
+                /* Recheck binding and validate the complete file before using a different clip. */
+                reload=true;
+                continue;
+            }
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
             atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
+            /* What a refresh gives back, read before free PSRAM as the wait
+             * below reads them: a frame freed in between counts twice, never
+             * not at all. */
+            size_t refresh_back=refresh_extra();
             size_t free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),dec_need=0;
-            if(free_psram<RESERVE || decoder_bytes(&pack,want,scratch!=NULL,&dec_need)>free_psram-RESERVE ||
-               heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN) {
+            size_t need=decoder_bytes(&pack,want,scratch!=NULL,&dec_need);
+            bool sram=heap_caps_get_free_size(MUSE_SIMD_CAPS)>=MOTION_SRAM_MIN;
+            muse_avatar_clip_t *selected=&pack.clip[want];
+            /* The frame kept on show and the scratch copy are room the copy
+             * may take: both are allocated again after it, so giving them back
+             * leaves the shortfall as it was. */
+            portENTER_CRITICAL(&s_guard);
+            size_t kept=(s_frame?frame_bytes(s_frame):0)+(scratch?MUSE_AVATAR_FRAME_MAX:0);
+            portEXIT_CRITICAL(&s_guard);
+            /* Copy only if this would admit the decoder without dipping into
+             * the reserve even transiently. Failed allocation leaves the
+             * original intact for the existing bounded admission retry. */
+            if(resident<0 && sram && free_psram>=RESERVE && free_psram+kept>=RESERVE+selected->bytes &&
+               need>free_psram-RESERVE && need-(free_psram-RESERVE)<=pack.size-selected->bytes &&
+               /* Let the refresh return its old frame before discarding other poses. */
+               need-(free_psram-RESERVE)>refresh_back) {
+                if(free_psram<RESERVE+selected->bytes) {
+                    heap_caps_free(scratch);scratch=NULL;let_frame_go();
+                    atomic_store(&s_held,pack.size);
+                    free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+                    need=decoder_bytes(&pack,want,false,&dec_need);
+                }
+                uint8_t *one=free_psram>=RESERVE+selected->bytes?
+                    heap_caps_malloc(selected->bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
+                if(one) {
+                    memcpy(one,bytes+selected->offset,selected->bytes);
+                    heap_caps_free(bytes);bytes=one;
+                    pack.data=one;pack.size=selected->bytes;selected->offset=0;resident=want;
+                    atomic_store(&s_loaded,(unsigned)pack.size);
+                    atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
+                    free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+                    sram=heap_caps_get_free_size(MUSE_SIMD_CAPS)>=MOTION_SRAM_MIN;
+                }
+            }
+            if(free_psram<RESERVE || need>free_psram-RESERVE || !sram) {
                 /* Keep the pack and wait briefly for room instead of
                  * exiting at once: exit reloads the pack from flash, and the
                  * retained frame keeps the same recheck failing. Still short
@@ -321,7 +413,15 @@ static void run(void *arg) {
                  * everything above sooner. */
                 if(!admission_since)admission_since=now;
                 if(now-admission_since>5000000) {admission_failed=true;break;}
-                vTaskDelay(pdMS_TO_TICKS(1000));continue;
+                /* A refresh begun before the last picture still holds the
+                 * one before it, or is freeing it: when that, or room freed
+                 * since the first look, covers the need, look again as the
+                 * refresh ends, not a second later. Read in this order, a
+                 * frame freed in between counts twice, never not at all. */
+                size_t back=refresh_extra();
+                size_t free_now=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+                bool soon=sram && free_now+back>=RESERVE && need<=free_now+back-RESERVE;
+                vTaskDelay(pdMS_TO_TICKS(soon?2:1000));continue;
             }
             if(!scratch) scratch=heap_caps_malloc(MUSE_AVATAR_FRAME_MAX,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
             /* Memory a fragmented heap didn't have, like a decoder that can't start: tried again later. */
@@ -350,7 +450,7 @@ static void run(void *arg) {
              * clip change, a view hiding the avatar (its ticks stop). A video view opening stops the worker
              * here, as the pause path does, so its pack and decoder are free before the video needs the room. */
             while(esp_timer_get_time()<next_decode && current(epoch) && atomic_load(&s_want)==clip &&
-                  !atomic_load(&s_yields) && !video_open() && esp_timer_get_time()-atomic_load(&s_last_ui)<=200000 &&
+                  !atomic_load(&s_yields) && !atomic_load(&s_swiping) && !video_open() && esp_timer_get_time()-atomic_load(&s_last_ui)<=200000 &&
                   call_playback(muse_state_mode(NULL)))
                 vTaskDelay(pdMS_TO_TICKS(2));
             if(video_open()) {idle_stop=true;break;}
@@ -436,6 +536,7 @@ bool muse_avatar_motion_preview(unsigned clip) {
 }
 void muse_avatar_motion_tick(const muse_pose_t *pose) {
     if(!atomic_load(&s_enabled) || muse_avatar_source()!=MUSE_AVATAR_PERSONAL) {atomic_store(&s_want,-1);return;}
+    if(atomic_load(&s_swiping))return;
     unsigned coverage=atomic_load(&s_coverage);
     int clip=pose->mode==MUSE_MODE_BOOT && (coverage&(1u<<MUSE_CLIP_WAKING))?MUSE_CLIP_WAKING:
         pose->mode==MUSE_MODE_THINKING && pose->working>0 && (coverage&(1u<<MUSE_CLIP_WORKING))?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE;
@@ -445,7 +546,7 @@ void muse_avatar_motion_tick(const muse_pose_t *pose) {
        pose->mode==MUSE_MODE_OFF || atomic_load(&s_installing))return;
     portENTER_CRITICAL(&s_guard);bool bound=s_bound;portEXIT_CRITICAL(&s_guard);
     if(bound && !atomic_load(&s_failed) && !atomic_load(&s_yields) && esp_timer_get_time()>=atomic_load(&s_retry_after)) {
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C
         if(atomic_load(&s_running))return;
         /* Avoid creating the task and loading the pack when memory is tight. */
         if(heap_caps_get_free_size(MUSE_SIMD_CAPS)<MOTION_SRAM_MIN+MOTION_STACK_BYTES+2048) {

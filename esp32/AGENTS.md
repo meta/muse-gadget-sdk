@@ -123,6 +123,7 @@ before adding a feature to one.
 | VIEWE SmartRing-Plus | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-viewe-smartring-plus` | `tools/muse/board.sh build smartring-plus` |
 | M5Stack StickC Plus2 | `esp32` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-stickc-plus2` | manual |
 | M5Stack Core2 (v1.0) | `esp32` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-core2` | `tools/muse/board.sh build core2` |
+| M5Stack Core2 (v1.1) | `esp32` | `devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-core2-v11` | `tools/muse/board.sh build core2-v11` |
 | FoloToy AI Passport (experimental) | `esp32c3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-ai-passport` | `tools/muse/board.sh build ai-passport` |
 | Deotaland RoRoLee | `esp32s3` | `devices/sdkconfig.muse;devices/sdkconfig.muse-deotaland-rorolee` | `tools/muse/board.sh build rorolee` |
 | Waveshare ESP32-S3-Touch-LCD-3.5 | `esp32s3` | `devices/sdkconfig.waveshare-s3-lcd-35` | `tools/board.sh waveshare-s3-lcd-35` |
@@ -225,7 +226,7 @@ firmware files, controls and validation limits.
 
 ### Boards with the full UI, by hand
 
-`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|core2|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
+`tools/muse/board.sh build|flash <s3|s3-gadget|s3-video|s3n|s3-18|s3-216|s3-206|rlcd42|185b|185c|143c|143|146|lilygo175|tembed-cc1101|mosaico|aipi|atk-box|atk-box2|box3|c6|c6-206|c6ble|watcher|watcher-gadget|watcher-video|sticks3|crowpanel-43|plus2|cardputer-adv|atoms3|stopwatch|stopwatch-video|triviapod|l2|xiao147|xiao-amoled-205|xiao-amoled-175|xiao-amoled-216|cores3|cores3lite|core2|core2-v11|fnk0104b|jc3248w535|lcd7|lcd128|lcd349|spotpear|vn183|ai-passport|ostb-echoear-2st|esp-vocat-1.2|p4lcd35|p4lcd43|tab5|rorolee|lcd19|smartring-plus|s3lcd35|k10|opengnd-sku01> [SERIAL|PORT]`
 builds one board in `build-muse-<profile>/` (`board.sh dir BOARD` prints that directory), logs to `muse_build.log` there
 (an esptool flash to `muse_flash.log`), and clears `managed_components/` before and
 after so it doesn't clash with other boards. When flashing, it finds the
@@ -1101,7 +1102,13 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   nothing if Muse came back only after that). During a call, asked during a
   phone's live call or 3 s after it, or in a build without live calls, it
   changes nothing.
-- Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms.
+- Hands-free calls shut the mic while Muse is audibly talking, plus 300 ms;
+  on the full-UI boards, through the whole of its reply, the pauses between
+  its sentences included: from its first word or sound until Muse has
+  finished it (its `response.done`, or its turn settled), all of it has
+  played and the last caption page has had its time, or 3 s of that quiet if
+  no end comes. A barge-in's flush ends the reply at once. The call shows
+  SPEAKING for as long; the red mic ring follows the mic alone, on every call.
   The Voice PE keeps it open (full duplex) when its XMOS reports echo-cancelled
   outputs at start-up. A full-UI board whose own audio path cancels the echo
   says so with `muse_board_t.echo_cancelled` (NULL on every board here): its
@@ -1110,7 +1117,7 @@ builds, the DevKitC-1 default included, don't have the option and don't change.
   of a reply that starts after 3 s of quiet (a shorter reply: until it has
   played), while the canceller converges (a barge-in's flush opens it at
   once; with the speaker off there's no echo, so it stays open), and the
-  call shows SPEAKING while Muse is audible. `muse_voice_set_duplex_gate(true)` (off by default) also
+  call shows SPEAKING through the reply. `muse_voice_set_duplex_gate(true)` (off by default) also
   attenuates the uplink by 30 dB while Muse talks unless a talker stands
   6 dB clear of the residue predicted from what played
   (`muse_vc_talk_frame`): for echo paths that keep a talker that clear. A
@@ -1175,8 +1182,8 @@ call's `POST /voice/realtime` and `POST /voice/end-call`:
   default, on in the BLE gadget overlays; it only reads its own face.jpg,
   and while there's none, the Muse's own avatar from `/api/gadget/identity`
   on the Gadget API) and `main/sound_play.c` (`sound.play`,
-  `CONFIG_MUSE_SOUND_PLAY`: an MP3 of up to 512 KB, each range bound to the
-  session that asked) read VM files this way.
+  `CONFIG_MUSE_SOUND_PLAY`: an MP3 of up to 16 MB, streamed a segment at a
+  time, each range bound to the session that asked) read VM files this way.
 - `POST /fs/upload`: writes a file, as a `multipart/form-data` body with the
   text fields `path` (required), `overwrite` (`true` or `1` replaces an
   existing file; otherwise it is kept) and `create_parent` (missing parent
@@ -1799,11 +1806,12 @@ its constants.
   display whose writes keep failing, or that fails to start, leaves that
   unit unable to confirm a setup, or an update over Bluetooth, by its button
   (a known limit). Showing counts skip 0 and can't wrap
-  in a device's life. The Core2's power key reports only a finished click
+  in a device's life. The Core2 v1.0's power key reports only a finished click
   and has no level to read, so the first click after the prompt is on show
   never confirms it and the next one does: from a dark screen that's three
   clicks (the one that wakes it, one that confirms nothing, the confirm);
-  its touch buttons and the Confirm disc take one press. A
+  its touch buttons and the Confirm disc take one press, as does the
+  v1.1's power key, whose press and release the AXP2101 latches. A
   scripted or bench key press confirms as a real one does (on release builds
   the console words that change state stay refused over Bluetooth); on a
   release build a scripted or bench touch on the Confirm control never does,
@@ -3915,6 +3923,27 @@ For app authoring and the guide to send Muse, see
   whether the release has the fix (then drop the file) or re-derive the edits
   and the hashes (`tests/test_lvgl_draw_buf_fix.py` runs them on
   `tests/vectors/lvgl/{draw_buf,snapshot,display}_9.6.0.c`).
+- LVGL 9.6.0's `src/font/fmt_txt/lv_font_fmt_txt.c` keeps its compressed-font
+  RLE decoder's state in one global (`font_rle`), changed with no lock, so two
+  glyphs decoded at once (the two software draw units, the subtitle band on
+  the video task) take each other's input mid-glyph: wrong pixels, and reads
+  past the font's bitmap. Only the Noto Sans SC caption font is compressed
+  (`CONFIG_MUSE_CJK_FONT_NOTO` selects `LV_USE_FONT_COMPRESSED`). The build
+  compiles a copy with upstream's fix, lvgl/lvgl#10976 (each decode its own
+  state) on 9.6.0's file, #10835 (no second byte read for bits that end on
+  the first), and a check of its own that the decoder got its two line
+  buffers (with no memory for them the glyph has no bitmap and isn't drawn,
+  where 9.6.0 wrote through NULL), `cmake/lvgl_font_fix.cmake` (the
+  firmware through `components/muse`, the simulator through its own
+  CMakeLists); configure
+  stops unless LVGL is 9.6.0, each edit matches and the copy has its pinned
+  sha256. Upstream's master has the first two, no release yet. **On an LVGL
+  version bump**, check whether the release has them (then drop the file) or
+  re-derive the edits and the hash (`tests/test_lvgl_font_fix.py` runs them on
+  `tests/vectors/lvgl/font_fmt_txt_9.6.0.c`; `tests/test_cjk_noto_compressed.py`
+  decodes the font on two threads at once, with an allocator that fails, and
+  through the subtitle band's glyph path, which draws LVGL's decoded pixels,
+  never a font's stored bits).
 - The LVGL fixes reach only `lvgl__lvgl`, the `lvgl/lvgl` component.
   `cmake/lvgl_component.cmake` (from `components/muse`, before it uses LVGL)
   stops a build with LVGL's sources at the top of, or one directory below, a
@@ -4322,14 +4351,14 @@ Where the ESP32 firmware adds to or departs from the common gadget behavior:
   setting, and only unplug clears it; a failed read
   keeps it but holds nothing until a good reading shows USB still in, which
   holds again at once; a restart starts over): the AXP2101's REG01[2:0] == 4 (Waveshare C6 1.8 and 2.06, S3 1.75C
-  and 1.75, S3 2.16, M5Stack CoreS3), the charger's status pin through the
+  and 1.75, S3 2.16, M5Stack CoreS3 and Core2 v1.1), the charger's status pin through the
   M5PM1 (StopWatch: the LGS4056's CHG_STAT released with USB and a cell;
   StickS3: its CHRG), the SenseCAP Watcher's STDBY, and on the ESP-Mosaico
   and reTerminal Sticky, whose chargers have no line to the SoC, the
   BQ27220's FC bit (its detection of the charger's termination by taper
   current). **These chargers have no done signal the
   firmware can read, so they keep the battery-% rule** (`MUSE_CHARGED_PERCENT`:
-  charged at 90 %, no longer below 85 %, no latch): the **M5Stack Core2**
+  charged at 90 %, no longer below 85 %, no latch): the **M5Stack Core2 v1.0**
   (the AXP192's charging bit can't tell done from not charging), the **AIPI
   Lite** (its charge line can't tell done from unplugged), the **VN ESP32-S3
   1.83-inch NV3023** (its line only says charging), the **Freenove

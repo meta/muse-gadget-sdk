@@ -24,6 +24,7 @@
 
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "muse_board.h"
 #include "muse_lang.h"
 #include "muse_review.h"
 #include "muse_text.h"
@@ -51,20 +52,6 @@ bool muse_latest_reply_bench(const char *command)
 }
 #endif
 
-/* Mark truncation in the display copy without growing its fixed buffer. */
-static void prepare_display(char *text, bool shortened)
-{
-    muse_text_strip_markdown(text, 0);
-    muse_text_to_caption(text, MUSE_REVIEW_CAP);
-    if (!shortened) return;
-    size_t end = strlen(text);
-    if (end > MUSE_REVIEW_CAP - 4) {
-        end = MUSE_REVIEW_CAP - 4; // three dots and the terminating NUL
-        while (end && ((unsigned char)text[end] & 0xc0) == 0x80) end--;
-    }
-    memcpy(text + end, "...", 4);
-}
-
 /* Keep the main screen's caption font and let LVGL measure the full label. */
 static void layout_reply(void)
 {
@@ -91,7 +78,7 @@ static void load_reply(void)
     s_epoch = snapshot.epoch;
     s_withdrawn = snapshot.withdrawn;
     if (snapshot.available) {
-        prepare_display(s_display, snapshot.shortened);
+        muse_text_prepare_reply(s_display, MUSE_REVIEW_CAP, snapshot.shortened);
         lv_obj_set_style_text_font(s_label, s_font_for(s_display), 0);
         lv_label_set_text_static(s_label, s_display);
     } else {
@@ -132,7 +119,7 @@ static void new_reply_cb(lv_event_t *event)
     muse_review_snapshot_t snapshot;
     muse_review_snapshot(incoming, MUSE_REVIEW_CAP, &snapshot);
     if (!snapshot.available) { heap_caps_free(incoming); return; }
-    prepare_display(incoming, snapshot.shortened);
+    muse_text_prepare_reply(incoming, MUSE_REVIEW_CAP, snapshot.shortened);
 
     int old_y = lv_obj_get_scroll_y(s_scroll);
     s_previous_label = s_label;
@@ -183,12 +170,15 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
     lv_label_set_text(title, muse_lang_menu("LATEST REPLY"));
     lv_obj_set_style_text_font(title, muse_lang_label_font(lv_label_get_text(title), &lv_font_unscii_16), 0);
     muse_theme_set_style_text_color(title, lv_color_hex(0x8b84a8), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 55);
+    /* On the 368 x 448 panel the title can use the upper corners.
+     * Leave the New reply button its own row above the page dots. */
+    const bool round = muse_board->round;
+    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, round ? 55 : 34);
 
     s_scroll = lv_obj_create(s_tile);
     lv_obj_remove_style_all(s_scroll);
-    lv_obj_set_size(s_scroll, 320, 280);
-    lv_obj_align(s_scroll, LV_ALIGN_TOP_MID, 0, 106);
+    lv_obj_set_size(s_scroll, 320, round ? 280 : 274);
+    lv_obj_align(s_scroll, LV_ALIGN_TOP_MID, 0, round ? 106 : 72);
     lv_obj_set_scroll_dir(s_scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_scroll, LV_SCROLLBAR_MODE_ACTIVE);
     lv_obj_remove_flag(s_scroll, LV_OBJ_FLAG_SCROLL_ELASTIC);
@@ -210,7 +200,7 @@ void muse_latest_reply_build(lv_obj_t *tileview, muse_latest_reply_font_t font_f
 
     s_new = lv_button_create(s_tile);
     lv_obj_set_size(s_new, 190, 42);
-    lv_obj_align(s_new, LV_ALIGN_TOP_MID, 0, 372);
+    lv_obj_align(s_new, LV_ALIGN_TOP_MID, 0, round ? 372 : 356);
     muse_theme_set_style_bg_color(s_new, lv_color_hex(0xa77dff), 0);
     lv_obj_set_style_radius(s_new, 21, 0);
     lv_obj_set_style_shadow_width(s_new, 0, 0);

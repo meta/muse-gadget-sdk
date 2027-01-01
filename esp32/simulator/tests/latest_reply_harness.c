@@ -111,7 +111,15 @@ int main(int argc, char **argv)
     lv_init();
     muse_state_init();
     assert(muse_review_init() == ESP_OK);
-    muse_board = sim_board_get();
+    muse_board_t board = *sim_board_get();
+    bool rectangular = argc > 1 && !strcmp(argv[1], "s3-18");
+    if (rectangular) {
+        board.width = 368;
+        board.height = 448;
+        board.round = false;
+        board.diagonal_in = 1.8f;
+    }
+    muse_board = &board;
     assert(muse_ui_start() == ESP_OK);
     assert(lv_tileview_get_tile_active(s_tv) == s_face);
     fail_display_alloc = true;
@@ -121,6 +129,18 @@ int main(int argc, char **argv)
     fail_display_alloc = false;
     open_latest();
     assert(!strcmp(lv_label_get_text(s_label), "No reply yet"));
+    /* The page snap is faster. A scroll inside the reply is independent,
+     * including when that event bubbles through the tileview. */
+    lv_anim_t snap;
+    lv_anim_init(&snap);
+    lv_anim_set_duration(&snap, 333);
+    lv_obj_add_flag(s_scroll, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_send_event(s_scroll, LV_EVENT_SCROLL_BEGIN, &snap);
+    lv_obj_remove_flag(s_scroll, LV_OBJ_FLAG_EVENT_BUBBLE);
+    assert(snap.duration == 333);
+    lv_obj_send_event(s_tv, LV_EVENT_SCROLL_BEGIN, NULL);
+    lv_obj_send_event(s_tv, LV_EVENT_SCROLL_BEGIN, &snap);
+    assert((uint32_t)snap.duration == lv_anim_speed_clamped(s_w * 3, 100, 154));
     assert(lv_obj_has_flag(s_new, LV_OBJ_FLAG_HIDDEN));
     muse_ui_show_face();
     lv_tileview_set_tile(s_tv, s_face, LV_ANIM_OFF);
@@ -133,6 +153,18 @@ int main(int argc, char **argv)
     assert(!strcmp(lv_label_get_text(s_label), answer));
     lv_area_t area;
     lv_obj_get_coords(s_scroll, &area);
+    if (rectangular) {
+        assert(area.x1 >= 0 && area.x2 < 368 && area.y1 >= 65);
+        assert(lv_obj_get_scroll_bottom(s_scroll) > 0);
+        lv_obj_remove_flag(s_new, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_update_layout(lv_screen_active());
+        lv_area_t button;
+        lv_obj_get_coords(s_new, &button);
+        assert(button.y1 > area.y2 && button.y2 < 410);
+        if (argc > 2) screenshot(argv[2]);
+        lv_deinit();
+        return 0;
+    }
     assert(area.x1 >= 70 && area.x2 <= 396 && area.y1 >= 100 && area.y2 <= 390);
     assert(lv_obj_get_scroll_bottom(s_scroll) > 0);
     assert(lv_obj_get_style_text_font(s_label, 0) == caption_font());

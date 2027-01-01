@@ -59,12 +59,25 @@ typedef struct {
     int remaining_mah, full_mah;
     /* A battery is connected but this reading has no percentage for it
      * (battery_pct -1): the gauge off, or a read that failed. Set only by a
-     * reader that can tell the two apart (muse_pmu_read_power_gauged); false
-     * elsewhere. Last, so a board's positional reading keeps its meaning. */
+     * reader that can tell the two apart (muse_pmu_read_power_gauged, the AI
+     * Passport's CW2017); false elsewhere. Last, so a board's positional
+     * reading keeps its meaning. */
     bool battery_pct_unknown;
 } muse_power_t;
 
 void muse_state_init(void);
+
+/* A voice note's presentation is separate from the audio pipeline's mode.
+ * A missing preview key leaves the paged caption in charge even for text. */
+typedef struct {
+    uint32_t key;
+    float progress;   /* 1: the message and its closing hold have played */
+    float shown;      /* the share of its text that has had its reading time */
+    bool waiting;
+    bool text_only;
+} muse_reader_t;
+void muse_state_set_reader(muse_reader_t reader);
+muse_reader_t muse_state_reader(void);
 
 void muse_state_set_mode(muse_mode_t mode);
 muse_mode_t muse_state_mode(float *secs_in_mode);

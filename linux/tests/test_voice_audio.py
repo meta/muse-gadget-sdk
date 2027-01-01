@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import asyncio
 import math
+import queue
 import struct
 import sys
 from types import SimpleNamespace
@@ -104,6 +106,39 @@ def playback(audio):
     return bytes(output)
 
 
+@pytest.mark.parametrize("input_rate", [24000, 48000])
+def test_reports_device_audio_loss_on_close(monkeypatch, caplog, input_rate):
+    audio = open_audio(monkeypatch, (input_rate,), (24000,))
+    input_callback = audio._input_stream.options["callback"]
+    output_callback = audio._output_stream.options["callback"]
+    input_frames = input_rate // 25
+    pcm = bytes(input_frames * 2)
+    output = bytearray(FRAME_BYTES)
+    try:
+        for input_overflow, output_underflow in ((True, True), (True, False), (False, False)):
+            status = SimpleNamespace(input_overflow=input_overflow,
+                                     output_underflow=output_underflow)
+            if audio._input_stream is audio._output_stream:
+                input_callback(pcm, output, input_frames, None, status)
+            else:
+                input_callback(pcm, input_frames, None, status)
+                output_callback(output, 960, None, status)
+        assert not caplog.records
+    finally:
+        audio.close()
+    assert len(caplog.records) == 1
+    assert "2 input overflows, 1 output underflow" in caplog.messages[0]
+
+
+def test_clean_device_audio_close_is_quiet(monkeypatch, caplog):
+    audio = open_audio(monkeypatch, (24000,), (24000,))
+    try:
+        playback(audio)
+    finally:
+        audio.close()
+    assert not caplog.records
+
+
 def test_capture_prefers_native_24k(monkeypatch):
     monkeypatch.setitem(sys.modules, "sounddevice", SimpleNamespace(
         RawStream=FakeStream, PortAudioError=PortAudioError,
@@ -117,12 +152,150 @@ def test_capture_prefers_native_24k(monkeypatch):
         assert audio._input_stream.calls == ["start"]
         pcm = struct.pack("<hhhh", 32767, -32768, 1000, -1000) * 240
         output = bytearray(FRAME_BYTES)
-        audio._input_stream.options["callback"](pcm, output, 960, None, None)
-        assert audio._capture.get_nowait() == pcm
+
+        async def scenario():
+            frames = audio.frames()
+            try:
+                asyncio.get_running_loop().call_soon(
+                    audio._input_stream.options["callback"], pcm, output, 960, None, None)
+                assert await frames.__anext__() == pcm
+            finally:
+                await frames.aclose()
+
+        asyncio.run(asyncio.wait_for(scenario(), 5))
         assert output == b"\0" * FRAME_BYTES
     finally:
         audio.close()
     assert audio._input_stream.calls == ["start", "abort", "close"]
+
+
+@pytest.mark.parametrize("read_first", [True, False])
+def test_live_capture_retains_the_newest_eight_frames(monkeypatch, read_first):
+    audio = open_audio(monkeypatch, (24000,), (24000,))
+
+    def capture(index):
+        audio._capture_callback(struct.pack("<h", index) * 960, 960, None, None)
+
+    async def scenario():
+        frames = audio.frames()
+        capture(-1)  # Pre-call capture must be cleared on admission.
+        asyncio.get_running_loop().call_soon(capture, 0)
+        assert await frames.__anext__() == bytes(FRAME_BYTES)
+        for index in range(1, 9):
+            capture(index)
+        if read_first:
+            assert await frames.__anext__() == struct.pack("<h", 1) * 960
+        capture(9)
+        for index in range(2, 10):
+            assert await frames.__anext__() == struct.pack("<h", index) * 960
+        await frames.aclose()
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 5))
+    finally:
+        audio.close()
+
+
+@pytest.mark.parametrize("input_rate", [24000, 48000])
+@pytest.mark.parametrize("burst", [8, 12])
+def test_capture_queue_gaps_are_reported_without_device_overflow(
+    monkeypatch, caplog, input_rate, burst
+):
+    audio = open_audio(monkeypatch, (input_rate,), (24000,))
+
+    def capture(index):
+        pcm = struct.pack("<h", index * 100) * (input_rate // 25)
+        audio._capture_callback(pcm, input_rate // 25, None, None)
+
+    def capture_range(start, stop):
+        for index in range(start, stop):
+            capture(index)
+
+    async def scenario():
+        # Capture before starting each iterator is deliberately cleared.
+        for _ in range(2):
+            for index in range(15):
+                capture(index)
+            frames = audio.frames()
+            try:
+                asyncio.get_running_loop().call_soon(capture, 20)
+                assert len(await frames.__anext__()) == FRAME_BYTES
+                # Simulate the producer continuing while the reader stalls.
+                await asyncio.to_thread(capture_range, 21, 21 + burst)
+                for index in range(21 + burst - 8, 21 + burst):
+                    frame = await frames.__anext__()
+                    assert len(frame) == FRAME_BYTES
+                    assert struct.unpack_from("<h", frame, FRAME_BYTES - 2)[0] == index * 100
+                # Unread shutdown backlog is not a gap between reads.
+                for index in range(35, 50):
+                    capture(index)
+                assert not caplog.records
+            finally:
+                await frames.aclose()
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 5))
+    finally:
+        audio.close()
+    if burst > 8:
+        assert caplog.messages == [
+            f"Live microphone capture queue skipped {2 * (burst - 8)} buffers between reads"]
+    else:
+        assert not caplog.records
+
+
+def test_live_capture_does_not_evict_twice_when_reader_makes_room(monkeypatch):
+    audio = open_audio(monkeypatch, (24000,), (24000,))
+    original_put = queue.Queue.put_nowait
+    read_during_write = []
+
+    def pcm(index):
+        return struct.pack("<h", index) * 960
+
+    def capture(index):
+        audio._capture_callback(pcm(index), 960, None, None)
+
+    async def scenario():
+        frames = audio.frames()
+
+        async def read():
+            return await frames.__anext__()
+
+        loop = asyncio.get_running_loop()
+
+        def put_with_reader(q, data):
+            try:
+                return original_put(q, data)
+            except queue.Full:
+                if q is audio._capture:
+                    # Force the consumer to make room after a non-atomic
+                    # full check, before the capture callback can recover.
+                    read_during_write.append(
+                        asyncio.run_coroutine_threadsafe(read(), loop).result(timeout=2)
+                    )
+                raise
+
+        monkeypatch.setattr(queue.Queue, "put_nowait", put_with_reader)
+        try:
+            loop.call_soon(capture, 0)
+            assert await read() == pcm(0)
+            for index in range(1, 9):
+                capture(index)
+            await asyncio.to_thread(capture, 9)
+            first = read_during_write[0] if read_during_write else await read()
+            # Either the read happens first (no eviction needed), or the
+            # write happens first (only frame 1 may be evicted).
+            assert first in (pcm(1), pcm(2))
+            start = 2 if first == pcm(1) else 3
+            for index in range(start, 10):
+                assert await read() == pcm(index)
+        finally:
+            await frames.aclose()
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 5))
+    finally:
+        audio.close()
 
 
 def test_capture_falls_back_to_48k_independently_of_playback(resampled_audio):
@@ -139,11 +312,20 @@ def test_capture_rejects_microphone_without_24k_or_48k(monkeypatch):
 
 def test_resampled_capture_yields_24k_frames(resampled_audio):
     tone = struct.pack("<h", 1000) * 1920
-    for _ in range(2):
-        resampled_audio._input_stream.options["callback"](tone, 1920, None, None)
-    resampled_audio._capture.get_nowait()
-    frame = resampled_audio._capture.get_nowait()
-    assert frame == struct.pack("<h", 1000) * 960  # unity DC gain once settled
+
+    async def scenario():
+        frames = resampled_audio.frames()
+        try:
+            callback = resampled_audio._input_stream.options["callback"]
+            for _ in range(2):
+                asyncio.get_running_loop().call_soon(callback, tone, 1920, None, None)
+            await frames.__anext__()
+            frame = await frames.__anext__()
+            assert frame == struct.pack("<h", 1000) * 960  # unity DC gain once settled
+        finally:
+            await frames.aclose()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
 def test_decimator_ignores_chunk_boundaries():

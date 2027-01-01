@@ -26,7 +26,7 @@ async function readBlock(loader, offset) {
   const trailer = await loader.transport.read(10000);
   if (!(bytes instanceof Uint8Array) || bytes.length !== BLOCK ||
       !(trailer instanceof Uint8Array) || trailer.length !== 16) throw Error("Incomplete read");
-  return bytes;
+  return { bytes, trailer };
 }
 
 // "<stem>.bin", else "<stem>-2.bin" and so on: a name nothing in `folder` has.
@@ -50,11 +50,18 @@ export async function saveBackup(loader, size, folder, stem, check, progress) {
   const handle = await newFile(folder, stem);
   check();
   if ((await handle.getFile()).size !== 0) throw Error("File exists");
+  // Both reads of a block must agree on the stub's checksum as well as
+  // on the payload. Keep copies because the transport may reuse its buffer.
+  // At 32 MiB this costs 2 KiB. The checksum is a transport consistency
+  // check, not an independent verification of the chip's address mapping.
+  const checksums = new Uint8Array((size / BLOCK) * 16);
   const output = await handle.createWritable({ mode: "exclusive" });
   try {
     for (let offset = 0; offset < size; offset += BLOCK) {
       check();
-      await output.write(await readBlock(loader, offset));
+      const { bytes, trailer } = await readBlock(loader, offset);
+      checksums.set(trailer, (offset / BLOCK) * 16);
+      await output.write(bytes);
       progress((offset + BLOCK) / (2 * size));
     }
     check();
@@ -69,7 +76,9 @@ export async function saveBackup(loader, size, folder, stem, check, progress) {
   for (let offset = 0; offset < size; offset += BLOCK) {
     check();
     const file = new Uint8Array(await saved.slice(offset, offset + BLOCK).arrayBuffer());
-    const device = await readBlock(loader, offset);
+    const { bytes: device, trailer } = await readBlock(loader, offset);
+    const start = (offset / BLOCK) * 16;
+    if (!trailer.every((byte, i) => byte === checksums[start + i])) throw Error("Backup checksum differs");
     if (file.length !== BLOCK || !device.every((byte, i) => byte === file[i])) throw Error("Backup differs");
     progress((size + offset + BLOCK) / (2 * size));
   }

@@ -25,6 +25,11 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))   # its helpers, also when run from esp32/ as tests.<module>
 from host_sanitizers import sanitizer_flags  # noqa: E402
 
+try:
+    import kconfiglib
+except ImportError:
+    kconfiglib = None
+
 ROOT = Path(__file__).resolve().parents[1]
 MUSE = ROOT / "components/muse"
 TESTS = ROOT / "tests"
@@ -73,6 +78,14 @@ class MusePmu(unittest.TestCase):
     def test_init_sets_10s_hold_off_and_leaves_key_shutdowns(self):
         self.run_case(0)
 
+    def test_read_only_charger_snapshot(self):
+        result = subprocess.run([str(self.binary), "11"], capture_output=True, text=True, check=True)
+        self.assertIn("phase=CV status=38/33 target_mV=4100 limit_mA=200 termination=off threshold_mA=25", result.stderr)
+        self.assertIn("termination=on threshold_mA=25 regs[62,63,64,67]=08/11/02/e6", result.stderr)
+        self.assertIn("target_mV=0 limit_mA=-1 termination=off threshold_mA=-1", result.stderr)
+        self.assertEqual(result.stderr.count("charger phase="), 3)
+        self.assertIn("charger snapshot unavailable", result.stderr)
+
     def test_key_shutdown_changes_only_its_bit(self):
         self.run_case(1)
 
@@ -84,6 +97,27 @@ class MusePmu(unittest.TestCase):
 
     def test_16s_shutdown_is_off_only_while_held(self):
         self.run_case(4)
+
+    def test_round_termination_trial(self):
+        # The 1.75C's trial is its board file's: built as CONFIG_MUSE_ROUND_TERMINATION_25MA builds it (selecting
+        # CONFIG_MUSE_PMU_EARLY_BOARD), muse_pmu_early() runs it once, at its first attach.
+        board = (MUSE / "boards/board_waveshare_s3_175c.c").read_text()
+        blocks = re.findall(r"(?ms)^#if CONFIG_MUSE_ROUND_TERMINATION_25MA\n.*?^#endif\n", board)
+        self.assertEqual(len(blocks), 1, "board_waveshare_s3_175c.c: its CONFIG_MUSE_ROUND_TERMINATION_25MA block")
+        self.assertIn("\nvoid muse_pmu_early_board(i2c_master_dev_handle_t dev)\n", blocks[0])
+        (Path(self.tmp.name) / "board_pmu_early.c").write_text(blocks[0])
+        trial = Path(self.tmp.name) / "round"
+        built = subprocess.run([*cc(), "-std=gnu11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
+                                "-DCONFIG_MUSE_ROUND_TERMINATION_25MA=1", "-DCONFIG_MUSE_PMU_EARLY_BOARD=1",
+                                "-I", str(TESTS / "pmu_fakes"), "-I", str(MUSE), "-I", self.tmp.name,
+                                str(TESTS / "muse_pmu_harness.c"), "-o", str(trial)], capture_output=True, text=True)
+        self.assertEqual(built.returncode, 0, built.stderr)
+        result = subprocess.run([str(trial), "12"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr.count("25 mA termination skipped or unconfirmed"), 1, result.stderr)
+
+    def test_early_check_only_reads_without_a_board_step(self):
+        self.run_case(13)
 
     def test_16s_shutdown_errors(self):
         self.run_case(5)
@@ -99,6 +133,68 @@ class MusePmu(unittest.TestCase):
 
     def test_a_latched_press_was_seen_up_at_the_read_before(self):
         self.run_case(9)
+
+    def test_voltage_across_byte_boundary(self):
+        self.run_case(10)
+
+
+@unittest.skipIf(kconfiglib is None, "ESP-IDF's esp-idf-kconfig package is required")
+class RoundTerminationConfig(unittest.TestCase):
+    """The 1.75C's termination trial runs only from charge dark's early check (muse_pmu_early(), from
+    muse_charge_dark_hold()), which a build without charge dark and the power-test image never run: neither can turn
+    it on. Through ESP-IDF's Kconfig parser on the real stanzas, everything else they name a plain symbol."""
+
+    def configure(self, names, ask=True, **values):
+        """`names`' values (configs in components/muse/Kconfig) in a 32 MB 1.75C build with charge dark, changed by
+        `values`, with the trial asked for (CONFIG_MUSE_ROUND_TERMINATION_25MA=y) unless not `ask`."""
+        text = (MUSE / "Kconfig").read_text()
+        blocks = []
+        for name in names:
+            match = re.search(r"(?ms)^    config " + name + r"\n.*?(?=^    (?:config|choice|menu|endmenu|endchoice)\b|\Z)",
+                              text)
+            self.assertIsNotNone(match, "components/muse/Kconfig: config " + name)
+            blocks.append(match.group())
+        build = {"MUSE_BOARD_WAVESHARE_S3_175C": True, "ESPTOOLPY_FLASHSIZE_32MB": True, "MUSE_CHARGE_DARK": True,
+                 "MUSE_POWER_TEST": False}
+        build.update(values)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Kconfig"
+            path.write_text('mainmenu "probe"\n' + "\n".join(blocks))
+            probe = kconfiglib.Kconfig(str(path), warn=False)
+            external = sorted((set(probe.syms) - set(names)) | set(build))
+            path.write_text('mainmenu "1.75C termination trial"\n'
+                            + "".join('config %s\n    bool "%s"\n' % (s, s) for s in external) + "\n".join(blocks))
+            config = kconfiglib.Kconfig(str(path), warn=False)
+            for name in external:
+                config.syms[name].set_value(2 if build.get(name) else 0)
+            if ask:
+                config.syms["MUSE_ROUND_TERMINATION_25MA"].set_value(2)
+            return {name: config.syms[name].str_value for name in names}
+
+    def test_a_32mb_175c_with_charge_dark_can_turn_it_on(self):
+        self.assertEqual(self.configure(["MUSE_ROUND_TERMINATION_25MA"]), {"MUSE_ROUND_TERMINATION_25MA": "y"})
+
+    def test_not_in_the_power_test_image(self):
+        self.assertEqual(self.configure(["MUSE_ROUND_TERMINATION_25MA"], MUSE_POWER_TEST=True),
+                         {"MUSE_ROUND_TERMINATION_25MA": "n"})
+
+    def test_not_without_charge_dark(self):
+        self.assertEqual(self.configure(["MUSE_ROUND_TERMINATION_25MA"], MUSE_CHARGE_DARK=False),
+                         {"MUSE_ROUND_TERMINATION_25MA": "n"})
+
+    def test_only_on_a_32mb_175c(self):
+        for values in ({"MUSE_BOARD_WAVESHARE_S3_175C": False}, {"ESPTOOLPY_FLASHSIZE_32MB": False}):
+            with self.subTest(**values):
+                self.assertEqual(self.configure(["MUSE_ROUND_TERMINATION_25MA"], **values),
+                                 {"MUSE_ROUND_TERMINATION_25MA": "n"})
+
+    def test_on_it_brings_the_board_step_and_off_it_does_not(self):
+        names = ["MUSE_ROUND_TERMINATION_25MA", "MUSE_PMU_EARLY_BOARD"]
+        self.assertEqual(self.configure(names), {"MUSE_ROUND_TERMINATION_25MA": "y", "MUSE_PMU_EARLY_BOARD": "y"})
+        self.assertEqual(self.configure(names, ask=False), {"MUSE_ROUND_TERMINATION_25MA": "n",
+                                                            "MUSE_PMU_EARLY_BOARD": "n"})
+        self.assertEqual(self.configure(names, MUSE_POWER_TEST=True), {"MUSE_ROUND_TERMINATION_25MA": "n",
+                                                                       "MUSE_PMU_EARLY_BOARD": "n"})
 
 
 # Fakes for the boards' poll_buttons(): GPIO buttons and the PMU's latched key
@@ -614,7 +710,7 @@ int main(int argc, char **argv) {
         # follows muse_pmu_poll_key_witnessed() up to the power reading.
         read = pmu[pmu.index("/* PWR down after the edges reported so far"):pmu.index("\nunsigned muse_pmu_poll_key(void)")]
         read += pmu[pmu.index("esp_err_t muse_pmu_poll_key_witnessed("):
-                    pmu.index("/* The reading, and in *has_battery")]
+                    pmu.index("/* VBAT spans two I2C reads")]
         self.build_and_run("stackchan_latch%d" % case, defines(source, r"PMU_KEY_EVERY|KEY_FRESH_MS")
                            + "\n" + defines(pmu, r"REG_INTSTS2|PKEY_\w+") + r"""
 #include <stdint.h>

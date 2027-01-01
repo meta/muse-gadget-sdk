@@ -227,7 +227,9 @@ On the Waveshare S3-175C and S3-18 (upright and upside down only), enable
 without video for **Display → Orientation**. Auto waits for half a second of stable tilt. Hold the screen
 upright and tap **Set upright** to calibrate. A fixed angle stops automatic
 rotation. The button hints follow the physical buttons. Lift to wake and
-face-down quiet remain separate settings.
+face-down quiet remain separate settings. On the 1.75C, **Upright** is the
+board held with both keys on the right, PWR above BOOT, and Auto reads that
+way up before any calibration.
 
 ## Wi-Fi setup from a phone
 
@@ -238,9 +240,10 @@ keyboard remains available.
 
 ## Per-network proxy
 
-For Wi-Fi networks that require a proxy, open **Settings → Wi-Fi → Configure
-Proxy** beneath the saved network. Select **Off**, **Manual: HTTP CONNECT** or
-**Manual: SOCKS5**, enter the server and port, optionally enter a username and
+For Wi-Fi networks that require a proxy, open **Settings → Wi-Fi → Edit** beneath
+the saved network (**Configure Proxy** on the e-paper UI) and tap **Configure
+Proxy** to select **Off**, **Manual: HTTP CONNECT** or
+**Manual: SOCKS5**. Enter the server and port, optionally enter a username and
 password, then tap **Save**. The device confirms the NVS write and reconnects
 when editing the active network. Other remembered networks keep their own
 settings. Proxy servers are host names or unbracketed IP literals (127 bytes
@@ -396,6 +399,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | M5Stack StickC Plus2 | UI, push-to-talk, two-button menu, images | see [`AGENTS.md`](AGENTS.md#boards-with-the-full-ui-by-hand) |
 | Elecrow CrowPanel Advance 4.3 V1.3 | UI, touch, BOOT push-to-talk, settings, speaker and mic, images | `tools/muse/board.sh build crowpanel-43` |
 | M5Stack Core2 (v1.0) | UI, push-to-talk on the touch strip, touch menu, images | `tools/muse/board.sh build core2` |
+| M5Stack Core2 (v1.1) | UI, push-to-talk on the touch strip, touch menu, images | `tools/muse/board.sh build core2-v11` |
 | Freenove FNK0104B | UI, touch, BOOT push-to-talk, settings, images | `tools/muse/board.sh build fnk0104b` |
 | VN ESP32-S3 1.83-inch NV3023 | UI, BOOT push-to-talk, Vol+/Vol- menu, images | `tools/muse/board.sh build vn183` |
 | FoloToy AI Passport (experimental) | UI, push-to-talk with text replies, three-button menu | `tools/muse/board.sh build ai-passport` |
@@ -449,6 +453,16 @@ and board-owned matrices; no core rename is needed. The shared host CLI is
 [`tools/power/power_sweep.py`](tools/power/power_sweep.py). Its analyzer uses the
 firmware-reported board name, with `--device` as an override and Watcher as the
 legacy-only fallback.
+
+### AXP2101 charger diagnostics
+
+On boards using `muse_pmu_init`, enable `CONFIG_MUSE_AXP2101_CHARGER_LOG` for a
+read-only charger snapshot at initialization. The line includes the charge
+phase, raw status and registers 0x62, 0x63, 0x64 and 0x67 (timer). A target of
+0 or a limit of -1 means a reserved code. The current values are programmed
+limits. The termination flag determines whether the threshold is enabled.
+Timer bits describe the configured timing policy. See the [register
+tables](https://files.waveshare.com/wiki/common/X-power-AXP2101_SWcharge_V1.0.pdf#page=38).
 
 ## Hack and extend it
 
@@ -684,10 +698,30 @@ enable live voice calls, and is off by default for every board. It isn't
 available on the SenseCAP Watcher (a short wheel click sleeps) or on
 e-paper boards with the FreeInk UI.
 
+### Reading text-only replies
+
+When a voice note gets a text-only reply, Muse stays still while the text
+advances at reading pace. Spoken replies and live calls keep their usual
+captions. Compact screens keep their caption strip or full-screen pages.
+Link devices continue to page by time.
+
+On touch screens with a dedicated reading area, a voice session can preview
+up to 1,023 UTF-8 bytes per message in a 1 KiB PSRAM buffer. With no speech
+provider, three dots pulse until the first message has arrived in full. Muse
+moves up as its first words appear. Short phrases rise and fade in, and the oldest
+line dims as it scrolls away. Touching the text restores full contrast. Scroll
+up to reread earlier lines and return to the bottom to follow along again.
+The last message stays on Main for 12 seconds after the reply ends or your
+last touch. Tap the text to dismiss it or start another note at any time.
+The text stays clear of an on-screen microphone, such as the EchoEar-2ST's.
+If space or memory is tight, the usual pages remain available.
+
 ### Latest reply on the Waveshare 1.75C
 
-With `CONFIG_MUSE_LATEST_REPLY` (on by default for the 1.75C), swipe right
-from Main to reread the latest answer received by the gadget. Scroll vertically;
+`CONFIG_MUSE_LATEST_REPLY` (on by default for the 1.75C) adds a separate
+history page. The inline reader works with this option off too.
+
+Swipe right from Main to reread the latest answer received by the gadget. Scroll vertically;
 swipe left to return. The same three bottom dots indicate Latest reply, Main,
 and Settings on all three screens. The reader uses the main screen's pixel
 caption font. While reading, a floating

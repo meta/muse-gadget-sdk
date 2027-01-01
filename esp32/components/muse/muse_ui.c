@@ -105,6 +105,9 @@ extern uint16_t muse_pixel_cell_rgb565(int x, int y) __attribute__((weak));
 #include "muse_ring_clip.h"
 #include "muse_state.h"
 #include "muse_text.h"
+#if CONFIG_MUSE_VOICE_SESSION
+#include "src/misc/lv_text_private.h"   /* same line breaks as lv_label */
+#endif
 #include "muse_wifi.h"
 #include "muse_voice.h"
 #if CONFIG_MUSE_SCREEN_ROTATION
@@ -220,6 +223,21 @@ static void update_tileview_swipe(void)
 #endif
     if (enabled != lv_obj_has_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE)) {
         lv_obj_set_flag(s_tv, LV_OBJ_FLAG_SCROLLABLE, enabled);
+    }
+}
+
+/* LVGL sends SCROLL_BEGIN with no animation when the finger takes over,
+ * then with the snap animation on release. Only the page container uses
+ * this timing. A list inside a tile keeps LVGL's scrolling behaviour. */
+static void tile_scroll_begin_cb(lv_event_t *e)
+{
+    if (lv_event_get_target(e) != s_tv) return;
+    lv_anim_t *snap = lv_event_get_scroll_anim(e);
+    if (snap) {
+        lv_anim_set_duration(snap, lv_anim_speed_clamped(s_w * 3, 100, 154));
+    } else if (lv_indev_active()) {
+        /* Schedule the first drag frame without forcing a nested refresh. */
+        lv_timer_ready(lv_display_get_refr_timer(lv_obj_get_display(s_tv)));
     }
 }
 
@@ -385,6 +403,8 @@ static void invalidate_ring(void)
  * then shows over it too).
  */
 static bool s_avatar_up;
+static bool s_text_reply;
+static bool s_reading;
 static bool s_avatar_std = true;
 
 static void invalidate_dot(void)
@@ -702,6 +722,7 @@ static lv_obj_t *s_ptt_hint, *s_spk_hint, *s_pwr_hint;
 #define RIM_ICON_PX 32
 #define RIM_ICON_BOX 36
 #define RIM_CLEAR 4   /* px kept between a rim icon and what it mustn't cover */
+#define MIC_TOUCH_PAD 12   /* the on-screen mic's touch area past its icon */
 static muse_button_hint_t s_rim[3];   /* rim_controls: talk, speaker, power, where drawn (place_rim_hints) */
 static int s_rotation;                /* the Rotation row the screen runs (muse_ui_rotation) */
 
@@ -728,6 +749,7 @@ static bool s_caption_shown;
 #endif
 static lv_obj_t *s_state_lbl;
 static lv_obj_t *s_name_lbl;    /* this gadget's own name, to tell it from the next one */
+static char s_name[sizeof(((muse_ble_status_t *)0)->name)];   /* that name whole, before fit_name shortens it */
 static lv_obj_t *s_power_lbl;
 static lv_obj_t *s_caption_lbl;
 static lv_obj_t *s_reply_lbl;   /* full layout: the reply's page while answering */
@@ -869,7 +891,8 @@ static const char *const MODE_NAMES[MUSE_MODE_COUNT] = {
  * each with its own open decoder, so each one takes its own strip: with one
  * shared strip, a tile blended rows the other had just scaled into it.
  */
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_18 && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE \
+#if (CONFIG_MUSE_BOARD_WAVESHARE_S3_18 || CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175) \
+    && CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_WHITE_MATTE \
     && !MUSE_HOME_UI && !CONFIG_MUSE_UI_THEME
 /* A personal pose can extend past the progress arc. Put the ring behind
  * that image only. Ten RGB565+A8 rows fit the old 16-row RGB565 budget. */
@@ -941,6 +964,22 @@ static lv_result_t muse_dec_info(lv_image_decoder_t *dec, lv_image_decoder_dsc_t
 }
 
 #if CONFIG_MUSE_AVATAR_SYNC
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+static void avatar_refresh(lv_event_t *event)
+{
+    muse_avatar_motion_refresh(lv_event_get_code(event) == LV_EVENT_REFR_START);
+}
+/* The clip decoder steps aside while a swipe moves the screen: a volume drag,
+ * or the tiles scrolling or resting off the face. LVGL moves the tiles in the
+ * input read that starts the drag, and the frame tick stops before the face
+ * from the first pixel off it, so the position counts, not only the scroll.
+ * Read from LVGL's own state every frame, never latched here. */
+static void avatar_swipe_sync(void)
+{
+    bool tiles = s_tv && (lv_obj_is_scrolling(s_tv) || lv_obj_get_scroll_x(s_tv) != lv_obj_get_x(s_face));
+    muse_avatar_motion_swiping(s_volume_swiping || tiles);
+}
+#endif
 static const muse_avatar_image_t *display_personal_avatar(void)
 {
 #if CONFIG_MUSE_PIXEL_AVATAR
@@ -1427,7 +1466,7 @@ static void build_button_icons(lv_obj_t *face)
     set_mic_color(COLOR_DIM);
     if (muse_board->touch_talk) {
         lv_obj_add_flag(s_mic_icon, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_ext_click_area(s_mic_icon, 12);
+        lv_obj_set_ext_click_area(s_mic_icon, MIC_TOUCH_PAD);
         for (uint32_t i = 0; i < lv_obj_get_child_count(s_mic_icon); i++) {
             lv_obj_remove_flag(lv_obj_get_child(s_mic_icon, i), LV_OBJ_FLAG_CLICKABLE);
         }
@@ -1804,8 +1843,9 @@ static void move_muse(int px, int y)
     lv_anim_set_var(&a, s_canvas);
     lv_anim_set_exec_cb(&a, move_muse_t);
     lv_anim_set_values(&a, 0, 256);
-    lv_anim_set_duration(&a, ANSWER_MS);
-    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    bool lift = s_reading && s_from_px == px && y < s_from_y;
+    lv_anim_set_duration(&a, lift ? 520 : ANSWER_MS);
+    lv_anim_set_path_cb(&a, lift ? lv_anim_path_ease_in_out : lv_anim_path_ease_out);
     lv_anim_start(&a);
 }
 
@@ -1852,7 +1892,7 @@ static const char *caption_label_tail(const char *text)
 static void update_control_hints(muse_mode_t mode);
 
 /* Switches to answer layout `which`, or back to the usual one for -1. */
-static void set_answer(int which, int face_y)
+static void set_answer(int which)
 {
     const answer_layout_t *was = s_answer >= 0 ? &s_answers[s_answer] : NULL;
     const answer_layout_t *l = which >= 0 ? &s_answers[which] : NULL;
@@ -1885,7 +1925,6 @@ static void set_answer(int which, int face_y)
         lv_obj_align(s_reply_lbl, LV_ALIGN_CENTER, 0, l->top + l->h / 2);
         lv_obj_set_style_text_align(s_reply_lbl, l->align, 0);
     }
-    move_muse(l ? l->px : s_canvas_px, l ? l->y : face_y);
     update_control_hints(muse_state_mode(NULL));
 }
 
@@ -1978,8 +2017,11 @@ static int reply_bottom(int w, int ring_in)
     return bottom;
 }
 
-/* How far down a read page `w` px wide from `top` can reach: as reply_bottom, and clear of the rim icons. */
-static int read_bottom(int w, int top, int ring_in)
+static lv_area_t tile_coords(lv_obj_t *o);
+
+/* How far down a read page `w` px wide from `top` can reach: as reply_bottom, and clear of the rim icons and of
+ * an on-screen mic below it, the board's only talk control, with its touch area (`mic`: its box, or empty). */
+static int read_bottom(int w, int top, int ring_in, const lv_area_t *mic)
 {
     int bottom = reply_bottom(w, ring_in);
     for (int i = 0; i < 3; i++) {
@@ -1988,6 +2030,10 @@ static int read_bottom(int w, int top, int ring_in)
         if (areas_near(&a, &page, RIM_CLEAR)) {
             bottom = a.y1 - RIM_CLEAR - s_h / 2;
         }
+    }
+    lv_area_t page = { s_w / 2 - w / 2, s_h / 2 + top, s_w / 2 + w / 2 - 1, s_h / 2 + bottom - 1 };
+    if (mic->y1 > page.y1 && areas_near(mic, &page, MIC_TOUCH_PAD)) {
+        bottom = mic->y1 - MIC_TOUCH_PAD - s_h / 2;
     }
     return bottom;
 }
@@ -2003,9 +2049,10 @@ static void set_reply_box(answer_layout_t *l, int cols, int lines, int top, int 
 
 static lv_area_t reply_area(const answer_layout_t *l)
 {
+    int left = s_w / 2 - l->w / 2;
     lv_area_t box = {
-        .x1 = s_w / 2 - l->w / 2, .y1 = s_h / 2 + l->top,
-        .x2 = s_w / 2 + l->w / 2 - 1, .y2 = s_h / 2 + l->top + l->h - 1,
+        .x1 = left, .y1 = s_h / 2 + l->top,
+        .x2 = left + l->w - 1, .y2 = s_h / 2 + l->top + l->h - 1,
     };
     return box;
 }
@@ -2328,6 +2375,11 @@ static void layout_read(int size)
 #endif
     }
     int ring_in = s_ring_in, top = s_read_top;
+    lv_area_t mic = { 1, 1, 0, 0 };
+    if (muse_board->touch_talk && s_mic_icon) {
+        lv_obj_update_layout(s_mic_icon);
+        mic = tile_coords(s_mic_icon);
+    }
     int cw = lv_font_get_glyph_width(l->font, 'M', ' ') * l->scale;
     int pitch = (lv_font_get_line_height(l->font) + CAPTION_LINE_SPACE) * l->scale;
     set_reply_box(l, 4, 1, top, cw, pitch);
@@ -2346,7 +2398,7 @@ static void layout_read(int size)
     int hangul_w = lv_font_get_glyph_width(caption_font(), 0xAC00, 0) * l->scale;
 #endif
     for (int c = 4; c <= max_cols && fits_across(c * cw, top, ring_in); c++) {
-        int n = (read_bottom(c * cw, top, ring_in) - top + CAPTION_LINE_SPACE) / pitch;
+        int n = (read_bottom(c * cw, top, ring_in, &mic) - top + CAPTION_LINE_SPACE) / pitch;
         /* A third of the caption spare for characters wider than a byte. */
         while ((c + 1) * n > MUSE_CAPTION_MAX * 2 / 3) {
             n--;
@@ -2364,10 +2416,300 @@ static void layout_read(int size)
         }
     }
     /* Centre the reading area between the avatar and the round bezel. */
-    int available = read_bottom(l->w, top, ring_in) - top;
+    int available = read_bottom(l->w, top, ring_in, &mic) - top;
     l->top = top + (available - l->h) / 2;
     ESP_LOGI(TAG, "read pages at text size %d: %d x %d", size, l->cols, l->lines);
 }
+
+#if CONFIG_MUSE_VOICE_SESSION
+/* The inline view follows the automatic caption budget. The separate
+ * Latest Reply tile keeps the full answer and its own scroll position. */
+#define READER_CAP 1024
+#define READER_LINE_SPACE 10
+#define READER_FADE_MS 560
+#define READER_HOLD_MS 12000
+
+static lv_obj_t *s_reader_box, *s_lines, *s_prefix, *s_phrase, *s_dots_wait[3];
+static char *s_preview;
+static uint32_t s_key, s_fade_at, s_fade_ms, s_touched, s_dismissed_key;
+static size_t s_line_start, s_line_end, s_next;
+static bool s_follow, s_complete;
+static uint32_t s_wait_start;
+static int s_rise;
+
+/* Fade out the oldest line only while following. A swipe or completion
+ * restores full contrast without changing any label or its wrapping. */
+static void reader_edge(lv_event_t *event)
+{
+    if (!s_key || !s_follow || s_complete) return;
+    lv_area_t area;
+    lv_obj_get_coords(s_reader_box, &area);
+    int line = lv_font_get_line_height(lv_obj_get_style_text_font(s_lines, 0));
+    if (lv_area_get_height(&area) < 3 * line) return;
+    area.y2 = area.y1 + line + READER_LINE_SPACE;
+    lv_draw_rect_dsc_t shade;
+    lv_draw_rect_dsc_init(&shade);
+    shade.bg_grad.dir = LV_GRAD_DIR_VER;
+    shade.bg_grad.stops[0].color = shade.bg_grad.stops[1].color = lv_color_hex(muse_theme_background());
+    shade.bg_grad.stops[0].opa = 160;
+    shade.bg_grad.stops[1].opa = 0;
+    lv_draw_rect(lv_event_get_layer(event), &shade, &area);
+}
+
+static void reader_touch(lv_event_t *event)
+{
+    lv_event_code_t code = lv_event_get_code(event);
+    if (code == LV_EVENT_SCROLL_BEGIN && s_follow) {
+        /* Only pace the automatic scroll. Finger and momentum keep their own timing. */
+        lv_anim_t *a = lv_event_get_scroll_anim(event);
+        if (!a) return;
+        lv_anim_set_duration(a, 480);
+        lv_anim_set_path_cb(a, lv_anim_path_ease_in_out);
+    } else if (code == LV_EVENT_PRESSED || code == LV_EVENT_PRESSING) {
+        s_touched = lv_tick_get();
+        if (s_follow) lv_obj_invalidate(s_reader_box);
+        s_follow = false;
+    } else if ((code == LV_EVENT_RELEASED || code == LV_EVENT_SCROLL_END) && !s_follow) {
+        /* Momentum may finish a swipe. Cancelling an automatic scroll must
+         * never turn off following for the next message. */
+        s_follow = lv_obj_get_scroll_bottom(s_reader_box) <= 2;
+        if (s_follow) lv_obj_invalidate(s_reader_box);
+    } else if (code == LV_EVENT_SHORT_CLICKED && s_complete) {
+        s_dismissed_key = s_key;
+    }
+}
+
+static void build_reader(lv_obj_t *face)
+{
+    s_reader_box = lv_obj_create(face);
+    lv_obj_remove_style_all(s_reader_box);
+    lv_obj_set_scroll_dir(s_reader_box, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(s_reader_box, LV_SCROLLBAR_MODE_OFF);
+    lv_obj_remove_flag(s_reader_box, LV_OBJ_FLAG_SCROLL_ELASTIC);
+    lv_obj_add_event_cb(s_reader_box, reader_touch, LV_EVENT_ALL, NULL);
+    lv_obj_add_event_cb(s_reader_box, reader_edge, LV_EVENT_DRAW_POST, NULL);
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *dot = s_dots_wait[i] = lv_obj_create(s_reader_box);
+        lv_obj_remove_style_all(dot);
+        lv_obj_remove_flag(dot, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_flag(dot, LV_OBJ_FLAG_FLOATING);   /* never scroll with the previous reply */
+        lv_obj_set_size(dot, 10, 10);
+        lv_obj_align(dot, LV_ALIGN_CENTER, (i - 1) * 21, 0);
+        lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
+        muse_theme_set_style_bg_color(dot, lv_color_hex(0xd8d2ff), 0);
+    }
+    s_lines = lv_label_create(s_reader_box);
+    s_prefix = lv_label_create(s_reader_box);
+    s_phrase = lv_label_create(s_reader_box);
+    lv_obj_t *labels[] = { s_lines, s_prefix, s_phrase };
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *label = labels[i];
+        lv_obj_set_width(label, label == s_lines ? LV_PCT(100) : LV_SIZE_CONTENT);
+        lv_obj_set_style_text_align(label, label == s_lines ? LV_TEXT_ALIGN_CENTER : LV_TEXT_ALIGN_LEFT, 0);
+        muse_theme_set_style_text_color(label, lv_color_hex(0xeeeeff), 0);
+        lv_obj_remove_flag(label, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+        lv_label_set_text_static(label, "");
+    }
+}
+
+/* Stop at a word boundary or after a few CJK characters. Keep punctuation
+ * with the preceding text and never step past LVGL's line break. */
+static size_t reader_phrase_len(const char *text, uint32_t len)
+{
+    uint32_t i = 0;
+    int words = 0, cjk = 0;
+    while (i < len) {
+        muse_text_cjk_t kind = muse_text_cjk(text + i);
+        if (kind == MUSE_TEXT_CJK) {
+            if (cjk == 3 || words) break;
+            cjk++;
+        } else if (kind == MUSE_TEXT_NOT_CJK && !lv_text_is_hanging_space(text[i]) &&
+                   (!i || text[i - 1] == ' ')) {
+            if (words == 2 || i >= 8 || cjk) break;
+            words++;
+        }
+        lv_text_encoded_next(text, &i);
+    }
+    return i;
+}
+
+/* Show text[start, end) without the last line's own break: LVGL adds a row for
+ * a trailing break, and only that one goes, so a blank line before it keeps
+ * its row. A wrapped line's hanging spaces go instead. */
+static void reader_span(lv_obj_t *label, size_t start, size_t end)
+{
+    if (end > start && (s_preview[end - 1] == '\n' || s_preview[end - 1] == '\r')) {
+        end--;
+    } else {
+        while (end > start && s_preview[end - 1] == ' ') end--;
+    }
+    char saved = s_preview[end];
+    s_preview[end] = '\0';
+    lv_label_set_text(label, s_preview + start);
+    s_preview[end] = saved;
+}
+
+/* Measure the whole line before showing its first phrase. The finished
+ * lines and the opaque prefix stay put while only the new words fade in. */
+static void reader_advance(const lv_font_t *font, float shown)
+{
+    size_t len = strlen(s_preview);
+    size_t target = (size_t)(shown * len);
+    if (s_next < len && s_next <= target) {
+        lv_text_attributes_t attr;
+        lv_text_attributes_init(&attr);
+        attr.max_width = lv_obj_get_width(s_lines);
+        size_t start;
+        bool new_line = false;
+        do {
+            start = s_next;
+            if (start == s_line_end) {
+                s_line_start = start;
+                s_line_end += lv_text_get_next_line(s_preview + start, len - start, font, NULL, &attr);
+                new_line = true;
+            }
+            s_next += reader_phrase_len(s_preview + start, s_line_end - start);
+            if (s_next == start) return;
+        } while (s_next < len && s_next <= target);
+
+        const char *line = s_preview + s_line_start;
+        if (new_line) {
+            reader_span(s_lines, 0, s_line_start);
+            lv_obj_update_layout(s_lines);
+            int width = lv_text_get_line_width(line, s_line_end - s_line_start, font, &attr);
+            int y = lv_obj_get_y(s_lines);
+            if (s_line_start) y += lv_obj_get_height(s_lines) + lv_obj_get_style_text_line_space(s_lines, 0);
+            lv_obj_set_pos(s_prefix, lv_obj_get_x(s_lines) + (attr.max_width - width) / 2, y);
+            lv_obj_set_y(s_phrase, y);
+        }
+        reader_span(s_prefix, s_line_start, start);
+        reader_span(s_phrase, start, s_next);
+        lv_obj_update_layout(s_prefix);
+        lv_obj_set_x(s_phrase, lv_obj_get_x(s_prefix) + lv_text_get_width(line, start - s_line_start, font, &attr));
+        if (new_line && s_follow) {
+            lv_obj_update_layout(s_reader_box);
+            int distance = lv_obj_get_scroll_bottom(s_reader_box);
+            int y = lv_obj_get_scroll_y(s_reader_box) + distance;
+            /* After returning from another page, skip lines already read. */
+            lv_obj_scroll_to_y(s_reader_box, LV_MAX(0, y),
+                               distance > lv_font_get_line_height(font) * 2 ? LV_ANIM_OFF : LV_ANIM_ON);
+        }
+        s_fade_at = lv_tick_get();
+        s_fade_ms = LV_CLAMP(260, (s_next - start) * 60, READER_FADE_MS);
+        int line_height = lv_font_get_line_height(font);
+        s_rise = line_height / 10;
+        if (!start && s_follow) {
+            /* The first words take over the space the dots occupied. */
+            int gap = (lv_obj_get_height(s_reader_box) - line_height) / 2 - lv_obj_get_y(s_prefix);
+            s_rise = LV_CLAMP(s_rise, gap, 2 * line_height);
+        }
+    }
+    uint32_t elapsed = lv_tick_elaps(s_fade_at);
+    float t = elapsed >= s_fade_ms ? 1.f : (float)elapsed / s_fade_ms;
+    float ease = t * t * (3 - 2 * t);
+    int rise = (int)(s_rise * (1 - ease) + .5f);
+    if (lv_obj_get_style_translate_y(s_phrase, 0) != rise) {
+        /* Visual motion must not lengthen the scrollable page. */
+        lv_obj_set_style_translate_y(s_phrase, rise, 0);
+        lv_obj_set_style_margin_bottom(s_phrase, -rise, 0);
+    }
+    lv_opa_t opacity = (lv_opa_t)(LV_OPA_COVER * ease);
+    if (lv_obj_get_style_text_opa(s_phrase, 0) != opacity) lv_obj_set_style_text_opa(s_phrase, opacity, 0);
+}
+
+static bool reader_tick(muse_reader_t reader, muse_mode_t mode, float mode_t, bool allowed)
+{
+    if (mode == MUSE_MODE_IDLE && reader.key == s_dismissed_key) reader.key = 0;
+    if (!s_reading && (!allowed || (!reader.waiting && !reader.key))) return false;
+    const answer_layout_t *layout = &s_answers[ANSWER_READ];
+    static lv_font_t fonts[2];
+    const lv_font_t *font = layout->font;
+    if (allowed && s_read_size == MUSE_TEXT_XLARGE) font = reply_font(&lv_font_montserrat_28, fonts);
+    int pitch = allowed ? lv_font_get_line_height(font) + READER_LINE_SPACE : 1;
+    int rows = (layout->h + READER_LINE_SPACE) / pitch;
+    allowed = allowed && rows >= 2 && layout->w >= 4 * lv_font_get_line_height(font);
+    bool waiting = allowed && mode == MUSE_MODE_THINKING && reader.waiting && !reader.key;
+    uint32_t key = allowed && mode == MUSE_MODE_SPEAKING ? reader.key : 0;
+    /* Time in Settings counts. Only touching this reply can extend its stay. */
+    if (allowed && mode == MUSE_MODE_IDLE && reader.key &&
+        (mode_t < READER_HOLD_MS / 1000.f || (reader.key == s_key && lv_tick_elaps(s_touched) < READER_HOLD_MS))) {
+        /* An error, hint or other idle caption takes precedence. */
+        char status[2] = "";
+        uint32_t version = UINT32_MAX;
+        muse_state_caption(status, sizeof(status), &version);
+        if (!status[0]) key = reader.key;
+    }
+    if (key && !s_preview) s_preview = heap_caps_malloc(READER_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    bool shortened = false;
+    if (key && (!s_preview || !muse_chat_reader_copy(key, key == s_key ? NULL : s_preview, READER_CAP, &shortened))) key = 0;
+    if (!key && !waiting) {
+        if (mode == MUSE_MODE_IDLE && reader.key) s_dismissed_key = reader.key;
+        if (s_reader_box && !lv_obj_has_flag(s_reader_box, LV_OBJ_FLAG_HIDDEN)) {
+            lv_obj_add_flag(s_reader_box, LV_OBJ_FLAG_HIDDEN);
+            lv_label_set_text_static(s_lines, "");
+            lv_label_set_text_static(s_prefix, "");
+            lv_label_set_text_static(s_phrase, "");
+            if (s_preview) memset(s_preview, 0, READER_CAP);
+        }
+        s_key = 0;
+        s_complete = false;
+        return false;
+    }
+    if (!s_reader_box) build_reader(s_face);
+    lv_obj_remove_flag(s_reader_box, LV_OBJ_FLAG_HIDDEN);
+    if (waiting && (!s_reading || s_key)) s_wait_start = lv_tick_get();
+    /* Let the avatar clear the dots as it leaves its full-size pose. */
+    int gap = layout->top + layout->h / 2 - s_muse_y - (int)s_muse_src.header.h / 2;
+    for (int i = 0; i < 3; i++) {
+        lv_obj_set_flag(s_dots_wait[i], LV_OBJ_FLAG_HIDDEN, !waiting);
+        if (waiting) {
+            int phase = (lv_tick_elaps(s_wait_start) + 1100 - i * 150) % 1000;
+            float pulse = phase < 700 ? sinf(phase * (3.141593f / 700)) : 0;
+            pulse *= pulse;
+            lv_obj_set_style_translate_y(s_dots_wait[i], -(int)(3 * pulse + .5f), 0);
+            lv_obj_set_style_bg_opa(s_dots_wait[i], (90 + (int)(165 * pulse)) * LV_CLAMP(0, gap, 16) / 16, 0);
+        }
+    }
+    /* Use spare vertical space for leading without dropping a row. */
+    int spare = layout->h + READER_LINE_SPACE - rows * pitch;
+    int extra = LV_MIN(5, spare / (rows - 1));
+    int height = rows * pitch - READER_LINE_SPACE + (rows - 1) * extra;
+    int y = s_h / 2 + layout->top + (layout->h - height) / 2;
+    /* Both idle and waiting have key zero. A fresh wait must also reset the scroll. */
+    if (!s_reading || key != s_key || lv_obj_get_style_text_font(s_lines, 0) != font ||
+        lv_obj_get_width(s_reader_box) != layout->w || lv_obj_get_height(s_reader_box) != height ||
+        lv_obj_get_y(s_reader_box) != y) {
+        if (key && key != s_key) {
+            muse_text_prepare_reply(s_preview, READER_CAP, shortened);
+        }
+        s_key = key;
+        s_line_start = s_line_end = s_next = 0;
+        /* Keep the first line whole when following the last one. */
+        lv_obj_set_size(s_reader_box, layout->w, height);
+        lv_obj_align(s_reader_box, LV_ALIGN_TOP_MID, 0, y);
+        int width = muse_board->round ? LV_MIN(layout->w, s_w * 2 / 3) : layout->w;
+        lv_obj_set_width(s_lines, width);
+        lv_obj_set_style_text_line_space(s_lines, READER_LINE_SPACE + extra, 0);
+        lv_obj_align(s_lines, LV_ALIGN_TOP_MID, 0, rows >= 4 ? pitch / 2 : 0);
+        lv_obj_set_style_text_font(s_lines, font, 0);
+        lv_obj_set_style_text_font(s_prefix, font, 0);
+        lv_obj_set_style_text_font(s_phrase, font, 0);
+        lv_label_set_text_static(s_lines, "");
+        lv_label_set_text_static(s_prefix, "");
+        lv_label_set_text_static(s_phrase, "");
+        lv_obj_scroll_to_y(s_reader_box, 0, LV_ANIM_OFF);
+        /* Resolve the new width and finish any old scroll callbacks first. */
+        lv_obj_update_layout(s_reader_box);
+        s_follow = true;
+    }
+    if (mode == MUSE_MODE_SPEAKING) s_touched = lv_tick_get();
+    bool complete = key && reader.progress >= 1.0f;
+    if (s_complete != complete) lv_obj_invalidate(s_reader_box);
+    s_complete = complete;
+    if (key) reader_advance(font, reader.shown);
+    return true;
+}
+#endif
 
 /*
  * The answer layouts, both with Muse centred. Heard: Muse a size smaller,
@@ -2835,6 +3177,7 @@ static void build_screen(void)
         s_settings = lv_tileview_add_tile(s_tv, s_home ? 2 : 1, 0, LV_DIR_LEFT);
 #endif
         lv_obj_add_event_cb(s_tv, tile_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
+        if (!muse_board->epaper) lv_obj_add_event_cb(s_tv, tile_scroll_begin_cb, LV_EVENT_SCROLL_BEGIN, NULL);
         face = s_face;
         if (left_pages) {
             lv_obj_update_layout(s_tv);
@@ -3897,6 +4240,10 @@ static void build_overlays(void)
     /* The mic ring (muse_mic_ring.h): painted into every area on its way to
      * the panel, over everything LVGL draws (on_flush_start). */
     lv_display_add_event_cb(lv_display_get_default(), on_flush_start, LV_EVENT_FLUSH_START, NULL);
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
+    lv_display_add_event_cb(lv_display_get_default(), avatar_refresh, LV_EVENT_REFR_START, NULL);
+    lv_display_add_event_cb(lv_display_get_default(), avatar_refresh, LV_EVENT_REFR_READY, NULL);
+#endif
     s_mic_ring_ready = true;
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_RENDER_READY, NULL);
     lv_display_add_event_cb(lv_display_get_default(), on_prompt_frame, LV_EVENT_REFR_READY, NULL);
@@ -4040,6 +4387,34 @@ static void update_card_wake(void)
 #endif
 }
 
+#if CONFIG_MUSE_SCREEN_ROTATION
+static int hint_line_w(int w, int y1, int y2);
+#endif
+
+/* The gadget's name (update_chrome) on its rows: whole where it fits across them, clear of a button hint turned onto
+ * them, else the hex tail on its own, which is the part that differs between two of them, rather than a head that
+ * ends in dots before it gets there. */
+static void fit_name(void)
+{
+    const lv_font_t *font = s_small ? &lv_font_unscii_8 : &lv_font_unscii_16;
+    int cw = lv_font_get_glyph_width(font, 'M', ' ');
+    int w = muse_board->rim_controls ? lv_obj_get_style_width(s_name_lbl, 0) : s_w;
+#if CONFIG_MUSE_SCREEN_ROTATION
+    lv_area_t rows = tile_coords(s_name_lbl);
+    w = hint_line_w(w, rows.y1, rows.y2);
+#endif
+    const char *shown = s_name;
+    if (cw > 0 && (int)strlen(shown) * cw > w) {
+        const char *tail = strrchr(shown, '-');
+        if (tail && tail[1]) {
+            shown = tail + 1;
+        }
+    }
+    if (strcmp(shown, lv_label_get_text(s_name_lbl)) != 0) {
+        lv_label_set_text(s_name_lbl, shown);
+    }
+}
+
 static void update_chrome(float now)
 {
     muse_options_ui_tick(face_shown() && !muse_voice_in_call() && !s_image_dsc.data &&
@@ -4065,14 +4440,16 @@ static void update_chrome(float now)
         update_tileview_swipe();   /* nor while the screen mic, a volume swipe or a toggled note holds it */
         int dot = page ? s_ndots - 1 : active == s_face ? s_ndots - 2 : active == s_status ? s_ndots - 3 : 0;
         bool bench = muse_home_bench_shown();   /* the "Bench" mark takes their place */
-        int shown = dot * 2 + (page && subpage) + (locked ? 8 : 0) + (bench ? 16 : 0);
+        /* Keep the navigation dots distinct from the temporary typing indicator. */
+        bool hide_dots = (page && (subpage || s_home)) || locked || bench || (active == s_face && s_reading);
+        int shown = dot * 2 + hide_dots;
         if (shown != s_shown_page) {
             for (int i = 0; i < s_ndots; i++) {
                 muse_theme_set_style_bg_color(s_dots[i], lv_color_hex(i == dot ? COLOR_DOT_ON : COLOR_DOT_OFF), 0);
                 /* None on the Settings list either (the cards
                  * run to the bottom), nor on the locked face (its lock glyph
                  * takes their place, muse_home.c), nor while "Bench" shows. */
-                lv_obj_set_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN, (page && (subpage || s_home)) || locked || bench);
+                lv_obj_set_flag(s_dots[i], LV_OBJ_FLAG_HIDDEN, hide_dots);
             }
             s_shown_page = shown;
         }
@@ -4183,11 +4560,7 @@ static void update_chrome(float now)
 #endif
 
     /* The gadget's name, until it's paired. Emptied rather than hidden: the
-     * read layout unhides it on the way out. A narrow screen gets the hex tail
-     * on its own, which is the part that differs between two of them, rather
-     * than a head that ends in dots before it gets there. */
-    const lv_font_t *name_font = s_small ? &lv_font_unscii_8 : &lv_font_unscii_16;
-    int name_cw = lv_font_get_glyph_width(name_font, 'M', ' ');
+     * read layout unhides it on the way out. */
     const char *shown = paired ? "" : b.name;
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     if (muse_call_active()) shown = "";   /* the call's pill has its place */
@@ -4195,16 +4568,8 @@ static void update_chrome(float now)
 #if LV_USE_SNAPSHOT
     if (!paired && s_bench_demo) shown = "MuseGadget-DEMO";
 #endif
-    int name_w = muse_board->rim_controls ? lv_obj_get_style_width(s_name_lbl, 0) : s_w;
-    if (name_cw > 0 && (int)strlen(shown) * name_cw > name_w) {
-        const char *tail = strrchr(shown, '-');
-        if (tail && tail[1]) {
-            shown = tail + 1;
-        }
-    }
-    if (strcmp(shown, lv_label_get_text(s_name_lbl)) != 0) {
-        lv_label_set_text(s_name_lbl, shown);
-    }
+    snprintf(s_name, sizeof s_name, "%s", shown);
+    fit_name();
 
     /* The same card asks for the talk button when the Muse app pairs. */
     bool confirm = !b.passkey && muse_link_state() == MUSE_LINK_CONFIRM;
@@ -4702,8 +5067,9 @@ static void update_status(muse_mode_t mode, float now)
     bool reviewing = muse_review_active();
 #endif
     if (s_reply_lbl) {
-        /* The speaker picks the layout, even mid-reply: the voice task pages to fit. */
-        int layout = muse_board->audio_init && muse_settings_speaker_on() ? ANSWER_HEARD : ANSWER_READ;
+        /* Pick the layout before telling the voice task how to wrap the page. */
+        int layout = !s_text_reply && !s_reading && muse_board->audio_init && muse_settings_speaker_on()
+                         ? ANSWER_HEARD : ANSWER_READ;
 #if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
         if (reviewing) layout = ANSWER_READ;
 #endif
@@ -4744,21 +5110,42 @@ static void update_status(muse_mode_t mode, float now)
         }
 #endif
     }
-    int face_y = s_big_y;
-#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175
-    /* The classic face reserves two caption lines and the level meter.
-     * Return one line to the avatar only while both are clear. */
-    if (muse_board->round && !s_home && mode == MUSE_MODE_IDLE && !shown[0] &&
-        presence != MUSE_PRESENCE_BUSY && !muse_voice_in_call()) {
-        face_y += 16;
+    if (s_reading) {
+        answer = ANSWER_READ;
+        shown = "";
     }
-    /* Compare the target so a frame mid-animation never restarts it. */
-    if (!s_home && answer < 0 && s_answer < 0 && face_y != s_to_y) {
-        move_muse(s_canvas_px, face_y);
+    int face_y = s_big_y;
+    bool position_face = answer >= 0 || s_answer >= 0;
+#if CONFIG_MUSE_BOARD_WAVESHARE_S3_175C || CONFIG_MUSE_BOARD_WAVESHARE_S3_175
+    /* The classic face can return one line of caption space to the idle avatar.
+     * Leave the reading view and other answer layouts in charge of their moves. */
+    if (muse_board->round && !s_home && answer < 0) {
+        if (mode == MUSE_MODE_IDLE && !shown[0] && presence != MUSE_PRESENCE_BUSY && !muse_voice_in_call()) {
+            face_y += 16;
+        }
+        position_face |= face_y != s_to_y;
     }
 #endif
+    if (position_face) {
+        const answer_layout_t *l = answer >= 0 ? &s_answers[answer] : NULL;
+        int px = l ? l->px : s_canvas_px, y = l ? l->y : face_y;
+#if CONFIG_MUSE_VOICE_SESSION
+        /* Stay close to the dots, then make room as the first phrase rises.
+         * Waiting and reading share ANSWER_READ, even across this move. */
+        if (s_reading) {
+            int max_px = LV_MIN(s_canvas_px, 2 * (l->top - l->y));
+            px = LV_CLAMP(px, LV_MIN(s_w, s_h) / 3, LV_MAX(px, max_px));
+            y = LV_MIN(y, LV_MAX(px / 2 + 8, s_h * 21 / 100) - s_h / 2);
+            if (!s_key) {
+                int dots = l->top + l->h / 2;
+                y += LV_CLAMP(0, dots - y - px / 2 - 18, s_h * 11 / 100);
+            }
+        }
+#endif
+        if (px != s_to_px || y != s_to_y) move_muse(px, y);
+    }
     if (answer != s_answer || relaid) {
-        set_answer(answer, face_y);
+        set_answer(answer);
         fresh = true;   /* the caption moves between labels */
     }
     /* Activity is a caption below Muse, rather than a long header above it.
@@ -5117,6 +5504,30 @@ static void volume_watch(void)
     }
 }
 
+/* Only change the avatar pose and caption layout. The progress ring and
+ * input still follow the voice mode, including during silent pacing. */
+static bool update_reader(muse_mode_t mode, float mode_t)
+{
+    muse_reader_t reader = muse_state_reader();
+    bool local_reply = !muse_voice_in_call() && !muse_passcode_ui_locked_face() && !muse_options_ui_open();
+    s_text_reply = local_reply && reader.text_only && (mode == MUSE_MODE_SPEAKING || mode == MUSE_MODE_THINKING);
+#if CONFIG_MUSE_VOICE_SESSION
+    bool was_reading = s_reading;
+    bool preview = local_reply && s_reply_lbl && muse_board->touch && !muse_board->epaper;
+#if CONFIG_MUSE_BOARD_SENSECAP_WATCHER
+    if (muse_review_active()) preview = false;
+#endif
+    s_reading = reader_tick(reader, mode, mode_t, preview);
+    if (was_reading != s_reading) {
+        s_caption_version = UINT32_MAX;
+        s_next_settings_tick = 0;
+    }
+#else
+    (void)mode_t;
+#endif
+    return s_text_reply || s_reading;
+}
+
 static void frame_tick_body(void)
 {
 #if CONFIG_MUSE_TAP_TO_INTERRUPT
@@ -5181,6 +5592,12 @@ static void frame_tick_body(void)
 #endif
         s_last_mode = mode;
     }
+#if CONFIG_MUSE_AVATAR_SYNC && CONFIG_MUSE_AVATAR_ANIMATIONS
+    /* Ahead of every return below (sleep, video, an app, the menu, an image,
+     * the tiles off the face): the pause starts with a swipe's first frame
+     * and ends with the first frame the face is back and still. */
+    avatar_swipe_sync();
+#endif
     passcode_rules_tick();
     update_card_wake();
     if (update_sleep()) {
@@ -5242,6 +5659,7 @@ static void frame_tick_body(void)
         ((mode == MUSE_MODE_LISTENING) != (muse_voice_call_view() == MUSE_VOICE_VIEW_LISTENING))) level = 0;
     s_level += (level - s_level) * (level > s_level ? 0.6f : 0.2f);
 
+    bool reading = update_reader(mode, mode_t);
     if (face_bg_up()) {
         /* The avatar face: no Pixel Muse to draw, so the turn shows
          * on the turn dot (s_avatar_up stays false). */
@@ -5258,6 +5676,7 @@ static void frame_tick_body(void)
         .happy = muse_state_happiness(),
         .working = muse_voice_call_view() == MUSE_VOICE_VIEW_WORKING ? 1.0f : 0,
     };
+    if (reading) pose.mode = MUSE_MODE_IDLE;
     bool render_builtin = true;
 #if MUSE_RING_BACKDROP
     bool behind = false;
@@ -5317,7 +5736,7 @@ static void frame_tick_body(void)
 #endif
 #if CONFIG_MUSE_AVATAR_SYNC
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
-    muse_avatar_motion_tick(&pose);
+    muse_avatar_motion_tick(&pose);   /* during a volume drag it asks nothing (avatar_swipe_sync) */
 #endif
     const muse_avatar_image_t *personal = display_personal_avatar();
     if (personal) {
@@ -5508,6 +5927,9 @@ static void orient_screen(void)
     orient_hint(s_mic_icon, &muse_board->talk_hint, next);
     orient_hint(s_aux_icon, &muse_board->aux_hint, next);
     lv_obj_update_layout(lv_screen_active());
+    if (s_name_lbl) {
+        fit_name();   /* along the top of a round face, the hints come onto the name's rows */
+    }
     if (s_speaker) {
         orient_speaker();
     }

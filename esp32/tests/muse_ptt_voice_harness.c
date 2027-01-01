@@ -135,6 +135,7 @@ static bool held, ready, ended_event, ready_event, hold_event, resume_event, not
 static bool fail_read, fail_accept, hold_status, reply_done, working, terminate_task;
 static bool need_end, sleep_state, input_context;
 static int mic_at[128], speaker_at[128], mic_p0[128];
+static bool ring_at[128];   /* the capture ring as each pass left it (at its speaker write) */
 static float level_at[128], level;
 static muse_voice_view_t views[128];
 static muse_mode_t mode;
@@ -209,6 +210,8 @@ void *heap_caps_realloc(void *p, size_t n, unsigned caps) { (void)caps; return r
 static int pokes;
 static int64_t poked_us, idle_clock_at_idle = -1;
 static void (*on_mode)(void);   /* at each face the voice task sets */
+static char caption_at_idle[400];   /* the caption up as the mode became IDLE (scenario 142) */
+static void note_caption_at_idle(void);
 void muse_state_set_mode(muse_mode_t m) {
     mode=m; ++mode_sets;
     if(on_mode) on_mode();
@@ -237,6 +240,9 @@ void muse_state_set_caption(const char *fmt,...) {
 uint32_t muse_state_set_caption_owned(const char *fmt,...) {
     va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
     return 1;
+}
+static void note_caption_at_idle(void) {
+    if (mode==MUSE_MODE_IDLE) snprintf(caption_at_idle,sizeof(caption_at_idle),"%s",caption);
 }
 static uint32_t hint_ms;
 void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
@@ -421,6 +427,10 @@ muse_chat_ev_t muse_chat_turn_event(char *p,size_t n) {
     return ev;
 }
 bool muse_chat_turn_caption(size_t x,char *p,size_t n) { (void)x;(void)p;(void)n;return false; }
+bool muse_chat_has_tts(void) { return false; }
+uint32_t muse_chat_reader_key(int message) { (void)message; return 0; }
+float muse_chat_reader_shown(size_t played,int message) { (void)played; (void)message; return 0; }
+void muse_state_set_reader(muse_reader_t reader) { (void)reader; }
 float muse_turn_progress(size_t played,int *message) {
     (void)played;
     if (!ring_script) { *message=-1; return 0; }
@@ -484,6 +494,30 @@ void muse_voice_call_end(void) {
     ++ends; need_end=true; held=false;
 }
 bool muse_voice_call_working(void) { return working; }
+/* Hands-free: Muse's reply over (muse_voice_call.cpp: its end, every sample and word out); true before any reply. */
+static bool reply_over = true;
+bool muse_voice_call_reply_done(void) { return reply_over; }
+/* 390-395: Muse audible on these passes (a reply's audio, 25000), as the paced read gives it. */
+static bool reply_sounds(void) {
+    return (scenario==390 && ((frame>=10 && frame<30) || (frame>=50 && frame<70))) ||
+           ((scenario==391 || scenario==392) && frame>=10 && frame<20) ||
+           (scenario==394 && frame>=10 && frame<100) || (scenario==395 && frame>=10 && frame<60);
+}
+static bool reply_cue_sent;   /* 391-395: the reply's first words, once */
+#if CONFIG_MUSE_VOICE_SOFTWARE_AEC
+/* Software echo cancellation (395: the Watcher's AEC build): it starts, and each mic read comes back as its cleaned
+ * frame. */
+struct muse_aec { int16_t out[MUSE_AUDIO_CHUNK]; };
+static struct muse_aec aec_state;
+muse_aec_t *muse_aec_start(void) { return &aec_state; }
+size_t muse_aec_feed(muse_aec_t *aec, const int16_t *mic, const int16_t *played, size_t played_frames) {
+    (void)played; (void)played_frames;
+    memcpy(aec->out, mic, sizeof(aec->out));
+    return MUSE_AUDIO_CHUNK;
+}
+int16_t *muse_aec_output(muse_aec_t *aec) { return aec->out; }
+void muse_aec_stop(muse_aec_t *aec) { (void)aec; }
+#endif
 void muse_voice_call_ptt_status(muse_voice_call_ptt_status_t *s) {
     *s=(muse_voice_call_ptt_status_t){.connecting=!ready_event,.live=ready_event,.talking=held,
         .capture=held&&!need_end&&!hold_status,.hold=hold_status,
@@ -508,6 +542,15 @@ size_t muse_voice_call_read(int16_t *p,size_t n,bool *flushed) {
     *flushed=false;
     if(scenario==94 && frame==5) *flushed=true;   /* the reply barged in on */
     if(scenario==221 && frame==60) *flushed=true;   /* the caller talks over the reply: flushed */
+    if(scenario==392 && frame==20) { *flushed=true; return 0; }   /* tapped away (a device barge-in): flushed */
+    if(reply_sounds()) {
+        for(size_t i=0;i<n;i++) p[i]=25000;
+        return n;
+    }
+    if(scenario==390 && ready_event) {   /* the server's silent keepalive frames, all call long: they hold nothing */
+        for(size_t i=0;i<n;i++) p[i]=(int16_t)(i%2 ? 40 : -40);
+        return n;
+    }
     if(scenario==94 && frame==6) snprintf(caption_after_flush,sizeof(caption_after_flush),"%s",caption);
     assert(!muse_voice_ptt_call() || !held);
     if(scenario==141 && ready_event && !held && tail_reads<150) {
@@ -551,6 +594,9 @@ muse_voice_call_ev_t muse_voice_call_event_detail(char *p,size_t n,bool *local) 
     if(scenario==49 && frame==6 && !hold_event) {
         hold_event=true; snprintf(p,n,"Next"); return MUSE_VOICE_CALL_EV_HEARD;
     }
+    if(scenario>=391 && scenario<=395 && frame==(scenario==391?10:scenario==393?6:8) && !reply_cue_sent) {
+        reply_cue_sent=true; snprintf(p,n,"Hi there"); return MUSE_VOICE_CALL_EV_REPLY;
+    }
     if(scenario==26 && frame==4 && !hold_event) {
         hold_event=true; hold_status=true; return MUSE_VOICE_CALL_EV_HOLD;
     }
@@ -567,7 +613,7 @@ muse_voice_call_ev_t muse_voice_call_event_detail(char *p,size_t n,bool *local) 
         say_again_event=true; return MUSE_VOICE_CALL_EV_SAY_AGAIN;
     }
     if (!ended_event && ((need_end && scenario!=7) ||
-                         (frame>=(scenario==1?22:scenario==29?300:scenario==230||scenario==231?60:(scenario>=82 && scenario<=84) || scenario==96 || scenario==221 || scenario==57?120:16) &&
+                         (frame>=(scenario==1?22:scenario==29?300:scenario==230||scenario==231?60:(scenario>=82 && scenario<=84) || scenario==96 || scenario==221 || scenario==57 || (scenario>=390 && scenario<=395)?120:16) &&
                           scenario!=7) ||
                          (scenario==3 && frame==2))) {
         *local=need_end;
@@ -624,6 +670,12 @@ esp_err_t muse_audio_read(int16_t *p,size_t n) {
 #endif
 #if CONFIG_MUSE_REALTIME_VOICE
     if(scenario==220 && frame==100) kept_mid_wait=s_call_kept;
+    /* 390-395: when Muse's side has its reply over (391, 392: never; its end lost, or the reply tapped away) */
+    if(scenario>=390 && scenario<=395 && frame==7) reply_over=false;
+    if((scenario==390 && frame==75) || (scenario==394 && frame==100) || (scenario==395 && frame==62)) reply_over=true;
+    if(scenario==393 && frame==3) push(MUSE_PTT_UP);     /* push-to-talk: the first hold let go, */
+    if(scenario==393 && frame==12) push(MUSE_PTT_DOWN);  /* a second hold after the reply's words, */
+    if(scenario==393 && frame==18) push(MUSE_PTT_UP);    /* let go */
 #endif
     if(scenario==217 && frame==30) push(MUSE_PTT_UP);
     if(scenario==261 && frame==app_turn_ends_at) mode=MUSE_MODE_IDLE;   /* the phone's turn ends */
@@ -789,7 +841,7 @@ esp_err_t muse_audio_write(const int16_t *p,size_t n) {
     assert(n && (!muse_voice_ptt_call() || !held || !p[0]));
     if(scenario!=22) clock_us+=20000;
     if(scenario==13 && ended_event && tail_reads==1 && p[0]) push(MUSE_PTT_DOWN);
-    ++writes; if(frame<128) speaker_at[frame]=p[0];
+    ++writes; if(frame<128) { speaker_at[frame]=p[0]; ring_at[frame]=muse_mic_ring_on(); }
     if(writes<=64) write_first[writes-1]=p[0];
     write_peak=0;
     for(size_t i=0;i<n;i++) write_peak=(p[i]<0?-p[i]:p[i])>write_peak?(p[i]<0?-p[i]:p[i]):write_peak;
@@ -2755,12 +2807,20 @@ int main(int argc,char **argv) {
             assert(0);
 #endif
         } else {
-            assert(muse_voice_request_clip(pcm,n,owner,muse_voice_clip_drops(),clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
+            uint32_t asked=muse_voice_clip_drops();   /* when the sound was asked for */
+            assert(muse_voice_request_clip(pcm,n,owner,asked,clip_fence,7)==MUSE_VOICE_CLIP_QUEUED);
             if(scenario==294) fail_write_at=3;
             else on_write=stop_clip_at_third_write;
             play_clip();
             assert(writes==3 && !write_ends && write_drops==1 && !clip_queued());   /* cut off: no tail */
             on_write=NULL; fail_write_at=0;
+            /* Stopped for good: the rest of that sound (sound.play's next segment, asked for with the same count)
+             * is refused, never played on past the stop; a failed write and a press still queued for the loop are
+             * counted as drops at the stop itself. */
+            int16_t *rest=clip_pcm(5);
+            muse_voice_clip_t r=muse_voice_request_clip(rest,5,owner,asked,clip_fence,7);
+            assert(r!=MUSE_VOICE_CLIP_QUEUED && ((scenario!=294 && scenario!=290) || r==MUSE_VOICE_CLIP_DROPPED));
+            free(rest);
             if(scenario==290) {
                 assert(queue.n==1 && queue.items[0].type==MUSE_PTT_DOWN);   /* the press is the loop's */
                 queue.n=0;
@@ -3258,20 +3318,27 @@ int main(int argc,char **argv) {
             {MUSE_CHAT_EV_DONE, "REPLY INCOMPLETE"},
             {MUSE_CHAT_EV_ERROR, "NO REPLY FROM MUSE"},
         };
+        /* And the screen, on the other core, never sees IDLE beside the reply's
+         * last page: the new caption is up first (the reading view's hold). */
+        on_mode=note_caption_at_idle;
         for (size_t i=0; i<sizeof(ways)/sizeof(ways[0]); i++) {
             chat_end=ways[i].ev; chat_end_text=ways[i].text;
             idle_clock_at_idle=-1;
+            snprintf(caption_at_idle,sizeof(caption_at_idle),"(not idle)");
             bool done_delivered;
             assert(!chat_reply(&done_delivered, "Sending voice note", true));
             assert(done_delivered==(ways[i].ev==MUSE_CHAT_EV_DONE));
             if (!ways[i].text[0]) {
                 /* A finished reply stays THINKING; voice_task then goes idle. */
                 assert(mode==MUSE_MODE_THINKING && idle_clock_at_idle==-1);
+                muse_state_set_caption("%s", "The reply's last page");
                 go_idle("");
             }
             assert(mode==MUSE_MODE_IDLE && idle_clock_at_idle==0);
             assert(!strcmp(caption, ways[i].text));
+            assert(!strcmp(caption_at_idle, ways[i].text));
         }
+        on_mode=NULL;
         return 0;
     }
     if (scenario>=143 && scenario<=147) {
@@ -3879,6 +3946,56 @@ int main(int argc,char **argv) {
 #endif
         return 0;
     }
+    if (scenario>=390 && scenario<=395) {
+        /* Muse's reply in a call: the face holds SPEAKING through its pauses until it's over, the half-duplex mic
+         * stays shut through them, and the capture ring is the mic's alone on every pass: lit exactly when that
+         * pass's audio went to Muse, never darkened by the reply. 393 is push-to-talk; the rest hands-free. */
+        if(scenario==394) voice_board.echo_cancelled=board_echo_cancelled;
+        if(scenario==393) run_call(true,0);
+        else {
+            muse_input_event_t e={.type=MUSE_PTT_CALL,.epoch=muse_input_call_epoch(),.at_us=clock_us};
+            xQueueSend(&queue,&e,0);
+            terminate_task=true; terminate_after=125;
+            if(!setjmp(finish)) voice_task(NULL);
+        }
+        assert(starts==1 && ptt_starts==(scenario==393) && ended_event);
+        for(int f=1;f<120;f++) assert(ring_at[f]==(mic_at[f]>0));
+        assert(scenario==393 ? mic_at[2] && ring_at[2] : mic_at[5] && ring_at[5]);   /* before Muse's reply */
+        if(scenario==390) {
+            /* Audio with no words (10-29, 50-69), silent keepalive frames around it, over only at 75: SPEAKING
+             * and the mic shut through the pause, open again once it's over and the speaker quiet. */
+            assert(half_duplex_lines==1);
+            for(int f=12;f<76;f++) assert(views[f]==MUSE_VOICE_VIEW_SPEAKING && !mic_at[f]);
+            for(int f=90;f<118;f++) assert(views[f]==MUSE_VOICE_VIEW_LISTENING && mic_at[f]);
+        } else if(scenario==391) {
+            /* A reply whose end never comes: held through 3 s of quiet past its last sound and word (~frame 30),
+             * no longer: the mic opens and LISTENING is back. */
+            for(int f=12;f<100;f++) assert(views[f]==MUSE_VOICE_VIEW_SPEAKING && !mic_at[f]);
+            for(int f=110;f<118;f++) assert(views[f]==MUSE_VOICE_VIEW_LISTENING && mic_at[f]);
+        } else if(scenario==392) {
+            /* Tapped away mid-reply (its flush) before Muse's side has it over: the reply is over here, the mic
+             * open again after the flush's tail. */
+            for(int f=12;f<20;f++) assert(views[f]==MUSE_VOICE_VIEW_SPEAKING && !mic_at[f]);
+            for(int f=32;f<118;f++) assert(views[f]==MUSE_VOICE_VIEW_LISTENING && mic_at[f]);
+        } else if(scenario==393) {
+            /* Push-to-talk: the reply's words (6) hold nothing over; the second hold (12-18) goes up, ring lit. */
+            for(int f=13;f<18;f++) assert(mic_at[f] && ring_at[f] && views[f]==MUSE_VOICE_VIEW_LISTENING);
+        } else if(scenario==394) {
+            /* Full duplex (echo-cancelled): the mic opens during the reply once the canceller has converged, and
+             * the ring with it; SPEAKING all through. */
+            int open=0;
+            for(int f=12;f<100;f++) { assert(views[f]==MUSE_VOICE_VIEW_SPEAKING); open+=mic_at[f]>0; }
+            assert(full_duplex_lines==1 && open>50 && mic_at[99] && ring_at[99]);
+            assert(views[118]==MUSE_VOICE_VIEW_LISTENING);
+        } else {
+            /* Software echo cancellation: the mic goes up all through the reply, the ring lit all through. */
+            assert(full_duplex_lines==1);
+            for(int f=10;f<60;f++) assert(mic_at[f] && ring_at[f]);
+            for(int f=12;f<60;f++) assert(views[f]==MUSE_VOICE_VIEW_SPEAKING);
+            assert(views[110]==MUSE_VOICE_VIEW_LISTENING);
+        }
+        return 0;
+    }
     if (scenario>=82 && scenario<=84) {
         /* A hands-free call while Muse talks (frames 10-99; each pass is 40 ms). 82: half duplex (no echo_cancelled):
          * the mic shut while Muse is audible, plus the tail. 83: an echo-cancelled board: full duplex, the mic shut
@@ -4288,9 +4405,12 @@ int main(int argc,char **argv) {
     } else if(scenario==5 || scenario==7) {
         assert(ends==1 && hint_ms==10000);
     } else if(scenario==49) {
+        /* Hands-free, half duplex: the reply's words before its audio show SPEAKING at once and shut the mic for
+         * the reply (the ring with it: it's the mic's); once it's over, LISTENING and the mic are back. */
+        assert(mic_at[3] && ring_at[3]);
         assert(views[4]==MUSE_VOICE_VIEW_SPEAKING && views[5]==MUSE_VOICE_VIEW_SPEAKING);
-        assert(!speaker_at[4] && mic_at[4] && mic_at[5]);
-        assert(views[6]==MUSE_VOICE_VIEW_LISTENING);
+        assert(!speaker_at[4] && !mic_at[4] && !mic_at[5] && !ring_at[4] && !ring_at[5]);
+        assert(views[6]==MUSE_VOICE_VIEW_LISTENING && mic_at[7] && ring_at[7]);
     } else if(scenario==94) {
         /* A hands-free call's barge-in flush takes the reply talked over off the screen. */
         assert(!strcmp(caption_after_flush,"In a call, press to hang up"));

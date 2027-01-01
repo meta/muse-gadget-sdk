@@ -108,8 +108,9 @@ menu "Muse"
 
     config MUSE_LATEST_REPLY
         bool "Latest reply screen"
-        depends on MUSE_BOARD_WAVESHARE_S3_175C && SPIRAM && MUSE_VOICE_SESSION
-        default y
+        depends on MUSE_BOARD_WAVESHARE_S3_175C || MUSE_BOARD_WAVESHARE_S3_175 || MUSE_BOARD_WAVESHARE_S3_18
+        depends on SPIRAM && MUSE_VOICE_SESSION
+        default y if MUSE_BOARD_WAVESHARE_S3_175C
         help
             Swipe right from Main to reread the latest received answer.
             Keeps up to 32 KiB in PSRAM until reboot; receiver message slots
@@ -309,7 +310,7 @@ menu "Muse"
             depends on IDF_TARGET_ESP32S3
 
         config MUSE_BOARD_M5STACK_CORE2
-            bool "M5Stack Core2 v1.0 (ESP32, touch LCD, touch-strip talk)"
+            bool "M5Stack Core2 v1.0 or v1.1 (ESP32, touch LCD, touch-strip talk)"
             depends on IDF_TARGET_ESP32
         config MUSE_BOARD_FNK0104B
             bool "Freenove FNK0104B (ESP32-S3, 240x320 touch LCD, ES8311 speaker and mic)"
@@ -396,6 +397,27 @@ menu "Muse"
             its calls tell Muse it has no screen ("screen": false), and it
             has no wake word: nothing on it shows that it's listening.
 
+    config MUSE_ROUND_TERMINATION_25MA
+        bool "Experimental 1.75C charge termination for a verified cell"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C && ESPTOOLPY_FLASHSIZE_32MB
+        # Only charge dark's early power-up check runs it (muse_pmu_early),
+        # and the power-test image never reaches that.
+        depends on MUSE_CHARGE_DARK && !MUSE_POWER_TEST
+        default n
+        select MUSE_PMU_EARLY_BOARD
+        help
+            Bench evaluation only. Leave off unless the supplier confirms
+            25 mA termination, 4.10 V and 200 mA for the fitted cell.
+            On USB boot the PMU may retain the change across a firmware
+            rollback. This does not identify the cell or measure current.
+
+    config MUSE_PMU_EARLY_BOARD
+        bool
+        help
+            Selected by a board option whose board file defines
+            muse_pmu_early_board() (muse_pmu.h). muse_pmu_early() calls it
+            once per boot, at its first attach.
+
     config MUSE_SCREEN_ROTATION
         bool "Rotate the display using the motion sensor"
         depends on MUSE_MOTION_GESTURES && !MUSE_VIDEO
@@ -405,6 +427,14 @@ menu "Muse"
             Adds automatic and fixed orientations to Settings > Display.
             Auto samples the accelerometer while awake. Lift to wake and
             face-down quiet stay independent. Off by default.
+
+    config MUSE_AXP2101_CHARGER_LOG
+        bool "Log the AXP2101 charger configuration at PMU init"
+        default n
+        help
+            For boards using muse_pmu_init. Read six status and configuration
+            registers once at initialization. The log shows configured limits,
+            not measured currents. No charger register writes or periodic reads.
 
     config MUSE_MOTION_GESTURES
         bool "Lift to wake and face-down quiet (1.75C or S3-18)"
@@ -660,12 +690,15 @@ menu "Muse"
         bool "Draw CJK captions with Noto Sans SC instead of Unifont"
         depends on MUSE_CJK_FONT && !MUSE_UI_FREEINK
         default n
+        select LV_USE_FONT_COMPRESSED
         help
             Anti-aliased Noto Sans SC Medium at 16 px in place of Unifont's
             1-bit bitmaps, in the same 16 px cell. Covers the 6763 hanzi of
             GB2312 rather than every CJK Unified Ideograph, and no Hangul:
-            rarer characters and Korean show as boxes. Takes about 910 KB of
-            flash, against about 1.2 MB. E-paper boards draw Unifont only.
+            rarer characters and Korean show as boxes. Stored with
+            LVGL's lossless font compression, so it takes about 800 KB
+            of flash, against about 1.2 MB. E-paper boards draw
+            Unifont only.
 
     config MUSE_CJK_FONT_NOTO_TC
         bool "Draw CJK captions with Noto Sans TC (Traditional Chinese) instead of Unifont"

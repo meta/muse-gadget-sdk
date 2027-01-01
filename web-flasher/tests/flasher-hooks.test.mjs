@@ -14,6 +14,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 
 // The browser module, as it is (Node 22 loads it as an ES module).
 const { installFlasherHooks } = await import(new URL("../flasher-hooks.js", import.meta.url));
@@ -203,6 +204,34 @@ test("the installer never asks about or starts an erase on a board that is never
   assert.equal(dialog._installErase, false);
 });
 
+test("retry only transient errors fetching this install's same-origin firmware", async (t) => {
+  const { withPartRetries } = await import("../flasher-hooks.js");
+  const old = globalThis.location;
+  t.after(() => { if (old) globalThis.location = old; else delete globalThis.location; });
+  globalThis.location = new URL("https://example.org/sdk/");
+  const path = "0123456789abcdef-app.bin";
+  const url = new URL("firmware/test/" + path, location).href;
+  let dialog = { manifestPath: "firmware/test/manifest.json", _manifest: { builds: [{ parts: [{ path }] }] } };
+  let count = 0;
+  const waits = [];
+  const fetchPart = withPartRetries(async () => {
+    count++;
+    if (count === 1) throw new TypeError("network");
+    return new Response(null, { status: count === 3 ? 200 : 522 });
+  }, () => dialog, async (delay) => waits.push(delay));
+  assert.equal((await fetchPart(url)).status, 200);
+  assert.deepEqual(waits, [1000, 2000]);
+  assert.equal((await fetchPart(url)).status, 522);
+  assert.equal(count, 6);
+  for (const other of [url + "?x", url.replace("example", "other"), "boards.json"]) await fetchPart(other);
+  await fetchPart(url, { method: "POST" });
+  assert.equal(count, 10);
+  const missing = withPartRetries(async () => ({status: 404}), () => dialog, () => assert.fail("retried a 404"));
+  assert.equal((await missing(url)).status, 404);
+  const changed = withPartRetries(async () => ({status: 503}), () => dialog, async () => { dialog = null; });
+  await assert.rejects(changed(url), {name: "AbortError"});
+});
+
 test("other boards keep the erase question and its answer", async () => {
   const dialog = await dialogFixture(true);
   dialog.clickInstall();
@@ -325,4 +354,26 @@ test("a complete backup runs once, before erase and write", async () => {
   assert.equal(attempts, 1);
   assert.equal(calls.erasing, 1);
   assert.equal(calls.installed.length, 1);
+});
+
+test("the two round variants share a minimum but require different flash chips", async () => {
+  const boards = JSON.parse(readFileSync(new URL("../boards.json", import.meta.url)));
+  for (const [suffix, expected] of [["175", 16], ["175c", 32]]) {
+    const board = boards.find((b) => b.board === "muse-waveshare-s3-" + suffix);
+    assert.equal(board.flash_mb, expected);
+    for (const actual of [0, 16, 32]) {
+      const { calls, selection, loader } = fixture({ minFlashBytes: 16 * MB, size: actual * MB });
+      selection.flashMB = board.flash_mb;
+      await loader.eraseFlash();
+      if (actual === expected) {
+        assert.equal(calls.erases.length, 1);
+        // Same minimum, different board. Never reuse the earlier approval.
+        selection.flashMB = expected === 16 ? 32 : 16;
+      } else {
+        assert.equal(calls.erases.length, 0);
+      }
+      await assert.rejects(loader.writeFlash({}), actual ? /selected model/ : /Cannot verify/);
+      assert.equal(calls.writes.length, 0);
+    }
+  }
 });

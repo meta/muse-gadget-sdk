@@ -51,12 +51,9 @@ class ChatSession(unittest.TestCase):
         # The muse_tts.h hook (provider, tts_speak, tts_pump) and start_tts.
         tts = source.index('/* ---- Speaking replies (muse_tts.h)')
         start_tts = source[tts:source.index('\n}\n', source.index('static void start_tts(void)')) + 3]
-        # The voice task's caption lookup, with the playback-cursor helpers it uses.
-        lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('static uint32_t reply_frames(')]
-        frames = source.index('static uint32_t reply_frames(')
-        lookup += source[frames:source.index('\n}\n', frames) + 3]
+        # The voice task's caption lookup, with the playback-cursor helpers it uses (its ring and the reader's share).
         caption = source.index('extern "C" bool muse_chat_turn_caption(')
-        lookup += source[caption:source.index('\n}\n', caption) + 3]
+        lookup = source[source.index('/* Both caption paging and the rim follow'):source.index('\n}\n', caption) + 3]
         code = r'''
 #include <atomic>
 #include <cassert>
@@ -66,6 +63,7 @@ class ChatSession(unittest.TestCase):
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <mutex>
 #include "host_compat.h"
 #include "cJSON.h"
 #include "muse_options.h"
@@ -341,6 +339,114 @@ static void tts_reset(const uint8_t *mp3, size_t len, muse_tts_state_t st, bool 
     fake_mp3_off = 0;
     if (!s_turn.mp3) s_turn.mp3 = static_cast<uint8_t *>(malloc(MP3_BUF));
 }
+static void row(const char *kind, const char *id, const char *fields);
+static void reader_uses_the_playing_message() {
+    assert(!muse_chat_has_tts());
+    voice_reply({"Read this first"});
+    start_tts();
+    uint32_t first = muse_chat_reader_key(0);
+    assert(first && !muse_chat_reader_key(-1) && !muse_chat_reader_key(1));
+    /* The first message is queued. Its silence is still playing as the
+     * decoder starts speech for a second message. */
+    s_turn.msgs[0].tts = TTS_FINISHED;
+    s_turn.tts_msg = -1;
+    s_turn.silent = false;
+    event("delta.message_start", "next", "note");
+    event("delta.text_append", "next", "", "Say this");
+    event("delta.message_done", "next");
+    muse_tts_set_provider(&fake_tts);
+    assert(muse_chat_has_tts());
+    tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
+    start_tts();
+    assert(s_turn.spoken && s_turn.tts_msg == 1);
+    assert(muse_chat_reader_key(0) == first && !muse_chat_reader_key(1));
+    char copy[80];
+    assert(muse_chat_reader_copy(first, copy, sizeof(copy), nullptr) && !strcmp(copy, "Read this first"));
+    tts_st = MUSE_TTS_FAILED;
+    tts_pump();
+    assert(s_turn.silent && muse_chat_reader_key(1));
+    uint32_t second = muse_chat_reader_key(1);
+    assert(second && second != first);
+    assert(muse_chat_reader_copy(second, copy, sizeof(copy), nullptr) && !strcmp(copy, "Say this"));
+    empty_done_message(1);
+    assert(!muse_chat_reader_copy(second, nullptr, 0, nullptr));
+    assert(!muse_chat_reader_key(1));
+    message_done(1, "Restored", true);
+    assert(muse_chat_reader_key(1));
+    assert(muse_chat_reader_key(1) != second && !muse_chat_reader_copy(second, nullptr, 0, nullptr));
+    muse_tts_set_provider(nullptr);
+    voice_reply({"First message in the next turn"});
+    start_tts();
+    assert(!muse_chat_reader_copy(first, nullptr, 0, nullptr));
+    assert(muse_chat_reader_key(0) != first);
+    uint32_t current = muse_chat_reader_key(0);
+    clear_reader_keys();
+    assert(!muse_chat_reader_copy(current, nullptr, 0, nullptr));
+    voice_reply({"abcd\xc3\xa9" "tail"});
+    start_tts();
+    bool shortened = false;
+    assert(muse_chat_reader_copy(muse_chat_reader_key(0), copy, 6, &shortened));
+    assert(shortened && !strcmp(copy, "abcd"));
+    uint32_t held = muse_chat_reader_key(0);
+    turn_finish();
+    row("message.assistant", "other", R"("display_text":"")");
+    assert(muse_chat_reader_copy(held, nullptr, 0, nullptr));
+    row("message.assistant", "long", R"("display_text":"")");
+    assert(!muse_chat_reader_copy(held, nullptr, 0, nullptr));
+    s_turn.texts = nullptr;
+}
+/* Two messages read in silence, the first 600 bytes ending in a short last line: by the voice task's reads, its
+ * text's share reaches that line before the second message takes over at the end of its closing hold, though the
+ * ring holds below 1 throughout (the next message follows at once). */
+static void reader_reaches_the_last_line() {
+    static char first[601];
+    for (int i = 0; i < 596; i++) first[i] = i % 5 == 4 ? ' ' : 'a' + i % 5;
+    strcpy(first + 596, "\nNo.");
+    voice_reply({first});
+    start_tts();
+    msg_t &m = s_turn.msgs[0];
+    /* As pace_silently() leaves it: the text's time and the hold queued, the message finished. */
+    m.pcm_end = s_turn.pcm_out = m.pcm_start + m.pcm_frames + TEXT_HOLD_S * MIC_RATE;
+    m.tts = TTS_FINISHED;
+    s_turn.tts_msg = -1;
+    s_turn.silent = false;
+    event("delta.message_start", "next", "note");
+    event("delta.text_append", "next", "", "The next message");
+    event("delta.message_done", "next");
+    start_tts();
+    assert(s_turn.msgs[1].pcm_start == m.pcm_end && muse_chat_reader_key(1));
+    float shown = 0, ring = 0;
+    bool next = false;
+    for (size_t played = 0; played < m.pcm_end + 4 * 320; played += 320) {   /* the voice task's reads */
+        int message;
+        float progress = muse_turn_progress(played, &message);
+        if (message == 0) {
+            ring = progress > ring ? progress : ring;
+            float s = muse_chat_reader_shown(played, 0);
+            shown = s > shown ? s : shown;
+        }
+        next = next || message == 1;
+    }
+    assert(next && ring < 1);
+    assert((size_t)(shown * strlen(first)) >= strlen(first) - 3);   /* "No." */
+    s_turn.texts = nullptr;
+}
+/* A row empties the message after the turn has finished while its silence still plays: the voice task's caption
+ * at the playback cursor loses its text, as the completed preview does. */
+static void withdrawn_while_its_silence_drains() {
+    voice_reply({"Taken back later"});
+    start_tts();
+    uint32_t key = muse_chat_reader_key(0);
+    char page[64];
+    assert(key && muse_chat_turn_caption(MIC_RATE, page, sizeof(page)) && !strcmp(page, "Taken back later"));
+    turn_finish();
+    captions = 0;
+    row("message.assistant", "long", R"("display_text":"")");
+    assert(!muse_chat_reader_copy(key, nullptr, 0, nullptr));
+    assert(muse_chat_turn_caption(MIC_RATE, page, sizeof(page)) && !page[0]);
+    assert(captions == 1 && !last_caption[0]);   /* and the voice task is told */
+    s_turn.texts = nullptr;
+}
 static void spoken_by_the_provider() {
     /* A provider takes the reply: the message waits on its MP3, not on silence. */
     static const uint8_t mp3[300] = {0xff, 0xfb};
@@ -372,7 +478,7 @@ static void provider_declines_or_fails() {
     tts_reset(nullptr, 0, MUSE_TTS_IDLE, false);
     voice_reply({"Short reply"});
     start_tts();
-    assert(tts_starts == 1 && s_turn.silent && !s_turn.spoken);
+    assert(tts_starts == 1 && s_turn.silent && !s_turn.spoken && muse_chat_reader_key(0));
     assert(s_turn.msgs[0].pcm_frames == (uint32_t)(11 * MIC_RATE / TEXT_CHARS_PER_S));
     /* Failed before any audio: the same silent pacing takes over. */
     tts_reset(nullptr, 0, MUSE_TTS_RUNNING, true);
@@ -392,6 +498,7 @@ static void provider_declines_or_fails() {
     tts_st = MUSE_TTS_FAILED;
     tts_pump();
     assert(!s_turn.silent && s_turn.mp3_ended && s_turn.mp3_len == sizeof(part));
+    assert(!muse_chat_reader_key(0));
     muse_tts_set_provider(nullptr);
     s_turn.texts = nullptr;
 }
@@ -2333,6 +2440,9 @@ int main(int argc, char **argv) {
     case 3: cut_inside_a_character(); break;
     case 4: character_split_across_pieces(); break;
     case 5: paced_to_the_kept_text(); break;
+    case 205: reader_uses_the_playing_message(); break;
+    case 206: reader_reaches_the_last_line(); break;
+    case 207: withdrawn_while_its_silence_drains(); break;
     case 200: spoken_by_the_provider(); break;
     case 201: provider_declines_or_fails(); break;
     case 202: provider_must_be_whole(); break;
@@ -3025,6 +3135,24 @@ int main(int argc, char **argv) {
         result = subprocess.run([str(self.binary.parent / 'session-latest'), '98'], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_reader_uses_the_playing_message(self):
+        for binary in (self.binary, self.binary.parent / 'session-latest'):
+            with self.subTest(binary=binary.name):
+                result = subprocess.run([str(binary), '205'], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_reader_reaches_the_last_line_before_the_next_message(self):
+        for binary in (self.binary, self.binary.parent / 'session-latest'):
+            with self.subTest(binary=binary.name):
+                result = subprocess.run([str(binary), '206'], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_a_reply_withdrawn_while_its_silence_drains_leaves_the_caption(self):
+        for binary in (self.binary, self.binary.parent / 'session-latest'):
+            with self.subTest(binary=binary.name):
+                result = subprocess.run([str(binary), '207'], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_latest_reply_capture_and_caption_pace(self):
         for case in (0, 1, 2, 18, 19, 20, 35, 41, 54, 59, 61, 71, 72, 77, 78, 88, 95):
             with self.subTest(case=case):
@@ -3487,8 +3615,8 @@ int main(int argc, char **argv) {
 
 
 class Mp3Decode(unittest.TestCase):
-    """The production mp3_decode_buf() (sound.play and the bench MP3 test) on the real minimp3: test_reply.mp3, an
-    8 kHz mixed-block frame it skips, and a file that's all near-headers."""
+    """The production mp3_decode_buf() (the bench MP3 test) and mp3_stream_run() (sound.play, a piece at a time) on
+    the real minimp3: test_reply.mp3, an 8 kHz mixed-block frame it skips, and a file that's all near-headers."""
 
     @staticmethod
     def frame_8khz_mixed() -> bytes:
@@ -3573,6 +3701,7 @@ int real_mp3dec_decode_frame(mp3dec_t *dec, const uint8_t *mp3, int mp3_bytes, m
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2
 #define ESP_LOGI(...) ((void)0)
+#define ESP_LOGW(...) ((void)0)
 ''' + defines + r'''
 static int64_t clock_us;
 static int yields, allocs, fail_alloc;
@@ -3633,6 +3762,60 @@ static size_t join(uint8_t *out, const uint8_t *mp3, size_t len, int n, size_t t
         at += len - 45;
     }
     return at;
+}
+
+/* Streams mp3[0, len) through mp3_stream_run() as sound.play does, the bytes a call didn't use going first in the
+ * next: topup, each piece fills what's held up to `piece` bytes (a segment); else `piece` more bytes come every call.
+ * At most cap samples a call. skip: a tag's rest is skipped by the caller, never given. Returns every sample, at
+ * *out; *given: the bytes given to it; *junk: it stopped as not MP3. */
+static size_t stream(const uint8_t *mp3, size_t len, size_t piece, bool topup, size_t cap, bool skip, int16_t **out,
+                     size_t *given, bool *junk) {
+    static uint8_t buf[512 * 1024];
+    mp3_stream_t *st = (mp3_stream_t *)malloc(sizeof(mp3_stream_t));
+    mp3_stream_init(st);
+    int16_t *all = (int16_t *)malloc(sizeof(int16_t));
+    size_t at = 0, have = 0, n = 0;
+    *given = 0;
+    *junk = false;
+    for (int calls = 0;; calls++) {
+        assert(calls < 1000000);
+        size_t more = topup ? (have < piece ? piece - have : 0) : piece;
+        if (more > len - at) more = len - at;
+        assert(have + more <= sizeof(buf));
+        memcpy(buf + have, mp3 + at, more);
+        have += more;
+        at += more;
+        *given += more;
+        bool end = at == len;
+        int16_t *pcm;
+        size_t used, audio;
+        bool cut;
+        size_t got = mp3_stream_run(st, buf, have, end, false, cap, &pcm, &used, &audio, &cut, 0);
+        assert(pcm && used <= have && got <= cap && audio <= used);
+        /* All but its hold is used, unless cap stopped it; in pieces, never a sample cut. */
+        assert(end || have - used <= MP3_DECODE_BACKUP || got + 1200 > cap);
+        assert(!cut || st->junked);
+        all = (int16_t *)realloc(all, (n + got + 1) * sizeof(int16_t));
+        memcpy(all + n, pcm, got * sizeof(int16_t));
+        n += got;
+        free(pcm);
+        memmove(buf, buf + used, have - used);
+        have -= used;
+        if (skip && st->skip && !have) {
+            size_t k = st->skip < len - at ? st->skip : len - at;
+            at += k;
+            st->skip -= k;
+        }
+        if (st->junked) {
+            *junk = true;
+            break;
+        }
+        if (at == len && !have) break;
+        assert(!(at == len && !used && !got));   /* the end always makes progress */
+    }
+    free(st);
+    *out = all;
+    return n;
 }
 
 int main(int argc, char **argv) {
@@ -3815,8 +3998,68 @@ int main(int argc, char **argv) {
     got = mp3_decode_buf(mp3, len, big, &pcm, &cut, clock_us + 3000);
     assert(pcm && got < n && cut);
     free(pcm);
-    /* Out of memory, any of its four allocations: no buffer at all. */
-    for (fail_alloc = 1; fail_alloc <= 4; fail_alloc++) {
+    /* In pieces: the same samples as whole, wherever the cuts fall, the decoder's bit reservoir and the resampler
+     * carried across them: pieces of a byte to a segment, and segments topped up behind what a call held back. */
+    {
+        int16_t *got_pcm;
+        size_t given;
+        bool junk;
+        static const size_t pieces[] = {1, 2, 7, 100, 417, 1000, 4616, 4617, 5000, 8192, 16384, 65536};
+        for (size_t i = 0; i < sizeof(pieces) / sizeof(pieces[0]); i++) {
+            got = stream(mp3, len, pieces[i], false, big, false, &got_pcm, &given, &junk);
+            assert(got == n && !junk && !memcmp(got_pcm, all, n * sizeof(int16_t)));
+            free(got_pcm);
+        }
+        /* Segments, each decode stopping before a frame past its cap (6 s, or much less): the rest goes first in
+         * the next, nothing lost or cut. */
+        static const size_t caps_each[] = {MIC_RATE * 6, 2000, 1200};
+        static const size_t segments[] = {8192, 16384, 65536};
+        for (size_t c = 0; c < sizeof(caps_each) / sizeof(caps_each[0]); c++) {
+            for (size_t i = 0; i < sizeof(segments) / sizeof(segments[0]); i++) {
+                got = stream(mp3, len, segments[i], true, caps_each[c], false, &got_pcm, &given, &junk);
+                assert(got == n && !junk && !memcmp(got_pcm, all, n * sizeof(int16_t)));
+                free(got_pcm);
+            }
+        }
+        /* Twelve files joined, each behind a 6 KB tag, in 4 KB pieces: every tag spans pieces and is skipped by its
+         * size, fed or skipped by the caller (who then never gives the decoder most of it). */
+        size_t plain = join(joined, mp3, len, 12, 0, 0);
+        int16_t *ref;
+        bool ref_cut;
+        size_t want = mp3_decode_buf(joined, plain, room, &ref, &ref_cut);
+        size_t tagged = join(joined, mp3, len, 12, 6 * 1024, 0);
+        for (int skip = 0; skip <= 1; skip++) {
+            got = stream(joined, tagged, 4096, false, room, skip, &got_pcm, &given, &junk);
+            assert(got == want && !junk && !memcmp(got_pcm, ref, want * sizeof(int16_t)));
+            assert(skip ? given < tagged : given == tagged);
+            free(got_pcm);
+        }
+        free(ref);
+        /* A 40 KB cover-art tag in 16 KB segments: past the first, the caller skips it, and every sample comes. */
+        const size_t art = 40 * 1024;
+        memcpy(padded, mp3, 10);
+        padded[6] = (uint8_t)(((art - 10) >> 21) & 0x7f);
+        padded[7] = (uint8_t)(((art - 10) >> 14) & 0x7f);
+        padded[8] = (uint8_t)(((art - 10) >> 7) & 0x7f);
+        padded[9] = (uint8_t)((art - 10) & 0x7f);
+        memcpy(padded + 10, mp3 + 10, 35);
+        memset(padded + 45, 0, art - 45);
+        memcpy(padded + art, mp3 + 45, len - 45);
+        for (int skip = 0; skip <= 1; skip++) {
+            got = stream(padded, art + len - 45, 16384, true, MIC_RATE * 6, skip, &got_pcm, &given, &junk);
+            assert(got == n && !junk && !memcmp(got_pcm, all, n * sizeof(int16_t)));
+            assert(skip ? given <= len - 45 + 2 * 16384 : given == art + len - 45);
+            free(got_pcm);
+        }
+        /* 512 KB of near-headers in 16 KB segments: what's searched without a frame counts across them, so it
+         * stops as not MP3 after MP3_DECODE_JUNK_MAX, not at the end. */
+        assert(read_file(argv[3], near, sizeof(near)) == sizeof(near));
+        got = stream(near, sizeof(near), 16384, true, MIC_RATE * 6, false, &got_pcm, &given, &junk);
+        assert(!got && junk && given <= MP3_DECODE_JUNK_MAX + 2 * 16384);
+        free(got_pcm);
+    }
+    /* Out of memory, either of its two allocations (its state, its output): no buffer at all. */
+    for (fail_alloc = 1; fail_alloc <= 2; fail_alloc++) {
         allocs = 0;
         got = mp3_decode_buf(mp3, len, big, &pcm, &cut);
         assert(!pcm && !got);

@@ -80,6 +80,12 @@ esp_err_t muse_pmu_read_power_gauged(muse_power_t *out);
  * board's muse_board_t.early_power. */
 esp_err_t muse_pmu_early(i2c_master_bus_handle_t bus, muse_cd_reading_t *out);
 
+#if CONFIG_MUSE_PMU_EARLY_BOARD
+/* The board's own step in muse_pmu_early(), defined in its board file: once per boot, at the first attach, after
+ * the battery reading is on and before the first reading. dev is the AXP2101 as muse_pmu_early() attached it. */
+void muse_pmu_early_board(i2c_master_dev_handle_t dev);
+#endif
+
 /* Soft power-off: the AXP2101 cuts every rail. PWR turns the board back on. */
 esp_err_t muse_pmu_power_off(void);
 /* The same for a low battery, only if it's still low where it cuts: on
