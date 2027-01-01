@@ -54,6 +54,13 @@ AtomS3's 8 MB flash and has no PSRAM; replies are shown as text on its display.
 Choose **M5Stack AtomS3 + Atomic Voice Base (experimental)** in the board list
 to flash it from Chrome or Edge.
 
+## Temporary firmware download failures
+
+A failed network request or HTTP 5xx response for an install's firmware part
+gets two more attempts, after one and two seconds. Each attempt uses the
+same content-named URL. Missing parts (404) stop the install. No serial
+command, erase or write is retried.
+
 ## The SDK token
 
 The site's builds have no SDK token, and a gadget needs one to pair. After
@@ -97,7 +104,10 @@ warnings. Keep USB connected. This may take several minutes. An unknown
 capacity, a failed read or a mismatch stops the install. A retry from the
 same dialog after a failed erase or write keeps that backup and takes no
 other. Keep your original backup if a later write fails. The file contains
-raw bytes, with no browser restore or portability guarantee. No backup data
+raw bytes, with no browser restore or portability guarantee. The installer also compares
+each block's 16-byte stub checksum across both reads. This detects a
+disagreement between passes. It cannot identify a consistently incorrect
+address mapping. No backup data
 is uploaded.
 
 ## Updates say what happened

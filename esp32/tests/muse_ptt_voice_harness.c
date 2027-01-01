@@ -210,6 +210,8 @@ void *heap_caps_realloc(void *p, size_t n, unsigned caps) { (void)caps; return r
 static int pokes;
 static int64_t poked_us, idle_clock_at_idle = -1;
 static void (*on_mode)(void);   /* at each face the voice task sets */
+static char caption_at_idle[400];   /* the caption up as the mode became IDLE (scenario 142) */
+static void note_caption_at_idle(void);
 void muse_state_set_mode(muse_mode_t m) {
     mode=m; ++mode_sets;
     if(on_mode) on_mode();
@@ -238,6 +240,9 @@ void muse_state_set_caption(const char *fmt,...) {
 uint32_t muse_state_set_caption_owned(const char *fmt,...) {
     va_list ap; va_start(ap,fmt); vsnprintf(caption,sizeof(caption),fmt,ap); va_end(ap);
     return 1;
+}
+static void note_caption_at_idle(void) {
+    if (mode==MUSE_MODE_IDLE) snprintf(caption_at_idle,sizeof(caption_at_idle),"%s",caption);
 }
 static uint32_t hint_ms;
 void muse_state_set_hint(const char *text) { snprintf(caption,sizeof(caption),"%s",text); }
@@ -422,6 +427,10 @@ muse_chat_ev_t muse_chat_turn_event(char *p,size_t n) {
     return ev;
 }
 bool muse_chat_turn_caption(size_t x,char *p,size_t n) { (void)x;(void)p;(void)n;return false; }
+bool muse_chat_has_tts(void) { return false; }
+uint32_t muse_chat_reader_key(int message) { (void)message; return 0; }
+float muse_chat_reader_shown(size_t played,int message) { (void)played; (void)message; return 0; }
+void muse_state_set_reader(muse_reader_t reader) { (void)reader; }
 float muse_turn_progress(size_t played,int *message) {
     (void)played;
     if (!ring_script) { *message=-1; return 0; }
@@ -3309,20 +3318,27 @@ int main(int argc,char **argv) {
             {MUSE_CHAT_EV_DONE, "REPLY INCOMPLETE"},
             {MUSE_CHAT_EV_ERROR, "NO REPLY FROM MUSE"},
         };
+        /* And the screen, on the other core, never sees IDLE beside the reply's
+         * last page: the new caption is up first (the reading view's hold). */
+        on_mode=note_caption_at_idle;
         for (size_t i=0; i<sizeof(ways)/sizeof(ways[0]); i++) {
             chat_end=ways[i].ev; chat_end_text=ways[i].text;
             idle_clock_at_idle=-1;
+            snprintf(caption_at_idle,sizeof(caption_at_idle),"(not idle)");
             bool done_delivered;
             assert(!chat_reply(&done_delivered, "Sending voice note", true));
             assert(done_delivered==(ways[i].ev==MUSE_CHAT_EV_DONE));
             if (!ways[i].text[0]) {
                 /* A finished reply stays THINKING; voice_task then goes idle. */
                 assert(mode==MUSE_MODE_THINKING && idle_clock_at_idle==-1);
+                muse_state_set_caption("%s", "The reply's last page");
                 go_idle("");
             }
             assert(mode==MUSE_MODE_IDLE && idle_clock_at_idle==0);
             assert(!strcmp(caption, ways[i].text));
+            assert(!strcmp(caption_at_idle, ways[i].text));
         }
+        on_mode=NULL;
         return 0;
     }
     if (scenario>=143 && scenario<=147) {

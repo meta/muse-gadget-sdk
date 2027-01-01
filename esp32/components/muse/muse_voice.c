@@ -1461,6 +1461,13 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
                 *delivered = true;
                 if (!speaking && !replied) {
                     muse_state_set_caption("Note sent, waiting for Muse");
+                    bool waiting = true;
+#if CONFIG_MUSE_VOICE_SESSION
+                    /* Until its first message plays: text streamed before then
+                     * must not swap the reading layout for the caption's. */
+                    waiting = !muse_chat_has_tts();
+#endif
+                    muse_state_set_reader((muse_reader_t){ .waiting = waiting });
                 }
                 break;
             case MUSE_CHAT_EV_REPLY:
@@ -1475,6 +1482,10 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
                 }
 #endif
                 replied = *delivered = true;
+#if !CONFIG_MUSE_VOICE_SESSION
+                /* Link pages by time and never produces audio frames. */
+                muse_state_set_reader((muse_reader_t){ .text_only = text[0] != 0 });
+#endif
                 /* Once speech starts, the caption follows it. The event only
                  * has room for the page's start; the page itself comes below.
                  * An empty one is the reply taken back (emptied on purpose):
@@ -1503,6 +1514,7 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
         if (got_event(MUSE_PTT_DOWN)) {
             ESP_LOGI(TAG, "reply interrupted");
             atomic_store(&s_reply_waiting, false);
+            muse_state_set_reader((muse_reader_t){0});
             muse_chat_turn_cancel();
             muse_state_set_progress(0);
             muse_state_set_level(0);
@@ -1514,6 +1526,7 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
                                                        * voice loop starts it), once any note is with Muse */
             ESP_LOGI(TAG, "reply interrupted by a call");
             atomic_store(&s_reply_waiting, false);
+            muse_state_set_reader((muse_reader_t){0});
             muse_chat_turn_cancel();
             muse_state_set_progress(0);
             muse_state_set_level(0);
@@ -1530,8 +1543,6 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
                 ESP_LOGI(TAG, "reply audio after %.2fs", (esp_timer_get_time() - t0) / 1e6);
             }
             muse_state_set_level(muse_audio_level(buf, n));
-            muse_audio_write(buf, n);
-            last_audio_us = esp_timer_get_time();
             played += n;
         } else if (done) {
             atomic_store(&s_reply_waiting, true);
@@ -1550,6 +1561,14 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
             /* The reply's progress ring (#334). */
             int message;
             float next = muse_turn_progress(played, &message);
+#if CONFIG_MUSE_VOICE_SESSION
+            /* The decoder can already be several messages ahead. A real
+             * voice can also start with silence, so never infer this from level. */
+            uint32_t key = muse_chat_reader_key(message);
+            muse_state_set_reader((muse_reader_t){ .key = key, .progress = next,
+                                                   .shown = muse_chat_reader_shown(played, message),
+                                                   .text_only = key != 0 });
+#endif
             if (message != progress_message) {
                 progress_message = message;
                 progress_logged = -1;
@@ -1566,6 +1585,11 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
                 ESP_LOGI(TAG, "reply progress: message %d, %d%% (PCM cursor %.2fs)",
                          message, percent, (double)played / MUSE_AUDIO_RATE);
             }
+        }
+        if (n) {
+            /* Publish presentation before the potentially blocking speaker write. */
+            muse_audio_write(buf, n);
+            last_audio_us = esp_timer_get_time();
         }
         /* The page being said, or before the speech the reply's opening page. */
         if ((speaking || replied) && muse_chat_turn_caption(played, page, sizeof(page))) {
@@ -1588,6 +1612,11 @@ static bool chat_reply(bool *delivered, const char *opening, bool note)
     }
     if (!played) {
         /* No speech (TTS unavailable): leave the reply text up for a moment. */
+#if CONFIG_MUSE_VOICE_SESSION
+        muse_state_set_reader((muse_reader_t){0});   /* the wait for a message to play ends with the turn */
+#else
+        if (!replied) muse_state_set_reader((muse_reader_t){0});
+#endif
         vTaskDelay(pdMS_TO_TICKS(2500));
     } else {
         /* Keep the final caption and full ring visible long enough to register.
@@ -1649,9 +1678,10 @@ static void go_idle_for(const char *caption, uint32_t hint_ms)
 {
     muse_state_poke();   /* the reading clock starts when the turn ends, not at the press (#286) */
     muse_state_set_progress(0);
-    set_mode(MUSE_MODE_IDLE);
+    /* The caption first: the UI, on the other core, never sees idle beside the reply's last page. */
     if (hint_ms) muse_state_set_hint_for(caption, hint_ms);
     else (void)muse_state_set_caption_owned("%s", caption);   /* a turn's outcome: research never covers it */
+    set_mode(MUSE_MODE_IDLE);
     s_fail_caption = false;   /* a newer caption replaces a failed turn's */
 }
 

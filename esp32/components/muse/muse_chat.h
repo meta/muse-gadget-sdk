@@ -206,6 +206,18 @@ bool muse_chat_turn_caption(size_t played, char *out, size_t cap);
  * Link-only builds return 0 and -1 (their paging is unchanged). */
 float muse_turn_progress(size_t played, int *message);
 
+/* Voice session only. Playback may trail the decoder by several messages. */
+bool muse_chat_has_tts(void);
+/* Use the playback index from muse_turn_progress. A key identifies one
+ * completed caption, including when the same message is restored. */
+uint32_t muse_chat_reader_key(int message);
+/* How much of that message's text has had its reading time, 0..1. Unlike
+ * muse_turn_progress it reaches 1 before the message's closing hold, which a
+ * queued message can follow directly. Voice task only. */
+float muse_chat_reader_shown(size_t played, int message);
+/* UI task. Pass NULL for out to check a previously copied preview. */
+bool muse_chat_reader_copy(uint32_t key, char *out, size_t cap, bool *shortened);
+
 /*
  * For a caption font whose letters differ in width: pages also wrap each line
  * to width_px, measuring it with glyph_px (a glyph's advance in pixels,

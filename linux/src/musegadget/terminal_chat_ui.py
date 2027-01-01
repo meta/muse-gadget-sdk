@@ -352,7 +352,10 @@ class TerminalDisplay:
             elif key in (curses.KEY_PPAGE, curses.KEY_NPAGE):
                 step = max(1, self.transcript_height)
                 self.scroll = max(0, self.scroll + (step if key == curses.KEY_PPAGE else -step))
-            elif isinstance(key, str) and key.isprintable():
+            elif isinstance(key, str) and (
+                key.isprintable() or unicodedata.category(key) == "Zs"
+            ):
+                # isprintable() excludes every space separator except ASCII space.
                 if len(self.draft.encode("utf-8")) + len(key.encode("utf-8")) >= limit:
                     self.status("Message exceeds 64 KiB; shorten it before sending")
                     continue

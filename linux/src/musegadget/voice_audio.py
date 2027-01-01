@@ -296,6 +296,7 @@ class LiveAudio:
         if sys.byteorder != "little":
             raise RuntimeError("live audio requires a little-endian host")
         self._capture = deque(maxlen=8)
+        self._capture_sequence = self._capture_skipped = 0
         self._playback = deque()
         self._playback_bytes = 0
         self.queue_bytes = _playback_queue_bytes()
@@ -364,7 +365,10 @@ class LiveAudio:
         # A bounded deque evicts the oldest frame in the same operation.
         # A separate full check and eviction can drop a second frame if
         # frames() has already made room in between.
-        self._capture.append(data)
+        # A sequence on the buffered frame lets the reader count gaps without
+        # a racy queue-full check or a lock in the audio callback.
+        self._capture_sequence += 1
+        self._capture.append((self._capture_sequence, data))
 
     def _playback_callback(self, outdata, frames, timing, status) -> None:
         if status and status.output_underflow:
@@ -413,14 +417,18 @@ class LiveAudio:
     async def frames(self):
         # Admission can take seconds: do not replay pre-call capture.
         self._capture.clear()
+        previous = None
         while True:
             if not self._input_stream.active or not self._output_stream.active:
                 raise OSError("audio device stopped")
             try:
-                frame = self._capture.popleft()
+                sequence, frame = self._capture.popleft()
             except IndexError:
                 await asyncio.sleep(0.01)
             else:
+                if previous is not None:
+                    self._capture_skipped += sequence - previous - 1
+                previous = sequence
                 yield frame
 
     @property
@@ -466,3 +474,6 @@ class LiveAudio:
         if self._input_overflows or self._output_underflows:
             log.warning("PortAudio reported %d input overflows, %d output underflows",
                         self._input_overflows, self._output_underflows)
+        if self._capture_skipped:
+            log.warning("Live microphone capture queue skipped %d buffers between reads",
+                        self._capture_skipped)

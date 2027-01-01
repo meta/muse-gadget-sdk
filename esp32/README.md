@@ -454,6 +454,16 @@ and board-owned matrices; no core rename is needed. The shared host CLI is
 firmware-reported board name, with `--device` as an override and Watcher as the
 legacy-only fallback.
 
+### AXP2101 charger diagnostics
+
+On boards using `muse_pmu_init`, enable `CONFIG_MUSE_AXP2101_CHARGER_LOG` for a
+read-only charger snapshot at initialization. The line includes the charge
+phase, raw status and registers 0x62, 0x63, 0x64 and 0x67 (timer). A target of
+0 or a limit of -1 means a reserved code. The current values are programmed
+limits. The termination flag determines whether the threshold is enabled.
+Timer bits describe the configured timing policy. See the [register
+tables](https://files.waveshare.com/wiki/common/X-power-AXP2101_SWcharge_V1.0.pdf#page=38).
+
 ## Hack and extend it
 
 Every board's settings live in a small `devices/sdkconfig.<board>` file loaded
@@ -688,10 +698,30 @@ enable live voice calls, and is off by default for every board. It isn't
 available on the SenseCAP Watcher (a short wheel click sleeps) or on
 e-paper boards with the FreeInk UI.
 
+### Reading text-only replies
+
+When a voice note gets a text-only reply, Muse stays still while the text
+advances at reading pace. Spoken replies and live calls keep their usual
+captions. Compact screens keep their caption strip or full-screen pages.
+Link devices continue to page by time.
+
+On touch screens with a dedicated reading area, a voice session can preview
+up to 1,023 UTF-8 bytes per message in a 1 KiB PSRAM buffer. With no speech
+provider, three dots pulse until the first message has arrived in full. Muse
+moves up as its first words appear. Short phrases rise and fade in, and the oldest
+line dims as it scrolls away. Touching the text restores full contrast. Scroll
+up to reread earlier lines and return to the bottom to follow along again.
+The last message stays on Main for 12 seconds after the reply ends or your
+last touch. Tap the text to dismiss it or start another note at any time.
+The text stays clear of an on-screen microphone, such as the EchoEar-2ST's.
+If space or memory is tight, the usual pages remain available.
+
 ### Latest reply on the Waveshare 1.75C
 
-With `CONFIG_MUSE_LATEST_REPLY` (on by default for the 1.75C), swipe right
-from Main to reread the latest answer received by the gadget. Scroll vertically;
+`CONFIG_MUSE_LATEST_REPLY` (on by default for the 1.75C) adds a separate
+history page. The inline reader works with this option off too.
+
+Swipe right from Main to reread the latest answer received by the gadget. Scroll vertically;
 swipe left to return. The same three bottom dots indicate Latest reply, Main,
 and Settings on all three screens. The reader uses the main screen's pixel
 caption font. While reading, a floating

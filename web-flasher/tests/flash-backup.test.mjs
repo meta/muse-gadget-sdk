@@ -105,3 +105,20 @@ test("stop on short USB frames, changed file, unsupported size or disconnected d
   await assert.rejects(lost.run(() => { if (lost.reads.length > 1) throw Error("gone"); }), /gone/);
   assert.equal(lost.parts.length, 0);
 });
+
+test("a changed 16-byte stub checksum fails even when both payloads agree", async () => {
+  for (const badRead of [0, 3, 4, 7, -1]) {
+    const { loader, run } = fake();
+    const read = loader.transport.read;
+    const shared = new Uint8Array(16);
+    let count = 0;
+    loader.transport.read = async () => {
+      await read();
+      shared.fill(count % 4);
+      if (badRead === count++) shared[15] ^= 1;
+      return shared;
+    };
+    if (badRead === -1) assert.equal(await run(), "backup.bin");
+    else await assert.rejects(run(), /checksum differs/);
+  }
+});

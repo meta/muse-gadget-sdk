@@ -152,8 +152,17 @@ def test_capture_prefers_native_24k(monkeypatch):
         assert audio._input_stream.calls == ["start"]
         pcm = struct.pack("<hhhh", 32767, -32768, 1000, -1000) * 240
         output = bytearray(FRAME_BYTES)
-        audio._input_stream.options["callback"](pcm, output, 960, None, None)
-        assert audio._capture.popleft() == pcm
+
+        async def scenario():
+            frames = audio.frames()
+            try:
+                asyncio.get_running_loop().call_soon(
+                    audio._input_stream.options["callback"], pcm, output, 960, None, None)
+                assert await frames.__anext__() == pcm
+            finally:
+                await frames.aclose()
+
+        asyncio.run(asyncio.wait_for(scenario(), 5))
         assert output == b"\0" * FRAME_BYTES
     finally:
         audio.close()
@@ -185,6 +194,54 @@ def test_live_capture_retains_the_newest_eight_frames(monkeypatch, read_first):
         asyncio.run(asyncio.wait_for(scenario(), 5))
     finally:
         audio.close()
+
+
+@pytest.mark.parametrize("input_rate", [24000, 48000])
+@pytest.mark.parametrize("burst", [8, 12])
+def test_capture_queue_gaps_are_reported_without_device_overflow(
+    monkeypatch, caplog, input_rate, burst
+):
+    audio = open_audio(monkeypatch, (input_rate,), (24000,))
+
+    def capture(index):
+        pcm = struct.pack("<h", index * 100) * (input_rate // 25)
+        audio._capture_callback(pcm, input_rate // 25, None, None)
+
+    def capture_range(start, stop):
+        for index in range(start, stop):
+            capture(index)
+
+    async def scenario():
+        # Capture before starting each iterator is deliberately cleared.
+        for _ in range(2):
+            for index in range(15):
+                capture(index)
+            frames = audio.frames()
+            try:
+                asyncio.get_running_loop().call_soon(capture, 20)
+                assert len(await frames.__anext__()) == FRAME_BYTES
+                # Simulate the producer continuing while the reader stalls.
+                await asyncio.to_thread(capture_range, 21, 21 + burst)
+                for index in range(21 + burst - 8, 21 + burst):
+                    frame = await frames.__anext__()
+                    assert len(frame) == FRAME_BYTES
+                    assert struct.unpack_from("<h", frame, FRAME_BYTES - 2)[0] == index * 100
+                # Unread shutdown backlog is not a gap between reads.
+                for index in range(35, 50):
+                    capture(index)
+                assert not caplog.records
+            finally:
+                await frames.aclose()
+
+    try:
+        asyncio.run(asyncio.wait_for(scenario(), 5))
+    finally:
+        audio.close()
+    if burst > 8:
+        assert caplog.messages == [
+            f"Live microphone capture queue skipped {2 * (burst - 8)} buffers between reads"]
+    else:
+        assert not caplog.records
 
 
 def test_live_capture_does_not_evict_twice_when_reader_makes_room(monkeypatch):
@@ -255,11 +312,20 @@ def test_capture_rejects_microphone_without_24k_or_48k(monkeypatch):
 
 def test_resampled_capture_yields_24k_frames(resampled_audio):
     tone = struct.pack("<h", 1000) * 1920
-    for _ in range(2):
-        resampled_audio._input_stream.options["callback"](tone, 1920, None, None)
-    resampled_audio._capture.popleft()
-    frame = resampled_audio._capture.popleft()
-    assert frame == struct.pack("<h", 1000) * 960  # unity DC gain once settled
+
+    async def scenario():
+        frames = resampled_audio.frames()
+        try:
+            callback = resampled_audio._input_stream.options["callback"]
+            for _ in range(2):
+                asyncio.get_running_loop().call_soon(callback, tone, 1920, None, None)
+            await frames.__anext__()
+            frame = await frames.__anext__()
+            assert frame == struct.pack("<h", 1000) * 960  # unity DC gain once settled
+        finally:
+            await frames.aclose()
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
 
 
 def test_decimator_ignores_chunk_boundaries():

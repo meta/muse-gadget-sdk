@@ -97,6 +97,9 @@ const char *muse_text_showable(const char *text, char *buf, size_t cap);
  */
 size_t muse_text_strip_markdown(char *s, uint64_t wrapped);
 
+/* Format a display copy, marking truncated replies at a UTF-8 boundary. */
+void muse_text_prepare_reply(char *text, size_t cap, bool shortened);
+
 /*
  * Captions in sentence case. A caption written all in
  * capitals ("CALL ENDED", "CAN'T REACH MUSE") becomes "Call ended", "Can't

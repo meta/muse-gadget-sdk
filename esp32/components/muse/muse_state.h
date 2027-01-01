@@ -67,6 +67,18 @@ typedef struct {
 
 void muse_state_init(void);
 
+/* A voice note's presentation is separate from the audio pipeline's mode.
+ * A missing preview key leaves the paged caption in charge even for text. */
+typedef struct {
+    uint32_t key;
+    float progress;   /* 1: the message and its closing hold have played */
+    float shown;      /* the share of its text that has had its reading time */
+    bool waiting;
+    bool text_only;
+} muse_reader_t;
+void muse_state_set_reader(muse_reader_t reader);
+muse_reader_t muse_state_reader(void);
+
 void muse_state_set_mode(muse_mode_t mode);
 muse_mode_t muse_state_mode(float *secs_in_mode);
 

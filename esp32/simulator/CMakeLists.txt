@@ -506,7 +506,8 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         target_link_options(muse_avatar_motion_ui_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_avatar_motion_ui COMMAND muse_avatar_motion_ui_test)
-    set_tests_properties(muse_avatar_motion_ui PROPERTIES
+    add_test(NAME muse_avatar_motion_ui_compact COMMAND muse_avatar_motion_ui_test compact)
+    set_tests_properties(muse_avatar_motion_ui muse_avatar_motion_ui_compact PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
 
     foreach(panel IN ITEMS 18 175C)
@@ -603,6 +604,36 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     set_tests_properties(muse_caption_layout PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
+    add_executable(muse_reader_test tests/reader_harness.c ${caption_sources})
+    target_include_directories(muse_reader_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_reader_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_reader_test PRIVATE ${caption_compile_options})
+    target_compile_definitions(muse_reader_test PRIVATE TEST_READER=1)
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_reader_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    # Width, height, round, touch, and "mic" for talk only through an on-screen mic below the text (the
+    # EchoEar-2ST's, with the face below). No Latest Reply tile on any of these.
+    add_test(NAME muse_reader_w175 COMMAND muse_reader_test 466 466 1 1)
+    add_test(NAME muse_reader_185b COMMAND muse_reader_test 360 360 1 1)
+    add_test(NAME muse_reader_35c COMMAND muse_reader_test 480 320 0 1)
+    add_test(NAME muse_reader_large COMMAND muse_reader_test 480 800 0 1)
+    add_test(NAME muse_reader_keys COMMAND muse_reader_test 360 360 1 0)
+    add_test(NAME muse_reader_long COMMAND muse_reader_test 172 640 0 0)
+    # The Wi-Fi image's face (no BLE home): the web flasher's W175, and the EchoEar-2ST's mic.
+    add_executable(muse_reader_face_test tests/reader_harness.c ${caption_sources})
+    target_include_directories(muse_reader_face_test PRIVATE ${caption_includes})
+    target_link_libraries(muse_reader_face_test PRIVATE ${caption_libraries})
+    target_compile_options(muse_reader_face_test PRIVATE ${caption_compile_options})
+    target_compile_definitions(muse_reader_face_test PRIVATE TEST_READER=1 TEST_READER_FACE=1)
+    if(MUSE_SIM_SANITIZERS)
+        target_link_options(muse_reader_face_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    endif()
+    add_test(NAME muse_reader_face_w175 COMMAND muse_reader_face_test 466 466 1 1)
+    add_test(NAME muse_reader_face_echoear COMMAND muse_reader_face_test 360 360 1 1 mic)
+    set_tests_properties(muse_reader_w175 muse_reader_185b muse_reader_35c muse_reader_large
+                         muse_reader_keys muse_reader_long muse_reader_face_w175 muse_reader_face_echoear PROPERTIES
+        ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     add_executable(muse_latest_reply_test tests/latest_reply_harness.c ${caption_sources}
         "${MUSE_COMPONENT_DIR}/muse_review.c"
         "${MUSE_COMPONENT_DIR}/muse_chat_text.c")
@@ -614,7 +645,8 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
         target_link_options(muse_latest_reply_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     endif()
     add_test(NAME muse_latest_reply COMMAND muse_latest_reply_test)
-    set_tests_properties(muse_latest_reply PROPERTIES
+    add_test(NAME muse_latest_reply_s3_18 COMMAND muse_latest_reply_test s3-18)
+    set_tests_properties(muse_latest_reply muse_latest_reply_s3_18 PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy" TIMEOUT 30)
     # CJK beside the screen language's letters on reply pages and the home's state line: a Brazilian Portuguese
     # build with Unifont's CJK, Vietnamese ones with Noto Sans SC's and TC's, and a Portuguese ESP-Mosaico one with its 24 px Korean

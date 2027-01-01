@@ -58,6 +58,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <strings.h>
 
@@ -427,7 +428,6 @@ static size_t whole_chars(const char *s, size_t n);
  * belongs to one dictation (its turn's gen), and only that one's lines change it: muse_dictate_begin() hands it to the
  * new dictation and muse_chat_forget() to none, at once, so a line already on its way from the last dictation (or
  * account) is dropped. Never logged. */
-#include <mutex>
 static std::mutex s_dict_lock;
 static uint32_t s_dict_owner;   /* the dictation's gen; 0: none */
 static uint32_t s_dict_n;       /* transcripts published (the number readers see) */
@@ -1699,6 +1699,29 @@ static void turn_done(bool complete)
     turn_finish();
 }
 
+/* Published reader slots refer only to finalized messages. The session
+ * invalidates a slot before clearing or reusing its bytes. The UI owns its
+ * copy and never retains a pointer into the turn after releasing the lock. */
+static std::mutex s_reader_lock;
+static uint32_t s_reader_keys[MAX_MSGS];
+
+static void clear_reader_keys()
+{
+    std::lock_guard<std::mutex> lock(s_reader_lock);
+    memset(s_reader_keys, 0, sizeof(s_reader_keys));
+}
+
+static void set_reader_slot(int i, bool paced)
+{
+    static uint32_t next;
+    std::lock_guard<std::mutex> lock(s_reader_lock);
+    if (paced) {
+        next++;
+        if (!next) next++;  /* zero means spoken or withdrawn */
+    }
+    s_reader_keys[i] = paced ? next : 0;
+}
+
 /* Ends any turn in progress and starts a fresh one. False if Hatch can't be reached. */
 static bool turn_start(uint32_t gen, bool text
 #if CONFIG_MUSE_BOARD_WXM_WG1200
@@ -1718,6 +1741,7 @@ static bool turn_start(uint32_t gen, bool text
     for (int i = 0; i < s_turn.nheld; i++) {
         cJSON_Delete(s_turn.held[i]);
     }
+    clear_reader_keys();
     s_turn = turn_t{};
     s_turn.chunk = chunk;
     s_turn.mp3 = mp3;
@@ -2637,6 +2661,9 @@ static void show_ui_reply_page(void)
             muse_state_set_mode(MUSE_MODE_SPEAKING);
         }
         if (strcmp(page, s_reply_shown) != 0) {
+            muse_reader_t reader{};
+            reader.text_only = true;
+            muse_state_set_reader(reader);
             strlcpy(s_reply_shown, page, sizeof(s_reply_shown));
             muse_state_set_caption("%s", page);
         }
@@ -2649,6 +2676,7 @@ static void show_ui_reply_page(void)
 static void forget_reply_text(int i)
 {
     msg_t &m = s_turn.msgs[i];
+    set_reader_slot(i, false);
     m.len = 0;
     m.tail[0] = '\0';
     m.marker_prefix = 0;
@@ -2661,7 +2689,7 @@ static void forget_reply_text(int i)
     }
     s_reply_shown[0] = '\0';
 #if CONFIG_MUSE_BOARD_WXM_WG1200
-    if (s_turn.ui_text) {
+    if (s_turn.ui_text && s_turn.phase != P_IDLE) {   /* a finished turn's page is already down */
         muse_state_set_caption("%s", "");
         show_ui_reply_page();   /* another message's page, if one has text */
         return;
@@ -2739,6 +2767,7 @@ static void message_done(int i, const char *final_text, bool row = false)
                 /* Still in its old pacing slot: a fresh one for this text, from now. */
                 size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
                 m.pcm_start = s_turn.pcm_out;
+                set_reader_slot(i, true);
                 m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
             }
         }
@@ -3249,6 +3278,12 @@ static void on_event(cJSON *line)
         final_text = nullptr;   /* it may have been owned */
         if (emptied && (row || i < 0 || !s_turn.msgs[i].done)) {   /* after it's done, only its row says so */
             id_remember(s_withdrawn, &s_nwithdrawn, id);
+            /* The turn may have finished with its playback still queued: the
+             * voice task's caption and a completed preview both lose its text. */
+            if (row && s_turn.phase == P_IDLE) {
+                int held = find_msg(id);
+                if (held >= 0) forget_reply_text(held);
+            }
         } else if (row && given) {
             withdrawn_forget(id);   /* given text again */
         }
@@ -3437,6 +3472,35 @@ static bool has_reply_text(void)
 
 static std::atomic<const muse_tts_provider_t *> s_tts{nullptr};
 
+extern "C" bool muse_chat_has_tts(void) { return s_tts.load() != nullptr; }
+
+extern "C" uint32_t muse_chat_reader_key(int message)
+{
+    std::lock_guard<std::mutex> lock(s_reader_lock);
+    return message >= 0 && message < MAX_MSGS ? s_reader_keys[message] : 0;
+}
+
+extern "C" bool muse_chat_reader_copy(uint32_t key, char *out, size_t cap, bool *shortened)
+{
+    if (!key) return false;
+    std::lock_guard<std::mutex> lock(s_reader_lock);
+    for (int i = 0; i < MAX_MSGS; i++) {
+        if (s_reader_keys[i] != key) continue;
+        if (!s_turn.texts) return false;
+        const char *text = s_turn.texts + i * TEXT_MAX;
+        if (!text[0]) return false;
+        if (out && cap) {
+            size_t n = strnlen(text, cap - 1);
+            if (text[n]) n = whole_chars(text, n);
+            memcpy(out, text, n);
+            out[n] = '\0';
+            if (shortened) *shortened = s_turn.msgs[i].len > n;
+        }
+        return true;
+    }
+    return false;
+}
+
 extern "C" void muse_tts_set_provider(const muse_tts_provider_t *provider)
 {
     if (provider && (!provider->start || !provider->read || !provider->state || !provider->cancel)) {
@@ -3486,6 +3550,7 @@ static void pace_shown(msg_t &m, int i)
     size_t shown = s_turn.texts ? CAPTION_LEN(s_turn.texts + i * TEXT_MAX) : m.len;
     m.pcm_frames = (uint32_t)(shown * MIC_RATE / TEXT_CHARS_PER_S);
     s_turn.silent = true;
+    set_reader_slot(i, true);
 #if CONFIG_MUSE_BOARD_WXM_WG1200
     s_turn.pace_us = now_us();
 #endif
@@ -4680,6 +4745,7 @@ static void handle(const cmd_t &cmd)
         }
         break;
     case CMD_FORGET:
+        clear_reader_keys();
         muse_options_clear();
         if (s_turn.phase != P_IDLE) {
             turn_fail("SETTINGS CHANGED");
@@ -5428,6 +5494,17 @@ extern "C" float muse_turn_progress(size_t played, int *message)
     if (complete) return 1;
     float fraction = (float)elapsed / frames;
     return fraction < 0.99f ? fraction : 0.99f;
+}
+
+extern "C" float muse_chat_reader_shown(size_t played, int message)
+{
+    if (message < 0 || message >= s_turn.nmsgs) return 0;
+    const msg_t &m = s_turn.msgs[message];
+    size_t len = s_turn.texts ? CAPTION_LEN(s_turn.texts + message * TEXT_MAX) : m.len;
+    uint32_t frames = reply_frames(m, len);
+    if (played < m.pcm_start) return 0;
+    if (!frames || played - m.pcm_start >= frames) return 1;
+    return (float)(played - m.pcm_start) / frames;
 }
 
 extern "C" bool muse_chat_turn_caption(size_t played, char *out, size_t cap)

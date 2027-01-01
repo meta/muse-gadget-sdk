@@ -179,12 +179,24 @@ int main(int argc, char **argv)
         muse_text_to_caption(shown, sizeof(shown));
         fputs(shown, stdout);
 #endif
+    } else if (argc > 2 && !strcmp(argv[1], "reply")) {
+        /* A display copy of CAP bytes, as the inline reader's and Latest Reply's (muse_text_prepare_reply);
+         * "shortened" after CAP: the reply ran past what was copied. */
+        size_t cap = (size_t)atoi(argv[2]);
+        char *shown = calloc(1, cap);
+        if (!shown || !cap) {
+            return 2;
+        }
+        strlcpy(shown, in, cap);
+        muse_text_prepare_reply(shown, cap, argc > 3 && !strcmp(argv[3], "shortened"));
+        fputs(shown, stdout);
+        free(shown);
     } else if (argc > 1 && !strcmp(argv[1], "page")) {
         static char page[1 << 16];
         muse_chat_caption_at(in, 0, page, sizeof(page));
         printf("%s %s\n", muse_text_has_cjk(in) ? "cjk" : "latin", s_page_cjk ? "cjk" : "latin");
     } else {
-        fprintf(stderr, "usage: %s console|unescape|caption COLS|[latin-|emoji-]pages COLS PX LINES [CAP]|ascii|latin|emoji|markdown|page < input\n", argv[0]);
+        fprintf(stderr, "usage: %s console|unescape|caption COLS|[latin-|emoji-]pages COLS PX LINES [CAP]|ascii|latin|emoji|markdown|reply CAP [shortened]|page < input\n", argv[0]);
         return 2;
     }
     free(in);

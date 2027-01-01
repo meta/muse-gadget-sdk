@@ -34,8 +34,13 @@ static muse_avatar_image_t moving={.data={pixels,4,4},.revision=0x80000001,.rele
 static bool refreshing;
 static unsigned refresh_begins,refresh_acquires;
 void muse_avatar_motion_refresh(bool begin) { refresh_begins+=begin;refreshing=begin; }
+/* What the frame tick tells the clip decoder about swipes, and the clip asks it makes while one holds (each one
+ * asks nothing then: muse_avatar_motion_tick returns at once). */
+static bool swiping;
+static unsigned swiping_asks;
+void muse_avatar_motion_swiping(bool active) { swiping=active; }
 void muse_avatar_motion_tick(const muse_pose_t *pose) {
-    (void)pose;motion_ticks++;
+    (void)pose;motion_ticks++;swiping_asks+=swiping;
 }
 const muse_avatar_image_t *muse_avatar_motion_acquire(void) {
     refresh_acquires+=refreshing;
@@ -190,7 +195,45 @@ static void touch(int x,int y,bool pressed) {
     finger=(lv_point_t){x,y};down=pressed;sim_time_advance_us(20000);
     lv_indev_read(s_indev);lv_obj_update_layout(lv_screen_active());
 }
-int main(void) {
+/* A drag across the tiles a fifth of the way, held still, then let go: it snaps back. The clip decoder holds from
+ * the drag's first frame, though the frame tick stops short of the face from the first pixel off it, until the
+ * first frame with the face back and still, which asks for the clip again. */
+static void check_tile_swipe(int x,int y) {
+    frame_tick(NULL);
+    unsigned asked=motion_ticks;
+    assert(!swiping && lv_obj_get_scroll_x(s_tv)==lv_obj_get_x(s_face));
+    touch(x,y,true);
+    for(int i=1;i<=3;i++) {
+        touch(x-i*s_w/15,y,true);frame_tick(NULL);
+        assert(lv_obj_get_scroll_x(s_tv)!=lv_obj_get_x(s_face) && swiping && motion_ticks==asked);
+    }
+    for(int i=0;i<6;i++) {touch(x-s_w/5,y,true);frame_tick(NULL);assert(swiping && motion_ticks==asked);}
+    touch(x-s_w/5,y,false);
+    unsigned frames=0;
+    while(lv_obj_is_scrolling(s_tv) || lv_obj_get_scroll_x(s_tv)!=lv_obj_get_x(s_face)) {
+        assert(++frames<200);
+        frame_tick(NULL);assert(swiping && motion_ticks==asked);
+        sim_time_advance_us(16000);lv_anim_refr_now();lv_obj_update_layout(lv_screen_active());
+    }
+    assert(frames>1 && lv_tileview_get_tile_active(s_tv)==s_face);
+    frame_tick(NULL);assert(!swiping && motion_ticks==asked+1 && !swiping_asks);
+}
+/* A volume drag on a compact face: the face stays put and the frame tick goes on, telling the decoder before its
+ * clip ask, until the drag ends. */
+static void check_volume_swipe(void) {
+    muse_avatar_select(MUSE_AVATAR_PERSONAL);frame_tick(NULL);
+    assert(!s_home && s_volume_hint && s_avatar_visible && !swiping);
+    int x=s_w/2,y=s_h/2;
+    unsigned asked=motion_ticks;
+    touch(x,y,true);touch(x,y-80,true);assert(muse_ui_volume_swiping());
+    frame_tick(NULL);
+    assert(swiping && swiping_asks==1 && motion_ticks==asked+1 && lv_obj_get_scroll_x(s_tv)==lv_obj_get_x(s_face));
+    touch(x,y-80,false);assert(!muse_ui_volume_swiping());
+    frame_tick(NULL);assert(!swiping && swiping_asks==1 && motion_ticks==asked+2);
+    muse_avatar_select(MUSE_AVATAR_BUILTIN);frame_tick(NULL);
+}
+int main(int argc,char **argv) {
+    bool compact=argc>1 && !strcmp(argv[1],"compact");   /* a 240 px face, with the swipe volume */
     sim_time_reset(); sim_services_reset(); lv_init(); muse_state_init();
 #ifdef TEST_AVATAR_RING
     muse_board_t board=*sim_board_get();
@@ -200,13 +243,22 @@ int main(void) {
     board.width=368;board.height=448;board.round=false;board.no_ring=false;board.diagonal_in=1.8f;   /* whatever MUSE_SIM_BOARD */
 #endif
     muse_board=&board;
+    assert(!compact);
 #else
-    muse_board=sim_board_get();
+    muse_board_t board=*sim_board_get();
+    if(compact) board.width=board.height=240;
+    muse_board=&board;
 #endif
     assert(muse_ui_start()==ESP_OK);
     muse_state_set_asleep(false); muse_state_set_mode(MUSE_MODE_IDLE);
     lv_indev_set_read_cb(s_indev,read_touch);lv_obj_update_layout(lv_screen_active());
     frame_tick(NULL); assert(!s_avatar_visible && !refs);
+    if(compact) {
+        check_volume_swipe();
+        lv_deinit();assert(!refs);
+        puts("avatar UI (compact face): a volume drag holds the clip decoder passed");
+        return 0;
+    }
 #ifdef TEST_AVATAR_RING
     check_ring_mask_follows_the_renderer();
     if (board.round) {
@@ -262,9 +314,10 @@ int main(void) {
     muse_avatar_select(MUSE_AVATAR_PERSONAL);frame_tick(NULL);
     unsigned before=motion_ticks;
     muse_ui_bench_page(true);frame_tick(NULL);
-    assert(motion_ticks==before); /* Settings never requests a home frame. */
-    muse_ui_bench_page(false);frame_tick(NULL);assert(motion_ticks>before);
+    assert(motion_ticks==before && swiping); /* Settings never requests a home frame, and holds the decoder. */
+    muse_ui_bench_page(false);frame_tick(NULL);assert(motion_ticks>before && !swiping && !swiping_asks);
     int x=s_w/2,y=s_h/2;
+    check_tile_swipe(x,y);
     touch(x,y,true);touch(x,y,false);assert(muse_state_happiness()>0);
     frame_tick(NULL);sim_time_advance_us(180000);frame_tick(NULL);
     assert(s_avatar_visible && s_avatar_revision==moving.revision && !refs);
@@ -290,5 +343,5 @@ int main(void) {
         assert(s_avatar_visible==(i%2!=0) && !refs);
     }
     lv_deinit();assert(!refs);
-    puts("avatar UI: default, runtime switch, pinned strip lifetime, touch/pet, volume, voice states, sleep/wake passed");
+    puts("avatar UI: default, runtime switch, pinned strip lifetime, tile swipe, touch/pet, volume, voice states, sleep/wake passed");
 }

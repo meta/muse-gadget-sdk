@@ -100,6 +100,23 @@ bool muse_state_own_turn(void)
     return s_own_turn;
 }
 
+static muse_reader_t s_reader;
+
+void muse_state_set_reader(muse_reader_t reader)
+{
+    portENTER_CRITICAL(&s_lock);
+    s_reader = reader;
+    portEXIT_CRITICAL(&s_lock);
+}
+
+muse_reader_t muse_state_reader(void)
+{
+    portENTER_CRITICAL(&s_lock);
+    muse_reader_t reader = s_reader;
+    portEXIT_CRITICAL(&s_lock);
+    return reader;
+}
+
 void muse_state_set_mode(muse_mode_t mode)
 {
     if (mode == MUSE_MODE_IDLE || mode == MUSE_MODE_BOOT || mode == MUSE_MODE_OFF) {
@@ -112,6 +129,14 @@ void muse_state_set_mode(muse_mode_t mode)
     if (s_mode == MUSE_MODE_OFF && mode != MUSE_MODE_IDLE) {
         return;
     }
+    /* Main may be off screen for the entire end of a reply. Keep its final
+     * key through idle so the reader can use the time since this transition. */
+    portENTER_CRITICAL(&s_lock);
+    if (mode != MUSE_MODE_IDLE || s_mode != MUSE_MODE_SPEAKING ||
+        !s_reader.key || s_reader.progress < 1.0f) {
+        s_reader = (muse_reader_t){0};
+    }
+    portEXIT_CRITICAL(&s_lock);
     s_mode_since_us = esp_timer_get_time();
     s_mode = mode;
     muse_perf_mode(mode);

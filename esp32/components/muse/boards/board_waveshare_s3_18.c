@@ -41,6 +41,7 @@
 #include "muse_audio.h"
 #include "muse_board.h"
 #include "muse_lcd_touch_read.h"
+#include "muse_amoled_touch.h"
 #include "muse_lvgl_hold.h"   /* every pause bounded (muse_lvgl_hold.h) */
 #include "muse_lcd_bands.h"
 #include "muse_mem.h"
@@ -163,6 +164,8 @@ static lv_display_t *display_start(lv_indev_t **touch)
     esp_lv_adapter_touch_config_t tp_cfg = ESP_LV_ADAPTER_TOUCH_DEFAULT_CONFIG(disp, s_tp);
     tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_cfg);
+    /* Only the V2 has a CST820 at 0x15. Leave the FT3168 alone. */
+    if (*touch && i2c_master_probe(bsp_i2c_get_handle(), 0x15, 50) == ESP_OK) touch_capture(disp, *touch, s_tp);
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
@@ -194,6 +197,7 @@ static void send_sleep(void *sleep)
 /* Plain SLPIN/SLPOUT over the QSPI command path. */
 static void panel_sleep(bool sleep)
 {
+    touch_pause(sleep);
     muse_lcd_bands_run(send_sleep, &sleep);
     vTaskDelay(pdMS_TO_TICKS(120));   /* settle before the next command */
 }

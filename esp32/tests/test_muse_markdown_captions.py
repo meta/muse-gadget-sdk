@@ -147,6 +147,20 @@ class MarkdownCaptionTest(unittest.TestCase):
             shown = self.plain(text)
             self.assertLessEqual(len(shown.encode()), len(text.encode()), text)
 
+    def test_a_full_reply_keeps_its_start(self) -> None:
+        # A display copy already full when a stand-in needs more room ("£" shows as "GBP") keeps what comes first
+        # and gives up its end, marked as cut, never everything from the stand-in on (muse_text_prepare_reply).
+        for reply in ("£" + "Five pounds each. " * 60, "Price: £5. " * 100):
+            reply = reply.encode()[:1023].decode()
+            shown = self.run_harness("reply", reply, "1024")
+            self.assertEqual(len(shown.encode()), 1023, shown[:40])
+            self.assertTrue(shown.endswith("..."), shown[-40:])
+            self.assertNotIn("£", shown)
+            self.assertEqual(shown[:-3], reply.replace("£", "GBP")[:len(shown) - 3])
+        # A reply with room to grow is only folded, and a reply cut when copied is marked as before.
+        self.assertEqual(self.run_harness("reply", "£5 **each**", "1024"), "GBP5 each")
+        self.assertEqual(self.run_harness("reply", "abcdefgh", "8", "shortened"), "abcd...")
+
     def test_captions_page_without_markers(self) -> None:
         reply = "**Good morning!** Here's the plan:\n* Coffee at *8*\n* Walk at 9"
         self.assertEqual(

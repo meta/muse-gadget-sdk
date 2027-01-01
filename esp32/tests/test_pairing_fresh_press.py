@@ -4467,6 +4467,8 @@ static muse_mode_t muse_state_mode(float *t) { if (t) *t = 0; return MUSE_MODE_I
 static float muse_state_progress(void) { return 0; }
 static float muse_state_level(void) { return 0; }
 static float muse_state_happiness(void) { return 0; }
+struct muse_reader_t { bool text_only; };
+static muse_reader_t muse_state_reader(void) { return {}; }
 static bool muse_voice_reply_waiting(void) { return false; }
 static void muse_state_caption(char *out, size_t n, uint32_t *version) { (void)n, (void)version; out[0] = 0; }
 static void muse_pixel_render(const muse_pose_t *) {}
