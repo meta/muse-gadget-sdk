@@ -4030,9 +4030,9 @@ For app authoring and the guide to send Muse, see
   NAPT's rewrite, packets from the LAN for the tunnel's subnet, and TCP for a
   TCP forward from outside the station's subnet. They rely
   on lwIP's own defaults and the hook's place before NAPT, so they're checked
-  on ESP-IDF v6.0.x only, and the longer UDP time comes only with the hook: on
-  another version the build warns and lwIP keeps its 2 s, its 10 entries and
-  no check.
+  on ESP-IDF v6.0.x and v6.1.1 only, and the longer UDP time comes only with
+  the hook: on another version the build warns and lwIP keeps its 2 s, its 10
+  entries and no check (`tests/test_idf_version_gates.py`).
 - Planned restarts go through `muse_restart(why)` (`components/muse_restart`),
   never a bare `esp_restart()`: it marks them in RTC memory so the next boot
   reads as a software restart, and a watchdog reset without the mark stays a

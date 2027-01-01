@@ -29,7 +29,7 @@ menu "Noise core"
             times both.
 
             The Everest paths are private to ESP-IDF: on an ESP-IDF other
-            than v6.0.x, or one missing any of its files, the build warns
-            and Noise keeps PSA's X25519.
+            than v6.0.x or v6.1.1, or one missing any of its files, the
+            build warns and Noise keeps PSA's X25519.
 
 endmenu

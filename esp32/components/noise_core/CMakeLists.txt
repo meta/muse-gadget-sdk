@@ -35,9 +35,9 @@ if(CONFIG_NOISE_CORE_X25519_HACL)
     set(everest_inc "${everest}/include/tf-psa-crypto/private/everest")
     set(idf_ver "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}")
     set(use_hacl TRUE)
-    if(idf_ver VERSION_LESS 6.0 OR NOT idf_ver VERSION_LESS 6.1)
+    if(idf_ver VERSION_LESS 6.0 OR (NOT idf_ver VERSION_LESS 6.1 AND NOT idf_ver VERSION_EQUAL 6.1.1))
         set(use_hacl FALSE)
-        set(why "checked on ESP-IDF v6.0.x only, this is v${idf_ver}")
+        set(why "checked on ESP-IDF v6.0.x and v6.1.1 only, this is v${idf_ver}")
     else()
         foreach(file
                 "${everest}/library/legacy/Hacl_Curve25519.c"

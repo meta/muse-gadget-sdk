@@ -48,9 +48,9 @@ passes even on a LAN that overlaps it), which lwIP would otherwise route to
 the VM with whatever source it claims; replies to the VM's own flows arrive
 addressed to the station and still pass. And it keeps TCP forwards (below) to
 devices on the home network. The checks are compiled into lwIP on ESP-IDF
-v6.0.x; on another version the build warns, and NAPT keeps idle UDP for
-lwIP's 2 s, since a live mapping is what lets a short packet reach the
-rewrite.
+v6.0.x and v6.1.1; on another version the build warns, and NAPT keeps idle
+UDP for lwIP's 2 s, since a live mapping is what lets a short packet reach
+the rewrite.
 
 ## Broadcast and multicast
 

@@ -286,16 +286,16 @@ target_compile_definitions(${lwip_lib} PRIVATE "ESP_IDF_LWIP_HOOK_FILENAME=\"gad
 
 # Two of lwIP's compile-time defaults and an input check, for the tunnel.
 # ESP-IDF has no option for these, so they're compiled into its lwIP; that
-# leans on its sources, so each applies on ESP-IDF v6.0.x only, while lwIP
-# still lets it be overridden (or still calls the input hook before NAPT).
-# Elsewhere the build warns and lwIP keeps its own.
+# leans on its sources, so each applies on ESP-IDF v6.0.x and v6.1.1 only,
+# while lwIP still lets it be overridden (or still calls the input hook
+# before NAPT). Elsewhere the build warns and lwIP keeps its own.
 if(CONFIG_HOMEHUB_TUNNEL)
     set(lwip_inc "${IDF_PATH}/components/lwip/lwip/src/include/lwip")
     set(idf_ver "${IDF_VERSION_MAJOR}.${IDF_VERSION_MINOR}.${IDF_VERSION_PATCH}")
     set(napt_udp_default "")
     set(arp_table_default "")
     set(napt_input_hook "")
-    if(NOT idf_ver VERSION_LESS 6.0 AND idf_ver VERSION_LESS 6.1)
+    if((NOT idf_ver VERSION_LESS 6.0 AND idf_ver VERSION_LESS 6.1) OR idf_ver VERSION_EQUAL 6.1.1)
         if(EXISTS "${lwip_inc}/lwip_napt.h")
             file(STRINGS "${lwip_inc}/lwip_napt.h" napt_udp_default
                  REGEX "^#ifndef IP_NAPT_TIMEOUT_MS_UDP")
@@ -322,8 +322,8 @@ if(CONFIG_HOMEHUB_TUNNEL)
         math(EXPR napt_udp_ms "${CONFIG_HOMEHUB_TUNNEL_UDP_IDLE_S} * 1000")
         target_compile_definitions(${lwip_lib} PRIVATE "IP_NAPT_TIMEOUT_MS_UDP=${napt_udp_ms}")
     elseif(NOT CMAKE_BUILD_EARLY_EXPANSION)
-        message(WARNING "HOMEHUB_TUNNEL_UDP_IDLE_S needs ESP-IDF v6.0.x's lwIP and the NAPT "
-                        "input check (this is v${idf_ver}): NAPT keeps lwIP's 2 s for idle UDP")
+        message(WARNING "HOMEHUB_TUNNEL_UDP_IDLE_S needs ESP-IDF v6.0.x's or v6.1.1's lwIP and "
+                        "the NAPT input check (this is v${idf_ver}): NAPT keeps lwIP's 2 s for idle UDP")
     endif()
     # 64 ARP entries, not lwIP's 10 (24 bytes each): device.discover's sweep
     # reads replies from the table, and a full one overwrites replies not yet
@@ -334,7 +334,7 @@ if(CONFIG_HOMEHUB_TUNNEL)
         target_compile_definitions(${lwip_lib} PRIVATE "ARP_TABLE_SIZE=64")
         target_compile_definitions(${COMPONENT_LIB} PRIVATE "ARP_TABLE_SIZE=64")
     elseif(NOT CMAKE_BUILD_EARLY_EXPANSION)
-        message(WARNING "The 64-entry ARP table is checked on ESP-IDF v6.0.x only "
+        message(WARNING "The 64-entry ARP table is checked on ESP-IDF v6.0.x and v6.1.1 only "
                         "(this is v${idf_ver}): device.discover's ARP sweep may miss replies")
     endif()
     # NAPT rewrites a packet to the station before lwIP checks its TCP, UDP or
@@ -347,7 +347,7 @@ if(CONFIG_HOMEHUB_TUNNEL)
         # TCP forwards wait for it (tunnel_relay.c).
         target_compile_definitions(${COMPONENT_LIB} PRIVATE "HOMEHUB_NAPT_INPUT_GUARD=1")
     elseif(NOT CMAKE_BUILD_EARLY_EXPANSION)
-        message(WARNING "The NAPT input check is verified on ESP-IDF v6.0.x only "
+        message(WARNING "The NAPT input check is verified on ESP-IDF v6.0.x and v6.1.1 only "
                         "(this is v${idf_ver}): short packets to the station reach NAPT unchecked, "
                         "LAN packets for the tunnel's subnet reach the VM, and idle UDP keeps 2 s")
     endif()
