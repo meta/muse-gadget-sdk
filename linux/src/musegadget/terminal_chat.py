@@ -339,14 +339,17 @@ async def run_chat(session_id=None, *, input_reader=None, output=None):
                     return
                 if len(raw) > MAX_INPUT:
                     raise ValueError("terminal message exceeds 64 KiB")
-                message = raw.decode("utf-8").strip()
-                if message in ("/quit", "/exit"):
+                # Remove the line ending, not meaningful message whitespace
+                # (for example code indentation or Unicode space separators).
+                message = raw.decode("utf-8").removesuffix("\n").removesuffix("\r")
+                command = message.strip()
+                if command in ("/quit", "/exit"):
                     return
-                if message == "/clear":
+                if command == "/clear":
                     display.clear()
                     view.current = None
                     continue
-                if not message:
+                if not command:
                     continue
                 try:
                     messages.put_nowait(message)

@@ -151,6 +151,64 @@ def test_live_users_bound_text_storage_and_sequences():
     assert users.pending == []
 
 
+@pytest.mark.parametrize("message, ending", [
+    ("    return value  ", "\n"),
+    ("\u3000日本語\u3000", "\n"),
+    ("\u00a0bonjour\u202f", "\n"),
+    ("\tindented\t", "\r\n"),
+    ("hello", "\r\n"),
+])
+def test_terminal_chat_preserves_message_whitespace(monkeypatch, message, ending):
+    async def scenario():
+        # Exercise the real input loop and JSON-writing _send with in-memory
+        # streams. Blank lines and padded local commands must still work.
+        stdin = asyncio.StreamReader()
+        stdin.feed_data((" \u3000\t\n  /clear  \n" + message + ending).encode())
+        output = io.StringIO()
+        sent = []
+        received = asyncio.Event()
+
+        class Writer:
+            def __init__(self, reader):
+                self.reader = reader
+
+            def write(self, raw):
+                request = json.loads(raw)
+                if request.get("op") == "subscribe_chat":
+                    self.reader.feed_data(b'{"type":"ready"}\n')
+                else:
+                    sent.append(request)
+                    self.reader.feed_data(b'{"ok":true,"response":{"message_id":"u"}}\n')
+                    received.set()
+
+            async def drain(self):
+                pass
+
+            def close(self):
+                pass
+
+            async def wait_closed(self):
+                pass
+
+        async def connect(*args, **kwargs):
+            reader = asyncio.StreamReader()
+            return reader, Writer(reader)
+
+        monkeypatch.setattr(asyncio, "open_unix_connection", connect)
+        client = asyncio.create_task(run_chat(input_reader=stdin, output=output))
+        try:
+            await asyncio.wait_for(received.wait(), 1)
+            stdin.feed_data(b"  /quit  \n")
+            await asyncio.wait_for(client, 1)
+        finally:
+            client.cancel()
+            await asyncio.gather(client, return_exceptions=True)
+        assert sent == [{"message": message}]
+        assert "Screen clearing is unavailable" in output.getvalue()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("exit_line", [b"/quit\n", b"/exit\n", b"", None])
 @pytest.mark.parametrize("session_id", [None, "chat"])
 def test_repl_uses_service_transport_and_receives_before_ack(monkeypatch, exit_line, session_id):
