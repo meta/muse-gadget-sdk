@@ -544,6 +544,9 @@ jobs:
           - board: muse-m5stack-core2-v11
             target: esp32
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-m5stack-core2-v11"
+          - board: pocket-dongle-s3
+            target: esp32s3
+            overlays: ";devices/sdkconfig.pocket-dongle-s3"
           BOARDS
           echo "matrix=$(cat /tmp/matrix.json)" >> "$GITHUB_OUTPUT"
           targets=$(jq -r '[.include[].boards[].target] | unique | join(",")' /tmp/matrix.json)

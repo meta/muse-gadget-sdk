@@ -5942,6 +5942,8 @@ static void on_button_short_press(void) {
 
 #if CONFIG_HOMEHUB_DAILY_WAKE_REFRESH
     daily_wake_refresh_press(button_press_held_at_start());   // the daily wake's refresh (daily_wake.h)
+#elif CONFIG_HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735
+    led_status_next_page();
 #else
     ESP_LOGI(TAG, "button short-press ignored; setup already complete");
 #endif
@@ -5994,7 +5996,11 @@ static bool on_button_confirm(uint32_t up_seq) {
 #endif
 
 static void on_button_double_press(void) {
+#if CONFIG_HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735
+    led_status_flip();
+#else
     ESP_LOGI(TAG, "button double-press ignored");
+#endif
 }
 
 static void on_button_long_press(void) {

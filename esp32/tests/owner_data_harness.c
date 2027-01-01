@@ -576,8 +576,8 @@ static const struct {
     const char *ns, *key;
 } k_unit[] = {
     {"phy", "cal_data"},   {"muse_boot", "safe_elf"}, {"mg_smp", "rb"},          {"link_time", "floor"},
-    {"muse_spk", "dsp"},   {"epd154g", "turns"},      {WG1200_NS, "region"},     {"homehub", "sdk_token"},
-    {"homehub", "ota_verify"},
+    {"muse_spk", "dsp"},   {"epd154g", "turns"}, {"pocket_dongle", "flip"}, {WG1200_NS, "region"},
+    {"homehub", "sdk_token"}, {"homehub", "ota_verify"},
 }, k_unknown[] = {
     {"a_new_board", "pref"},   /* a namespace added later */
     {MUSE_SETTINGS_NS, "theme_v9"}, {MUSE_SETTINGS_NS, "volume"}, {"mg", "settings"}, {"muse_battery", "run"},

@@ -177,5 +177,12 @@
       "303a:1001"
     ],
     "erase": false
+  },
+  {
+    "board": "pocket-dongle-s3",
+    "name": "Pocket-Dongle-S3 0.96 (experimental)",
+    "usb": [
+      "303a:1001"
+    ]
   }
 ]

@@ -63,6 +63,7 @@
     {"link_time", NULL},               /* noise_device_key_time.c: the floor under the trusted clock */          \
     {"muse_spk", NULL},                /* muse_spk_dsp.c: this unit's speaker tuning */                          \
     {"epd154g", NULL},                 /* epd_154g.c: partial refreshes since the panel's last full one */       \
+    {"pocket_dongle", NULL},           /* boards/pocket-dongle-s3: which way up its screen is */                \
     {WG1200_NS, "region"},             /* wg1200_weather.c: the WG1200 station's radio band */                   \
     {"owner_data", NULL},              /* main/owner_data.c: this wipe's own marks */                            \
     {"muse_apps", "forget"},           /* muse_apps_store.c: its wipe's mark */                                  \

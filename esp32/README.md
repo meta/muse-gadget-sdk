@@ -332,6 +332,7 @@ board's 12-LED ring, which the XVF3800 drives over I2C.
 | ideaspark ESP32 with 1.9" display | Status on screen, images | `tools/board.sh ideaspark build` |
 | [OLIGHKER-ESP32-AIO-01-EPD420-4C-MUSE](devices/olighker-esp32-aio-01-epd420-4c-muse.md) | Four-color e-paper status and images | `tools/board.sh olighker-esp32-aio-01-epd420-4c-muse build` |
 | Waveshare ESP32-C6-LCD-1.47 | Status on screen, images | `tools/board.sh waveshare-c6-lcd-147 build` |
+| Pocket-Dongle-S3 | Status and network data on screen, images | `tools/board.sh pocket-dongle-s3 build` |
 | ESP32-2432S028 Cheap Yellow Display (experimental) | Status on screen, images | `tools/board.sh esp32-2432s028 build` |
 | ESP32-C3 with 0.42" OLED | Status and agent name as text | `tools/board.sh c3-oled-042 build` |
 | M5Stack CoreMatrix | Status and 1-bit images on a 16×16 white LED matrix, and a button | `tools/board.sh m5stack-corematrix build` |

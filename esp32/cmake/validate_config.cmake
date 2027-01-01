@@ -48,6 +48,9 @@ endif()
 # required at boot and at least 96 of each) and a bounded out-of-order queue
 # (1 to 12 segments; 0 means unlimited). Without window scaling ESP-IDF caps
 # the mailbox at 64 and drops a larger value back to its default of 6.
+# The Pocket-Dongle-S3, which is only a tunnel and a small screen, may use up
+# to 64 KiB - 1 with that same 64 KiB setup and PSRAM required at boot, so the
+# windows can never land in internal RAM.
 # The data-path bench (CONFIG_HOMEHUB_PIPELINE_BENCH, never shipped) may try
 # any window.
 if((NOT CONFIG_LWIP_TCP_SND_BUF_DEFAULT EQUAL 16384 OR
@@ -67,11 +70,21 @@ if((NOT CONFIG_LWIP_TCP_SND_BUF_DEFAULT EQUAL 16384 OR
           CONFIG_LWIP_TCP_RECVMBOX_SIZE GREATER_EQUAL 96 AND
           CONFIG_LWIP_TCP_SND_BUF_DEFAULT LESS_EQUAL 98304 AND
           CONFIG_LWIP_TCP_WND_DEFAULT LESS_EQUAL 98304))) AND
+   NOT (CONFIG_HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735 AND CONFIG_SPIRAM AND
+        CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP AND NOT CONFIG_SPIRAM_IGNORE_NOTFOUND AND
+        CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS GREATER 0 AND
+        CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS LESS_EQUAL 12 AND
+        CONFIG_ESP_WIFI_DYNAMIC_RX_BUFFER_NUM GREATER_EQUAL 64 AND
+        CONFIG_LWIP_TCP_RECVMBOX_SIZE GREATER_EQUAL 64 AND
+        CONFIG_LWIP_TCP_SND_BUF_DEFAULT GREATER_EQUAL 16384 AND
+        CONFIG_LWIP_TCP_SND_BUF_DEFAULT LESS_EQUAL 65535 AND
+        CONFIG_LWIP_TCP_WND_DEFAULT GREATER_EQUAL 16384 AND
+        CONFIG_LWIP_TCP_WND_DEFAULT LESS_EQUAL 65535) AND
    NOT ((CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV OR CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 OR CONFIG_MUSE_BOARD_AI_PASSPORT) AND NOT CONFIG_SPIRAM AND
         NOT CONFIG_HOMEHUB_TUNNEL AND CONFIG_LWIP_TCP_SND_BUF_DEFAULT EQUAL 5760 AND
         CONFIG_LWIP_TCP_WND_DEFAULT EQUAL 5760))
     message(FATAL_ERROR
-        "ESP32 Device SDK requires TCP send buffer and receive window 16384 (up to 65535 on the C5 with PSRAM, CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP, 64+ dynamic RX buffers, a 64+ entry TCP receive mailbox and 1-12 out-of-order segments, or up to 98304 as in sdkconfig.defaults.esp32c5, adding window scaling, PSRAM required at boot, 96+ dynamic RX buffers and a 96+ entry mailbox; 5760 on the no-tunnel Cardputer ADV, Cardputer v1.1 and AI Passport) for DMA headroom. ${GADGET_CONFIG_REGEN_HINT}")
+        "ESP32 Device SDK requires TCP send buffer and receive window 16384 (up to 65535 on the C5 with PSRAM, CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP, 64+ dynamic RX buffers, a 64+ entry TCP receive mailbox and 1-12 out-of-order segments, or up to 98304 as in sdkconfig.defaults.esp32c5, adding window scaling, PSRAM required at boot, 96+ dynamic RX buffers and a 96+ entry mailbox; up to 65535 on the Pocket-Dongle-S3 with the C5's 64 KiB setup and PSRAM required at boot; 5760 on the no-tunnel Cardputer ADV, Cardputer v1.1 and AI Passport) for DMA headroom. ${GADGET_CONFIG_REGEN_HINT}")
 endif()
 
 # A generated sdkconfig from before keeps lwIP's 1440-byte MSS, whose uploads

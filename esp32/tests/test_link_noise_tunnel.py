@@ -171,6 +171,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             c5 = dict(base, snd=65535, wnd=65535, c5=True, lwip_psram=True, dyn_rx=64, ooseq=12)
             c5_scaled = dict(c5, snd=98304, wnd=98304, scale=True, ignore_notfound=False,
                              dyn_rx=96, mbox=96)
+            dongle = dict(c5, c5=False, dongle=True, ignore_notfound=False)
             cases = [
                 (base, True),
                 (dict(base, snd=65535), False),
@@ -205,6 +206,21 @@ class LinkNoiseTunnelTest(unittest.TestCase):
                 (dict(c5_scaled, mbox=64), False),
                 (dict(c5_scaled, wnd=98305), False),
                 (dict(c5_scaled, snd=98305), False),
+                # The Pocket-Dongle-S3: up to 64 KiB - 1, each part needed.
+                (dongle, True),
+                (dict(dongle, snd=16384, wnd=16384), True),
+                (dict(dongle, dongle=False), False),
+                (dict(dongle, psram=False), False),
+                (dict(dongle, lwip_psram=False), False),
+                (dict(dongle, ignore_notfound=True), False),
+                (dict(dongle, ooseq=0), False),
+                (dict(dongle, ooseq=13), False),
+                (dict(dongle, dyn_rx=32), False),
+                (dict(dongle, mbox=6), False),
+                (dict(dongle, snd=8192), False),
+                (dict(dongle, wnd=8192), False),
+                (dict(dongle, snd=98304, scale=True, dyn_rx=96, mbox=96), False),
+                (dict(dongle, wnd=98304, scale=True, dyn_rx=96, mbox=96), False),
                 # The data-path bench (never shipped) may try anything.
                 (dict(base, snd=131072, wnd=131072, bench=True), True),
             ]
@@ -216,6 +232,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
                         f"set(CONFIG_LWIP_TCP_WND_DEFAULT {cfg['wnd']})\n"
                         f"set(CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV {on(cfg['cardputer'])})\n"
                         f"set(CONFIG_MUSE_BOARD_M5STACK_CARDPUTER_V11 {on(cfg.get('cardputer_v11'))})\n"
+                        f"set(CONFIG_HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735 {on(cfg.get('dongle'))})\n"
                         f"set(CONFIG_HOMEHUB_TUNNEL {on(cfg['tunnel'])})\n"
                         f"set(CONFIG_SPIRAM {on(cfg['psram'])})\n"
                         f"set(CONFIG_IDF_TARGET_ESP32C5 {on(cfg['c5'])})\n"
@@ -238,6 +255,16 @@ class LinkNoiseTunnelTest(unittest.TestCase):
                         self.assertIn("DMA headroom", " ".join(ran.stderr.split()))
 
     def test_c5_defaults_pass_the_config_guard(self):
+        self.assert_passes_guard("sdkconfig.defaults.esp32c5", "CONFIG_IDF_TARGET_ESP32C5")
+
+    def test_pocket_dongle_overlay_passes_the_config_guard(self):
+        cfg = self.assert_passes_guard("devices/sdkconfig.pocket-dongle-s3",
+                                       "CONFIG_IDF_TARGET_ESP32S3")
+        self.assertEqual(cfg["CONFIG_LWIP_TCP_WND_DEFAULT"], "65535")
+        # Without window scaling ESP-IDF drops a mailbox over 64 back to 6.
+        self.assertEqual(cfg["CONFIG_LWIP_TCP_RECVMBOX_SIZE"], "64")
+
+    def assert_passes_guard(self, overlay, target):
         def values(path):
             out = {}
             for line in path.read_text().splitlines():
@@ -246,11 +273,11 @@ class LinkNoiseTunnelTest(unittest.TestCase):
                     out[key] = value
             return out
         cfg = values(ROOT / "sdkconfig.defaults")
-        cfg.update(values(ROOT / "sdkconfig.defaults.esp32c5"))
-        cfg["CONFIG_IDF_TARGET_ESP32C5"] = "y"
+        cfg.update(values(ROOT / overlay))
+        cfg[target] = "y"
         # The scaled window field (16 bits) has to reach the whole window.
         self.assertLessEqual(int(cfg["CONFIG_LWIP_TCP_WND_DEFAULT"]),
-                             0xFFFF << int(cfg["CONFIG_LWIP_TCP_RCV_SCALE"]))
+                             0xFFFF << int(cfg.get("CONFIG_LWIP_TCP_RCV_SCALE", "0")))
         self.assertIn(int(cfg["CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS"]), range(1, 13))
         # The block-ack window may be at most twice the static RX buffers.
         self.assertLessEqual(int(cfg["CONFIG_ESP_WIFI_RX_BA_WIN"]),
@@ -273,6 +300,7 @@ class LinkNoiseTunnelTest(unittest.TestCase):
             ran = subprocess.run(["cmake", "-P", str(script)], capture_output=True, text=True,
                                  env={**os.environ, "TMPDIR": tmpdir})
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+        return cfg
 
     def test_internal_ram_bench_baseline_keeps_the_shared_receive_path(self):
         # tools/coexist/sdkconfig.net-internal16 turns lwIP's PSRAM off, which

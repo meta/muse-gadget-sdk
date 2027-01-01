@@ -58,6 +58,8 @@
 #              ESP32-S3 N16R8 dev board + INMP441 mic (push-to-talk, no display)
 #   waveshare-c6-lcd-147
 #              Waveshare ESP32-C6-LCD-1.47 with a 172x320 status screen
+#   pocket-dongle-s3
+#              Pocket-Dongle-S3 USB stick (ESP32-S3) with a 160x80 data screen
 #   waveshare-s3-epaper-154
 #              Waveshare ESP32-S3-1.54inch-ePaper V2 with a 200x200 e-paper
 #   waveshare-s3-epaper-154g
@@ -70,7 +72,7 @@
 set -euo pipefail
 umask 077   # build-<board>/sdkconfig and the build hold the SDK token: private
 
-usage() { sed -n '16,69p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '16,71p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 [ $# -ge 1 ] || usage 2
 case "$1" in -h|--help) usage ;; esac
@@ -163,7 +165,7 @@ case "$BOARD" in
     # with both plugged in, pass the port explicitly.
     PORTS="/dev/cu.usbmodem* /dev/ttyACM* /dev/cu.usbserial-* /dev/cu.wchusbserial* /dev/ttyUSB*"
     ;;
-  waveshare-s3-epaper-154|waveshare-s3-epaper-154g|waveshare-s3-lcd-35)
+  pocket-dongle-s3|waveshare-s3-epaper-154|waveshare-s3-epaper-154g|waveshare-s3-lcd-35)
     TARGET=esp32s3
     DEFAULTS="$DEFAULTS;devices/sdkconfig.$BOARD"
     # The S3's own USB-Serial-JTAG.

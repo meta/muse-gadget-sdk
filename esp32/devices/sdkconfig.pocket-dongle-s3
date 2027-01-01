@@ -1,0 +1,63 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Pocket-Dongle-S3 0.96: an ESP32-S3 USB stick with 16 MB flash, 8 MB octal
+# PSRAM, a 160x80 ST7735 LCD on SPI, the BOOT button and the S3's own
+# USB-Serial-JTAG. The LCD shows Link's status, the network and the tunnel's
+# traffic (main/boards/pocket-dongle-s3).
+# Load last, after sdkconfig.defaults.
+# Source: the pins and sizes checked on one dongle for
+# https://github.com/Mattboxx/RecoveryGateway/pull/76; no vendor schematic.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_MUSE_DEVICE_MODEL_ID="muse-gadget-pocket-dongle-s3"
+CONFIG_MUSE_DEVICE_MODEL_NAME="Pocket-Dongle-S3"
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+CONFIG_HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735=y
+CONFIG_HOMEHUB_BLE_NAME_SUFFIX="-Disp"
+# BOOT button, active low: confirms pairing, and turns the page once set up.
+CONFIG_HOMEHUB_BUTTON_GPIO=0
+
+# 16 MB flash. DIO is the safe mode for a flash part nobody has looked up.
+CONFIG_ESPTOOLPY_FLASHMODE_DIO=y
+CONFIG_ESPTOOLPY_FLASHFREQ_80M=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_ESPTOOLPY_FLASHSIZE="16MB"
+
+# Octal PSRAM holds the TLS buffers and the screen's frames, and keeps the
+# home-network tunnel on.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_MODE_QUAD=n
+CONFIG_SPIRAM_SPEED_80M=y
+
+# The BLE controller already takes ~70 KB of internal RAM on the S3; keep the
+# NimBLE host's allocations in PSRAM so pairing has room.
+CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
+
+# Wider TCP windows for the home-network tunnel. A window caps each direction
+# near its size per round trip: about 1.3 Mbit/s for the shared 16 KiB at the
+# ~100 ms between a gadget and its VM, about 5 for 64 KiB. This is the C5's
+# 64 KiB setup (tools/coexist/README.md): Wi-Fi and lwIP buffers in PSRAM, and
+# 12 queued out-of-order segments; sdkconfig.defaults' 64 dynamic RX buffers
+# and 64-entry mailbox take a whole window.
+CONFIG_SPIRAM_TRY_ALLOCATE_WIFI_LWIP=y
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65535
+CONFIG_LWIP_TCP_WND_DEFAULT=65535
+CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=12
+# These windows don't fit in internal RAM, so PSRAM is required: a dongle
+# whose PSRAM doesn't start resets and tries again. That makes Wi-Fi's TX
+# buffers static, in internal RAM: 8, as on the other S3 boards, not 16.
+CONFIG_SPIRAM_IGNORE_NOTFOUND=n
+CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8

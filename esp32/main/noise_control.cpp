@@ -2279,7 +2279,12 @@ static char *build_register_json(void) {
 #else
         bool mono = bits == 1;
         bool epaper = bits == 1 || bits == 2 || bits == 4;
-        restore = epaper ? "Clear the image and bring back the status screen "
+#if CONFIG_HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735
+        bool pages = true;   // words and numbers, no animation
+#else
+        bool pages = false;
+#endif
+        restore = epaper || pages ? "Clear the image and bring back the status screen "
                            "and the agent's name."
                          : "Clear the image and bring back the animation and "
                            "the agent's name.";
@@ -2350,7 +2355,7 @@ static char *build_register_json(void) {
                                            "several parts."
                                          : ""
 #if !CONFIG_HOMEHUB_LED_BACKEND_MUSE
-                 , epaper ? "status screen" : "animation"
+                 , epaper || pages ? "status screen" : "animation"
 #endif
                  );
 #endif

@@ -800,7 +800,8 @@ menu "ESP32 Device SDK"
             e-paper board do the same in four colours.
             The ESP32-C3 with a 0.42 inch OLED shows the status and the
             agent's name as text. The M5Stack CoreMatrix shows it as a
-            picture on its 16x16 white LED matrix.
+            picture on its 16x16 white LED matrix. The Pocket-Dongle-S3 shows
+            it, the network and the tunnel's traffic as text on its LCD.
             Boards with the full UI have no status LED; their screen shows Link's pairing
             and connection state instead.
 
@@ -885,6 +886,10 @@ menu "ESP32 Device SDK"
             depends on IDF_TARGET_ESP32C61
             select HOMEHUB_LED_MATRIX
 
+        config HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735
+            bool "Pocket-Dongle-S3 0.96 inch ST7735 display (status and network data)"
+            depends on IDF_TARGET_ESP32S3 && SPIRAM
+
         config HOMEHUB_LED_BACKEND_C3_SSD1306
             bool "ESP32-C3 0.42 inch SSD1306 OLED (72x40 text status)"
             depends on IDF_TARGET_ESP32C3
@@ -913,6 +918,15 @@ menu "ESP32 Device SDK"
             DevKitC-1 uses GPIO27. The build stops if the pin is one the chip
             uses for its SPI flash or PSRAM.
 
+    config HOMEHUB_POCKET_DONGLE_FLIP
+        bool "Pocket-Dongle-S3 screen upside down"
+        depends on HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735
+        default n
+        help
+            Start with the picture half way round, for a USB port that holds
+            the dongle the other way up. Two taps of BOOT turn it on the
+            dongle itself, and that choice is kept over this one.
+
     config HOMEHUB_EPD154G_FAST_REFRESH
         bool "Waveshare ESP32-S3-ePaper-1.54G fast refresh"
         depends on HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G
@@ -938,10 +952,11 @@ menu "ESP32 Device SDK"
         default y if HOMEHUB_LED_BACKEND_WAVESHARE_SSD1681
         default y if HOMEHUB_LED_BACKEND_WAVESHARE_EPD154G
         default y if HOMEHUB_LED_BACKEND_OLIGHKER_AIO_01_EPD420_4C
+        default y if HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735
         help
             Set for backends with a display: the status bars, animation and
-            agent name (a still status screen on e-paper), and the display.*
-            commands.
+            agent name (a still status screen on e-paper, pages of data on the
+            Pocket-Dongle-S3), and the display.* commands.
 
     config HOMEHUB_VOICE
         bool "Push-to-talk voice chat"

@@ -304,6 +304,8 @@ int main(void) {{
                                  "CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_UC8179"],
             "reTerminal E1003": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",
                                  "CONFIG_HOMEHUB_LED_BACKEND_RETERMINAL_IT8951"],
+            "Pocket-Dongle-S3": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS",
+                                 "CONFIG_HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735"],
             "LED matrix": ["CONFIG_HOMEHUB_DISPLAY_COMMANDS", "CONFIG_HOMEHUB_LED_MATRIX"],
         }
         model_id, model_name = "z" * 64, "~" * 128
