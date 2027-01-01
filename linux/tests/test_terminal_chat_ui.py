@@ -263,8 +263,26 @@ def test_editor_preserves_unicode_spaces(display, text):
     assert asyncio.run(display.readline(65536)) == (text + '\n').encode()
 
 
+@pytest.mark.parametrize('text', ['می\u200cروم', '👩\u200d💻', 'क्\u200dष'])
+def test_editor_preserves_join_controls(display, text):
+    display.screen.keys.extend(text + '\n')
+    assert asyncio.run(display.readline(65536)) == (text + '\n').encode()
+
+
+@pytest.mark.parametrize('joiner', ['\u200c', '\u200d'])
+def test_join_controls_have_no_cell_width(joiner):
+    assert list(_wrap('ab' + joiner + 'c', 2)) == ['ab' + joiner, 'c']
+
+
+@pytest.mark.parametrize('joiner', ['\u200c', '\u200d'])
+def test_edit_can_remove_base_with_join_control(display, joiner):
+    display.screen.keys.extend(['a', joiner, 'b', curses.KEY_LEFT,
+                                curses.KEY_BACKSPACE, '\n'])
+    assert asyncio.run(display.readline(65536)) == b'b\n'
+
+
 def test_editor_ignores_control_and_line_separators(display):
-    display.screen.keys.extend('a\t\u2028\u2029\x1bb\n')
+    display.screen.keys.extend('a\t\u2028\u2029\x1b\u202e\u2066\u2069b\n')
     assert asyncio.run(display.readline(65536)) == b'ab\n'
 
 

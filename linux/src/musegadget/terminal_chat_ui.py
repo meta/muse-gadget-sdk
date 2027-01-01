@@ -22,10 +22,16 @@ import os
 import unicodedata
 
 
+# Only the two join controls used in natural-language text. Do not accept
+# other format characters, such as bidirectional overrides, as input.
+_JOIN_CONTROLS = frozenset(("\u200c", "\u200d"))
+
+
 def _width(char):
     # Nonspacing and enclosing marks (including variation selectors) can
     # have combining class zero while occupying no terminal cell.
-    if unicodedata.combining(char) or unicodedata.category(char) in ("Mn", "Me"):
+    if (char in _JOIN_CONTROLS or unicodedata.combining(char)
+            or unicodedata.category(char) in ("Mn", "Me")):
         return 0
     return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
 
@@ -354,8 +360,9 @@ class TerminalDisplay:
                 self.scroll = max(0, self.scroll + (step if key == curses.KEY_PPAGE else -step))
             elif isinstance(key, str) and (
                 key.isprintable() or unicodedata.category(key) == "Zs"
+                or key in _JOIN_CONTROLS
             ):
-                # isprintable() excludes every space separator except ASCII space.
+                # isprintable() excludes join controls and non-ASCII space separators.
                 if len(self.draft.encode("utf-8")) + len(key.encode("utf-8")) >= limit:
                     self.status("Message exceeds 64 KiB; shorten it before sending")
                     continue
