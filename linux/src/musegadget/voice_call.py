@@ -173,6 +173,16 @@ class MicStats:
         return self.muted_samples / self.sent_samples if self.sent_samples else 0.0
 
 
+@dataclass
+class _DownlinkStats:
+    received_bytes: int = 0
+    received_deltas: int = 0
+    zero_bytes: int = 0
+    zero_deltas: int = 0
+    empty_deltas: int = 0
+    queued_bytes: int = 0
+
+
 @dataclass(frozen=True)
 class ResponseStarted:
     """Muse opened a response (``response.created``)."""
@@ -369,6 +379,7 @@ class VoiceCall:
         self._playback_bytes = 0
         self._audible_frames = 0
         self._received_audio = False
+        self._downlink_stats: _DownlinkStats | None = None
         self._playing_until = 0.0
         self._next_write = self._output_until = 0.0
         self._room_waited = 0.0  # what playback has slept so far waiting for room in the output
@@ -393,6 +404,8 @@ class VoiceCall:
         if self._used:
             raise ValueError("a VoiceCall can only run once")
         self._used = True
+        if log.isEnabledFor(logging.DEBUG):
+            self._downlink_stats = _DownlinkStats()
         self._output = output
         self._started_mono = time.monotonic()
         self._ready_deadline = self._started_mono + min(self.ready_timeout, self.overall_timeout)
@@ -475,6 +488,16 @@ class VoiceCall:
                 error = exc
                 raise
             finally:
+                stats = self._downlink_stats
+                if stats is not None:
+                    log.debug(
+                        "Voice downlink PCM: %d bytes in %d nonempty deltas, "
+                        "%d bytes in %d all-zero deltas, %d empty deltas, "
+                        "%d bytes queued for playback",
+                        stats.received_bytes, stats.received_deltas,
+                        stats.zero_bytes, stats.zero_deltas,
+                        stats.empty_deltas, stats.queued_bytes,
+                    )
                 if not self._barge_in_failure.cancelled():
                     failure = self._barge_in_failure.exception()
                     if failure is not error:
@@ -669,9 +692,17 @@ class VoiceCall:
                 self._emit(InputSuppressed())
             pcm = audio_from_event(event)
             if pcm:
+                all_zero = not any(pcm)
+                stats = self._downlink_stats
+                if stats is not None:
+                    stats.received_bytes += len(pcm)
+                    stats.received_deltas += 1
+                    if all_zero:
+                        stats.zero_bytes += len(pcm)
+                        stats.zero_deltas += 1
                 # Validated zero keepalives may arrive before readiness. Drop
                 # them without activating audio or renewing either deadline.
-                if not any(pcm) and not self._received_audio and not self._waiting_audio:
+                if all_zero and not self._received_audio and not self._waiting_audio:
                     if self.ready.is_set():
                         if self._reply_gate.audio(event) != DROP:
                             self._audio_response_id(event)
@@ -688,6 +719,8 @@ class VoiceCall:
                     self._hold((pcm, response_id), len(pcm))
                 else:
                     self._queue_pcm(pcm, response_id)
+            elif pcm is not None and self._downlink_stats is not None:
+                self._downlink_stats.empty_deltas += 1
         if not self.ready.is_set():
             raise ConnectionError("voice response ended before readiness")
         await self._drain_playback()
@@ -816,6 +849,8 @@ class VoiceCall:
                     self._mic_epoch += 1
                 self._activity = time.monotonic()
         self._playback_bytes += len(pcm)
+        if self._downlink_stats is not None:
+            self._downlink_stats.queued_bytes += len(pcm)
         if self._on_event is not None:
             # Queued first: if the callback raises, cleanup still reports
             # this audio in PlaybackFlushed. Nothing plays before it returns.

@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import asyncio
+import logging
 
 import pytest
 
@@ -200,6 +201,41 @@ def test_real_call_drops_trailing_provider_audio_and_keeps_next_reply_prefix(int
                 await task
 
     asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+def test_downlink_pcm_summary_excludes_dropped_and_unconfirmed_audio(caplog):
+    caplog.set_level(logging.DEBUG, logger="musegadget.voice_call")
+
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            output = Output()
+            call = VoiceCall(session, device_id="gadget-synthetic")
+            task = asyncio.create_task(call.run(silent_source(), output))
+            media, start = await admit(vm)
+            await chunk(vm, media, line({"type": "response.created", "response": {"id": "old"}})
+                        + line(audio("provider-old")))
+            await output.written.wait()
+            await call.barge_in()
+            assert await next_event(vm) == {"type": "response.cancel", "response_id": "old"}
+            await chunk(vm, media, line(audio("provider-old")) + line(audio("unattributed")))
+            await wait_until(lambda: "unattributed" in call._reply_gate.ids)
+            await chunk(vm, media, line(speech()) + line(audio("pending")))
+            await wait_until(lambda: bool(call._waiting))
+            await chunk(vm, media, line(turn()))
+            await wait_until(lambda: len(output.pcm) == 2 * len(TONE))
+            # A later caller turn holds another reply until confirmed.
+            await chunk(vm, media, line(speech("later")) + line(audio("not-confirmed")))
+            await wait_until(lambda: bool(call._waiting))
+            task.cancel()
+            await hangup(vm, media, start)
+            with pytest.raises(asyncio.CancelledError):
+                await task
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+    summaries = [record for record in caplog.records
+                 if record.getMessage().startswith("Voice downlink PCM:")]
+    assert len(summaries) == 1
+    assert summaries[0].args == (5 * len(TONE), 5, 0, 0, 0, 2 * len(TONE))
 
 
 @pytest.mark.parametrize("overflow", ["waiting_audio", "provider_ids"])

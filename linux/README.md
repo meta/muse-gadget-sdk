@@ -267,6 +267,16 @@ available as `call.mic_stats` (otherwise `None`). Read `sent_seconds`,
 `muted_seconds`, `muted_fraction` (0 to 1, zero before any input is sent),
 `below_threshold_frames` and `gated_seconds`. The counters stay local and retain no audio.
 
+For a voice-only call with no audible reply, enable debug logging from the
+start with `musegadget -v voice-call ...`. The call-end `Voice downlink PCM`
+summary counts validated nonempty PCM deltas and bytes, entirely zero-filled
+deltas and bytes, empty audio deltas, and bytes admitted to the playback queue.
+Zero-filled keepalives may be normal; queued bytes need not have reached
+the speaker. These counts help distinguish missing downlink PCM from received
+silence or audio not admitted to playback, without guessing the cause.
+The counters are enabled only for debug logging and retain no audio samples,
+transcript or identifiers.
+
 With `VoiceCall(..., on_event=callback)`, the callback receives
 `InputSuppressed()` once when the server explicitly suppresses the current
 caller input. This can happen for background speech. The event carries no
