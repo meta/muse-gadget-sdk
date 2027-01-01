@@ -201,10 +201,7 @@ bool muse_avatar_motion_yield(bool yield) {
     return !atomic_load(&s_running);
 }
 bool muse_avatar_motion_playing(void) { return atomic_load(&s_running); }
-bool muse_avatar_motion_drop_frame(void) {
-    /* Only while a yield holds the worker off: running, it would publish its
-     * next picture at once. */
-    if(!atomic_load(&s_yields) || atomic_load(&s_running)) return false;
+static bool let_frame_go(void) {
     portENTER_CRITICAL(&s_guard);bool had=s_frame!=NULL;portEXIT_CRITICAL(&s_guard);
     if(had)publish(NULL);
     /* A refresh keeps its frame to its end, even a redraw without the
@@ -213,6 +210,12 @@ bool muse_avatar_motion_drop_frame(void) {
     bool pinned=refresh_extra();
     for(int i=0;i<250 && refresh_extra();i++) vTaskDelay(pdMS_TO_TICKS(2));
     return had || pinned;
+}
+bool muse_avatar_motion_drop_frame(void) {
+    /* Only while a yield holds the worker off: running, it would publish its
+     * next picture at once. */
+    if(!atomic_load(&s_yields) || atomic_load(&s_running)) return false;
+    return let_frame_go();
 }
 bool muse_avatar_motion_frees(size_t need) {
     size_t free=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),frame=0;
@@ -322,6 +325,12 @@ static void run(void *arg) {
             atomic_store(&s_loaded,0);atomic_store(&s_allocated,0);epoch=wanted_epoch;
             bool no_room;
             bytes=load_pack(source,binding,&pack,&no_room);
+            /* The frame kept across a pose change or a pause, and the scratch copy, hold room the pack needs
+             * again: a pack that loaded with neither loads again at the same pressure. */
+            if(!bytes && no_room) {
+                bool had=scratch!=NULL;heap_caps_free(scratch);scratch=NULL;
+                if(let_frame_go() || had) bytes=load_pack(source,binding,&pack,&no_room);
+            }
             /* Too little room is for now (a voice note's recording, a video): tried again later, as a decoder
              * that can't start is. A pack that isn't there or isn't good stays failed. */
             if(!bytes) {if(no_room)admission_failed=true;else atomic_store(&s_failed,true);break;}
@@ -356,18 +365,35 @@ static void run(void *arg) {
             bool different=want!=clip;
             muse_vdec_close(dec);dec=NULL;
             atomic_store(&s_held,pack.size+(scratch?MUSE_AVATAR_FRAME_MAX:0));
+            /* What a refresh gives back, read before free PSRAM as the wait
+             * below reads them: a frame freed in between counts twice, never
+             * not at all. */
+            size_t refresh_back=refresh_extra();
             size_t free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM),dec_need=0;
             size_t need=decoder_bytes(&pack,want,scratch!=NULL,&dec_need);
             bool sram=heap_caps_get_free_size(MUSE_SIMD_CAPS)>=MOTION_SRAM_MIN;
             muse_avatar_clip_t *selected=&pack.clip[want];
+            /* The frame kept on show and the scratch copy are room the copy
+             * may take: both are allocated again after it, so giving them back
+             * leaves the shortfall as it was. */
+            portENTER_CRITICAL(&s_guard);
+            size_t kept=(s_frame?frame_bytes(s_frame):0)+(scratch?MUSE_AVATAR_FRAME_MAX:0);
+            portEXIT_CRITICAL(&s_guard);
             /* Copy only if this would admit the decoder without dipping into
              * the reserve even transiently. Failed allocation leaves the
              * original intact for the existing bounded admission retry. */
-            if(resident<0 && sram && free_psram>=RESERVE+selected->bytes &&
+            if(resident<0 && sram && free_psram>=RESERVE && free_psram+kept>=RESERVE+selected->bytes &&
                need>free_psram-RESERVE && need-(free_psram-RESERVE)<=pack.size-selected->bytes &&
                /* Let the refresh return its old frame before discarding other poses. */
-               need-(free_psram-RESERVE)>refresh_extra()) {
-                uint8_t *one=heap_caps_malloc(selected->bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+               need-(free_psram-RESERVE)>refresh_back) {
+                if(free_psram<RESERVE+selected->bytes) {
+                    heap_caps_free(scratch);scratch=NULL;let_frame_go();
+                    atomic_store(&s_held,pack.size);
+                    free_psram=heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+                    need=decoder_bytes(&pack,want,false,&dec_need);
+                }
+                uint8_t *one=free_psram>=RESERVE+selected->bytes?
+                    heap_caps_malloc(selected->bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT):NULL;
                 if(one) {
                     memcpy(one,bytes+selected->offset,selected->bytes);
                     heap_caps_free(bytes);bytes=one;

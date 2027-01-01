@@ -92,6 +92,10 @@ static int64_t changed_at;static int decoded_at_change;   /* 29, 30: when the vi
 static unsigned loaded_hidden;   /* 30: the pack still loaded while hidden */
 static unsigned paced_from,skipped_from;   /* 31: frames and skipped pictures when sustained paced playback began */
 static unsigned swipe_ticks;   /* 34: the worker's pause waits while the volume drag held */
+/* 37, 38: pose changes at the pressure under which the worker keeps only the clip on show: the poses asked for, when
+ * the last was asked and the longest until it showed, frames shown by then, and a pause hiding the avatar (the first
+ * run ends in it; the worker then starts again). */
+static int pose_asks;static int64_t asked_at,slowest_pose;static unsigned shown_from;static bool hide,resumed;
 bool muse_video_is_open(void) {return video_shown;}
 int64_t esp_timer_get_time(void) {return clock_us;}
 muse_avatar_source_t muse_avatar_source(void) {return selected;}
@@ -102,10 +106,10 @@ bool muse_avatar_files_space(size_t bytes) {(void)bytes;return true;}
 /* Scenarios 10, 11 and 13-15 count every byte against a fixed PSRAM total. */
 static pthread_mutex_t heap_lock=PTHREAD_MUTEX_INITIALIZER;
 static const muse_avatar_image_t *pinned;   /* 15: a reader holding a frame (a console export) */
-static int64_t refresh_ends;   /* 13, 18, 23, 32, 33: when a display refresh pinning a frame ends (INT64_MAX: not yet known) */
-static int64_t last_shown,next_shown;   /* 23, 32, 33: when the clip's last frame showed, and the next loop's first */
-#define LOOP_REFRESH (scenario==23 || scenario==32 || scenario==33 || scenario==35)
-/* 32: that refresh ends inside the decoder's readmission (its SPS check), after the worker's first look at free
+static int64_t refresh_ends;   /* 13, 18, 23, 32, 33, 35, 36: when a display refresh pinning a frame ends (INT64_MAX: not yet known) */
+static int64_t last_shown,next_shown;   /* 23, 32, 33, 35, 36: when the clip's last frame showed, and the next loop's first */
+#define LOOP_REFRESH (scenario==23 || scenario==32 || scenario==33 || scenario==35 || scenario==36)
+/* 32, 36: that refresh ends inside the decoder's readmission (its SPS check), after the worker's first look at free
  * PSRAM. 33: it ends there on the display's own core, still freeing the frame while the worker decides. */
 static bool end_in_sps;
 static const void *pinned_pixels;
@@ -138,7 +142,7 @@ size_t heap_caps_get_free_size(unsigned caps) {
 }
 muse_vdec_sps_t muse_vdec_sps_needs(const uint8_t *au,uint32_t len,muse_vdec_needs_t *out) {
     (void)au;(void)len;*out=(muse_vdec_needs_t){1,fake_dec_bytes(240,240)};
-    if(end_in_sps && scenario==32) {end_in_sps=false;muse_avatar_motion_refresh(false);refresh_ends=0;}
+    if(end_in_sps && (scenario==32 || scenario==36)) {end_in_sps=false;muse_avatar_motion_refresh(false);refresh_ends=0;}
     if(end_in_sps && scenario==33) {
         end_in_sps=false;assert(!pthread_create(&display_thread,NULL,display_ends_refresh,NULL));
         while(!atomic_load(&freeing))nap();
@@ -220,10 +224,23 @@ void vTaskDelay(TickType_t ticks) {
     if(scenario==33 && atomic_load(&freeing) && !atomic_load(&decided)) {atomic_store(&decided,true);assert(!pthread_join(display_thread,NULL));}
     if(LOOP_REFRESH && last_shown && !next_shown && atomic_load(&s_frames)==9) {
         next_shown=clock_us;
-        if(scenario==35)assert(atomic_load(&s_loaded)>120000);
+        if(scenario==35 || scenario==36)assert(atomic_load(&s_loaded)>120000);   /* the other poses kept */
     }
     if(LOOP_REFRESH && atomic_load(&s_frames)>=12)selected=MUSE_AVATAR_BUILTIN;
     if(scenario==10 && phase==1 && atomic_load(&s_frames)>=9) {atomic_store(&s_want,MUSE_CLIP_WORKING);phase=2;}
+    /* 37, 38: idle, then working, then idle again, each once three of the last have shown; then hidden past the hold. */
+    if(scenario==37 || scenario==38) {
+        int want=atomic_load(&s_want);
+        if(asked_at && s_frame && s_frame->clip==want) {
+            if(clock_us-asked_at>slowest_pose)slowest_pose=clock_us-asked_at;
+            asked_at=0;shown_from=atomic_load(&s_frames);
+        }
+        if(!asked_at && !hide && atomic_load(&s_frames)>=shown_from+3) {
+            if(pose_asks<2) {atomic_store(&s_want,want==MUSE_CLIP_IDLE?MUSE_CLIP_WORKING:MUSE_CLIP_IDLE);asked_at=clock_us;pose_asks++;}
+            else if(!resumed)hide=true;
+            else selected=MUSE_AVATAR_BUILTIN;
+        }
+    }
     if(scenario==16 && phase==2 && atomic_load(&s_pending)) {
         /* A frame made and waiting for its time counts too: stopping frees it with the rest. */
         size_t free_now=heap_caps_get_free_size(0),held=atomic_load(&s_held)+atomic_load(&s_pending);
@@ -266,6 +283,7 @@ void vTaskDelay(TickType_t ticks) {
         muse_pose_t pose={.mode=mode};muse_avatar_motion_tick(&pose);
     }
     else if(scenario==30 && changed_at)atomic_store(&s_last_ui,changed_at-201000);   /* hidden from the change on */
+    else if(hide)atomic_store(&s_last_ui,clock_us-201000);   /* 37, 38 */
     else if(phase!=1 || scenario==2 || scenario==3 || scenario==4 || scenario==6 || scenario==7 || scenario==8 || scenario==9 || scenario==10 || YIELDS || (scenario>=12 && scenario!=19 && scenario!=22))atomic_store(&s_last_ui,clock_us);
     else atomic_store(&s_last_ui,clock_us-201000);
     if(atomic_load(&s_frames)>=6 && (scenario==0 || scenario==2 || scenario==6 || scenario==8 || scenario==9 || scenario==34 || phase>=3))selected=MUSE_AVATAR_BUILTIN;
@@ -299,10 +317,14 @@ int main(int argc,char **argv) {
     /* 10: barely room above the 512 KiB reserve for pack, decoder, frames and
      * scratch. 11: a 1.75C online, where playback leaves sync under its
      * 1 MiB reserve until the worker yields. */
-    if(scenario==10 || LOOP_REFRESH)heap_total=512*1024+fake_dec_bytes(240,240)+2*(240*240*2+64)+32768+8192;
-    /* 35: room for the bulky pack once the pinned frame is returned.
+    if(scenario==10 || LOOP_REFRESH || scenario==38)heap_total=512*1024+fake_dec_bytes(240,240)+2*(240*240*2+64)+32768+8192;
+    /* 35, 36: room for the bulky pack once the pinned frame is returned.
      * Discarding the other poses would also work, but waste a flash reload. */
-    if(scenario==35)heap_total+=128000;
+    if(scenario==35 || scenario==36)heap_total+=128000;
+    /* 37: 700000 bytes above the reserve, for two 200000-byte clips: the full pack and a clip's copy fit, then the
+     * decoder beside the clip alone, but not beside the pack. 38 has scenario 10's room, for a pack that loads only
+     * without the frame and scratch the worker keeps. */
+    if(scenario==37)heap_total=512*1024+700000;
     if(scenario==11)heap_total=1300*1024;
     /* 13: room to play, but once yielded the kept frame alone leaves sync under its reserve. */
     if(scenario==13)heap_total=1100*1024;
@@ -393,6 +415,15 @@ int main(int argc,char **argv) {
     /* Counted heap across a loop end and an idle-to-working switch: no freeze,
      * no pack reload, and free PSRAM never dips under the 512 KiB reserve. */
     if(scenario==10) {assert(atomic_load(&s_frames)>=14 && opens>=3 && !atomic_load(&s_failed) && heap_min_free>=512*1024 && !allocations);}
+    /* Pose changes at the pressure that fit the first clip: each pose asked for is on show within two pictures' time
+     * (no 5 s wait and 30 s retry). Then a pause past the hold stops the worker with its last picture kept, and it
+     * starts again at the same pressure; free PSRAM never dips under the reserve. */
+    if(scenario==37 || scenario==38) {
+        assert(pose_asks==2 && !asked_at && slowest_pose<=2*(1000000/16) && !atomic_load(&s_failed) && opens>=3);
+        assert(hide && s_frame && atomic_load(&s_loaded)==0 && !atomic_load(&s_retry_after));
+        unsigned before=atomic_load(&s_frames);hide=false;resumed=true;shown_from=before;start_worker();
+        assert(atomic_load(&s_frames)>=before+3 && !atomic_load(&s_failed) && heap_min_free>=512*1024 && !s_frame && !allocations);
+    }
     if(scenario==13) {
         /* Yielded, the kept frame alone leaves sync's 8 KB identity request short of its 1 MiB reserve: sync
          * asks for that frame too, the still shows, and the request fits. Not while playing. A refresh running
@@ -607,9 +638,18 @@ class AvatarMotionRuntime(unittest.TestCase):
                 self.run_worker(board, [22])
 
     def test_admit_after_compaction_then_change_pose(self):
-        self.run_worker(None, [10, 35], bulky=True)
+        unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
+        # Over the 8 KiB headroom in scenario 10. Both poses still
+        # have to play, accounting for every byte and the reserve.
+        self.run_worker(None, [10, 35, 36], {'idle': [unit] * 8, 'working': [unit] * 8, 'waking': [unit + b'x' * 16000] * 8})
 
-    def run_worker(self, board, scenarios, bulky=False):
+    def test_pose_changes_at_the_pressure_that_fit_the_first(self):
+        unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
+        big = unit + b'x' * (25000 - 8 - len(unit))   # 25000 bytes a picture with its record: 200000 bytes a clip
+        self.run_worker(None, [37], {'idle': [big] * 8, 'working': [big] * 8})
+        self.run_worker(None, [38], {'idle': [unit] * 8, 'working': [unit] * 8, 'waking': [big] * 16})
+
+    def run_worker(self, board, scenarios, clips_by_kind=None):
         with tempfile.TemporaryDirectory() as tmp:
             stage = Path(tmp)
             stage_motion(stage)
@@ -618,13 +658,7 @@ class AvatarMotionRuntime(unittest.TestCase):
                     f.write(f'#define CONFIG_MUSE_BOARD_WAVESHARE_S3_{board} 1\n')
             (stage / 'test.c').write_text(HARNESS)
             unit = b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
-            pack = bytes(32) + clips.make_pack(bytes(32), {'idle': [unit] * 8, 'working': [unit] * 8})
-            if bulky:
-                # Over the 8 KiB headroom in scenario 10. Both poses still
-                # have to play, accounting for every byte and the reserve.
-                pack = bytes(32) + clips.make_pack(bytes(32), {
-                    'idle': [unit] * 8, 'working': [unit] * 8, 'waking': [unit + b'x' * 16000] * 8,
-                })
+            pack = bytes(32) + clips.make_pack(bytes(32), clips_by_kind or {'idle': [unit] * 8, 'working': [unit] * 8})
             exe = str(stage / 'motion')
             subprocess.run([*shlex.split(os.environ.get('CC', 'cc')), '-std=c11', '-D_POSIX_C_SOURCE=200809L',
                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', *LINK_GC,
