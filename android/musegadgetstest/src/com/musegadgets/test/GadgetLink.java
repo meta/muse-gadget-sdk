@@ -130,6 +130,9 @@ final class GadgetLink extends VideoLink {
     private long audioStartNs, audioFramesSent;
     private long aAvail, aRecv, aSent;
     private int txType = videoType;     /* what the device takes our Data writes as */
+    /* The device ended a stream itself: it may discard Data until our next change_data_type
+     * (mgcommands.h), whatever txType says. Only that change_data_type clears it (selectorFor). */
+    private boolean needSelector;
     volatile long statAudioBytes, statTypeSwitches;
     /* Time the audio loop had frames due but not the gadget's credit for them (playback credit stalls). */
     volatile long statAudioStarveUs;
@@ -1584,14 +1587,26 @@ final class GadgetLink extends VideoLink {
         Log.i(TAG, "audio: start_streaming " + (lc3 ? "LC3" : "SBC") + " 16 kHz (" + frameBytes + " B frames)");
     }
 
+    /* The gadget ended the playback (stop_streaming: its own end, or the answer to ours) or refused its
+     * start. Its own end holds Data until our next change_data_type (mgcommands.h), and a startAudio or
+     * stopAudio of ours that crossed it doesn't lift the hold (refused busy; nothing left to stop), so the
+     * next Data write sends one first (after our own stop, a spare one). */
     private void endAudioFromDevice() {
         synchronized (lock) {
             audioOn = false;
-            if (txType == audioType) {
-                /* Device-ended playback holds Data until our next change_data_type (mgcommands.h). */
-                txType = 0;
-            }
+            needSelector = true;
         }
+    }
+
+    /* Under lock: the change_data_type to write before a Data write of `type`, or null if none is needed. */
+    private byte[] selectorFor(int type) {
+        if (txType == type && !needSelector) {
+            return null;
+        }
+        txType = type;
+        needSelector = false;
+        statTypeSwitches++;
+        return new byte[] {(byte) Mg.CMD_CHANGE_DATA_TYPE, (byte) type};
     }
 
     void stopAudio() {
@@ -1842,10 +1857,8 @@ final class GadgetLink extends VideoLink {
                          * go out on the next pass (taking them here and
                          * sending the switch instead lost them, a skip and a
                          * click in the tone at every switch). */
-                        if (txType != audioType) {
-                            txType = audioType;
-                            statTypeSwitches++;
-                            ctl = new byte[] {(byte) Mg.CMD_CHANGE_DATA_TYPE, (byte) audioType};
+                        ctl = selectorFor(audioType);
+                        if (ctl != null) {
                             break;
                         }
                         byte[] a = takeAudio(k);
@@ -1888,10 +1901,8 @@ final class GadgetLink extends VideoLink {
                              * needs more in the air to carry the same rate. */
                             long cap = airCap * Math.max(12, connInterval) / 12;
                             if (sent - creditRecv + n <= Math.min(Math.min(creditAvail, bufferSize), cap)) {
-                                if (txType != videoType && cocOut == null) {
-                                    txType = videoType;
-                                    statTypeSwitches++;
-                                    ctl = new byte[] {(byte) Mg.CMD_CHANGE_DATA_TYPE, (byte) videoType};
+                                ctl = cocOut == null ? selectorFor(videoType) : null;
+                                if (ctl != null) {
                                     break;
                                 }
                                 chunk = new byte[n];
