@@ -2816,6 +2816,23 @@ extern "C" cJSON *noise_ctrl_device_health_json(bool for_bug_report) {
     cJSON_AddNumberToObject(tunnel, "tx_dropped", tun_stats.tx_dropped);
     cJSON_AddItemToObject(health, "tunnel", tunnel);
 #endif
+#if CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS && CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64
+    // Time since boot, each core's share of it idle and this session task's
+    // share running: two readings around a transfer say whether the processor
+    // held it back. The task moves between cores, so its own time matters.
+    cJSON *cpu = cJSON_CreateObject();
+    cJSON_AddNumberToObject(cpu, "time_ms", (double)(esp_timer_get_time() / 1000));
+    cJSON *idle = cJSON_AddArrayToObject(cpu, "idle_ms");
+    for (int core = 0; core < portNUM_PROCESSORS; core++) {
+        cJSON_AddItemToArray(idle, cJSON_CreateNumber((double)(ulTaskGetIdleRunTimeCounterForCore(core) / 1000)));
+    }
+    if (!for_bug_report) {   // a bug report is written on another task
+        TaskStatus_t self;
+        vTaskGetInfo(nullptr, &self, pdFALSE, eRunning);
+        cJSON_AddNumberToObject(cpu, "session_ms", (double)(self.ulRunTimeCounter / 1000));
+    }
+    cJSON_AddItemToObject(health, "cpu", cpu);
+#endif
     link_events_add_json(health, "connectivity_events",
                          for_bug_report ? LINK_EVENTS_CAPACITY
                                         : LINK_EVENTS_HEALTH_MAX);

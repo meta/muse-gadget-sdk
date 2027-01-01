@@ -766,8 +766,22 @@ The overlay gives the tunnel's connection 64 KiB TCP windows where other S3
 boards have 16 KiB. The dongle needs its PSRAM for this, and restarts if the
 PSRAM doesn't start.
 
-On one dongle near its router, three 10 MB transfers each way averaged 2.9
-Mbit/s to Muse and 3.3 from it.
+It also turns on the C5's faster AES-GCM, builds mbedTLS for speed and runs
+the app from PSRAM with a larger instruction cache. On one dongle near its
+router, three 10 MB transfers each way averaged:
+
+| | To Muse | From Muse |
+|---|---|---|
+| 64 KiB windows only | 2.9 Mbit/s | 3.3 Mbit/s |
+| With the faster encryption and PSRAM settings | 4.2 Mbit/s | 6.2 Mbit/s |
+
+The second row left about 95 KB of internal RAM free between transfers, against
+134 KB. To see whether the processor is the limit, ask for `device.health`
+before and after a transfer: its `cpu` has milliseconds since boot (`time_ms`),
+each core's idle time (`idle_ms`) and the tunnel session's running time
+(`session_ms`). A session that runs for nearly all of the transfer is the limit;
+in those runs it ran for about half of each transfer to Muse and two thirds of
+each one from it.
 
 If the picture is upside down in your USB port, tap BOOT twice: it turns half
 way round, and stays that way across restarts, updates and setup resets. Two
@@ -775,7 +789,8 @@ taps do nothing while a prompt fills the screen.
 `CONFIG_HOMEHUB_POCKET_DONGLE_FLIP=y` makes a build start the other way up. The
 wiring comes from [another project's check on one
 dongle](https://github.com/Mattboxx/RecoveryGateway/pull/76). Pairing, the
-screen, images and the tunnel have worked on one dongle with this firmware.
+screen, images and the tunnel have worked on one dongle with this firmware,
+including pairing from scratch with the settings above.
 
 ## M5Stack Core2 port
 

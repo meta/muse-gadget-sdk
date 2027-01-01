@@ -4016,11 +4016,15 @@ For app authoring and the guide to send Muse, see
   without releasing the controller's memory, so it can come back; the
   default build, which releases BLE after setup, can't.
   `tests/test_ble_commands.py` runs them against a fake client.
-- On the C5 with PSRAM, `CONFIG_HOMEHUB_FAST_GCM` (default on there) wraps
+- On the C5 with PSRAM (default on there) and the Pocket-Dongle-S3 (its
+  overlay), `CONFIG_HOMEHUB_FAST_GCM` wraps
   ESP-IDF's one-shot AES-GCM with `main/fast_gcm.c` for TLS and Noise. It
   takes about 19 KB of internal RAM (8-bit GHASH tables and the PSRAM staging
   buffer; see its Kconfig help). Turn it off to compare against IDF's;
   `tests/test_ghash32.py` checks the tables and its failure handling.
+- With FreeRTOS run-time stats on a 64-bit counter (the Pocket-Dongle-S3's
+  overlay), `device.health` adds `cpu`: `time_ms` since boot, `idle_ms` for
+  each core and the session task's `session_ms`.
 - The tunnel relays broadcast and multicast UDP between the VM and the LAN,
   takes the VM's `net.forward` (`CONFIG_HOMEHUB_NET_FORWARD`, default on) and
   reports the station's address in `link.register` (`main/tunnel_relay.c`,

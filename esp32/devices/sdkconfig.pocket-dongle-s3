@@ -61,3 +61,22 @@ CONFIG_LWIP_TCP_OOSEQ_MAX_PBUFS=12
 # buffers static, in internal RAM: 8, as on the other S3 boards, not 16.
 CONFIG_SPIRAM_IGNORE_NOTFOUND=n
 CONFIG_ESP_WIFI_STATIC_TX_BUFFER_NUM=8
+
+# The processor's side of the tunnel: every byte is encrypted twice (TLS and
+# Noise) from PSRAM buffers. The C5's faster AES-GCM, mbedTLS built for speed,
+# and the app's code and constants run from PSRAM, which is quicker than DIO
+# flash, behind a 32 KB instruction cache and 64-byte data cache lines as on
+# the other S3 boards with PSRAM. The data cache stays at 32 KB: 64 would take
+# another 32 KB of the internal RAM pairing needs. One dongle near its router went
+# from 2.9 to 4.2 Mbit/s to the VM and from 3.3 to 6.2 from it.
+CONFIG_HOMEHUB_FAST_GCM=y
+CONFIG_MBEDTLS_COMPILER_OPTIMIZATION_PERF=y
+CONFIG_SPIRAM_FETCH_INSTRUCTIONS=y
+CONFIG_SPIRAM_RODATA=y
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+CONFIG_ESP32S3_INSTRUCTION_CACHE_32KB=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+# device.health's cpu: how busy the cores and the session's task are, 64-bit
+# so it doesn't wrap after 71 minutes.
+CONFIG_FREERTOS_GENERATE_RUN_TIME_STATS=y
+CONFIG_FREERTOS_RUN_TIME_COUNTER_TYPE_U64=y
