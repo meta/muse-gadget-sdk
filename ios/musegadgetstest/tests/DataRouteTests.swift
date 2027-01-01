@@ -66,5 +66,14 @@ enum DataRouteTests {
         g.onControl(audioEnded)
         check(g.selector(for: Mg.typeVideoH264) == selectVideo,
               "video after a stop that crossed the gadget's end went unselected")
+
+        /* The gadget ends the video while Data is the video's, and the stream restarts before the next audio
+         * write: that write selects the audio. */
+        g = playing()
+        _ = g.selector(for: Mg.typeVideoH264)
+        g.onControl([Mg.cmdStreamVideo, Mg.vStopStreaming, 1])
+        g.startUiStreaming(w: 240, h: 240, fps: 15, kbps: 400, bands: 1)
+        check(g.selector(for: Mg.typeSbc) == Data([Mg.cmdChangeDataType, Mg.typeSbc]),
+              "audio after the gadget ended the video went unselected")
     }
 }

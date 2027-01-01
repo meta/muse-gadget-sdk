@@ -871,6 +871,7 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
             frameQ.removeAll()
             cur = nil
             queued = 0
+            needSelector = true   /* as after its end of the playback (endAudioFromDevice) */
             lock.unlock()
             mlog("gadget stopped the stream")
             listener?.onStreamStopped()

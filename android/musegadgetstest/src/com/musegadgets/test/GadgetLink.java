@@ -998,6 +998,7 @@ final class GadgetLink extends VideoLink {
                     frameQ.clear();
                     cur = null;
                     queuedBytes = 0;
+                    needSelector = true;   /* as after its end of the playback (endAudioFromDevice) */
                 }
                 l.onStreamStopped();
                 break;
