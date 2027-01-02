@@ -569,6 +569,9 @@ static void log_process(const struct log_backend *const backend, union log_msg_g
 	}
 	log_format_func_t fmt = log_format_func_t_get(LOG_OUTPUT_TEXT);
 
+	if (fmt == NULL) {
+		return;
+	}
 	log_line_len = 0;
 	fmt(&nus_log_output, &msg->log, LOG_OUTPUT_FLAG_LEVEL | LOG_OUTPUT_FLAG_CRLF_NONE);
 	log_line[log_line_len] = '\0';
