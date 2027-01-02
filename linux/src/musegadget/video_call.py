@@ -402,6 +402,7 @@ class VideoCall:
         seconds = time.monotonic() - stats.started if stats else 0.0
         return {
             "frames": self.video_frames,
+            "video_packets": stats.rtp_video if stats else 0,
             "size": "x".join(map(str, self.video_size)) if self.video_size else None,
             "fps": round(self.video_frames / seconds, 1) if seconds > 0 else 0.0,
             "kbit_per_s": round(stats.bytes_in * 8 / seconds / 1000) if seconds > 0 else 0,

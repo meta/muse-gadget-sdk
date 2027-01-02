@@ -438,7 +438,12 @@ def cmd_voice_call(args: argparse.Namespace) -> int:
 
 def _video_report(stats: dict, video) -> str:
     if not stats["frames"]:
-        return "Video: Muse sent no video on this call."
+        if stats["video_packets"]:
+            return ("Video: no complete frame assembled "
+                    "({video_packets} video RTP packet(s) received).").format(**stats)
+        if not stats["transport"]:
+            return "Video: media connection not established."
+        return "Video: no valid video RTP packets received."
     text = ("Video: {frames} frame(s) ({size}), {fps} fps, {kbit_per_s} kbit/s over {transport}, "
             "{dropped} dropped.").format(dropped=video.dropped, **stats)
     if stats["stopped"]:

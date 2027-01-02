@@ -233,13 +233,14 @@ async def read_request(vm):
     return request, json.loads(body) if body else None
 
 
-def test_cli_video_call_signals_over_noise_and_writes_h264(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("video_mode", ["complete", "incomplete", "none", "no_connection"])
+def test_cli_video_call_signals_over_noise_and_writes_h264(tmp_path, monkeypatch, capsys, video_mode):
     import base64
 
     from rtc_fake_edge import IDR, PPS, SPS, FakeEdge, join_response, offer_fields
     from test_video_call import opus_or_skip
 
-    from musegadget.rtc.rtp import START_CODE
+    from musegadget.rtc.rtp import START_CODE, build_rtp
 
     opus_or_skip()
     monkeypatch.setenv(config.STATE_DIR_ENV, str(tmp_path / "state"))
@@ -255,6 +256,14 @@ def test_cli_video_call_signals_over_noise_and_writes_h264(tmp_path, monkeypatch
 
         async def serve():
             edge = FakeEdge()
+            if video_mode == "incomplete":
+                # An authenticated RTP packet with a non-IDR NAL cannot
+                # produce a frame before a keyframe.
+                edge._media = lambda: [
+                    edge.srtp.protect_rtp(build_rtp(127, 1, 90000, 201, b"\x41\x01", marker=True))
+                ]
+            elif video_mode == "none":
+                edge._media = list
             await edge.start()
             try:
                 await vm.handshake()
@@ -267,6 +276,8 @@ def test_cli_video_call_signals_over_noise_and_writes_h264(tmp_path, monkeypatch
                 assert request.value.path == "/voice/calls/join" and join["call_media_type"] == "video"
                 offer = offer_fields(base64.b64decode(join["payload_b64"]))
                 edge.configure(offer, "updated")
+                if video_mode == "no_connection":
+                    edge.server_pwd = None  # never answer the ICE checks.
                 payload = base64.b64encode(join_response(offer, "updated")).decode()
                 await response(vm, request.stream_id, json.dumps({"ok": True, "result": {
                     "payload_b64": payload, "call": {}}}).encode(), end=True)
@@ -284,12 +295,27 @@ def test_cli_video_call_signals_over_noise_and_writes_h264(tmp_path, monkeypatch
     with wave.open(str(in_wav), "wb") as wav:
         wav.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
         wav.writeframes(TONE)
-    assert cli.main(["voice-call", "--vm-id", "target", "--in-wav", str(in_wav), "--idle-timeout", "0.5",
-                     "--out-wav", str(tmp_path / "out.wav"), "--video-out", str(video)]) == 0
+    args = ["voice-call", "--vm-id", "target", "--in-wav", str(in_wav), "--idle-timeout", "0.5",
+            "--out-wav", str(tmp_path / "out.wav"), "--video-out", str(video)]
+    if video_mode == "no_connection":
+        args += ["--overall-timeout", "0.5"]
+    assert cli.main(args) == (1 if video_mode == "no_connection" else 0)
     assert served[0].done() and served[0].exception() is None
-    assert video.read_bytes() == START_CODE + SPS + START_CODE + PPS + START_CODE + IDR
     out = capsys.readouterr().out
-    assert "Video: 1 frame(s) (448x768)" in out and "Video call ended: idle_timeout." in out
+    if video_mode == "complete":
+        assert video.read_bytes() == START_CODE + SPS + START_CODE + PPS + START_CODE + IDR
+        assert "Video: 1 frame(s) (448x768)" in out
+    elif video_mode == "incomplete":
+        assert video.read_bytes() == b""
+        assert "Video: no complete frame assembled (1 video RTP packet(s) received)." in out
+    elif video_mode == "none":
+        assert video.read_bytes() == b""
+        assert "Video: no valid video RTP packets received." in out
+    else:
+        assert video.read_bytes() == b""
+        assert "Video: media connection not established." in out
+    if video_mode != "no_connection":
+        assert "Video call ended: idle_timeout." in out
 
 
 def test_a_video_call_sends_no_more_audio_once_its_pairing_is_gone(tmp_path, monkeypatch):
