@@ -337,7 +337,7 @@ int main(int argc,char **argv) {
         (void)old;
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
     } else if(!strcmp(which,"matte_retry")) {
-        avatar_webp_set_budget(AVATAR_PEAK);fail_payload=1024;fail_payload_count=1;
+        avatar_webp_set_budget(AVATAR_PEAK);fail_payload=256; /* the mask itself */fail_payload_count=1;
         image_t *old=new_image(raw(),16,16,1);assert(old && !matte_image(old) && old->matte_pending);publish(old);
         const muse_avatar_image_t *held=muse_avatar_acquire();assert(held);
         free_psram(AVATAR_RESERVE);assert(!retry_matte(1) && s_image==old && old->raw_pixels[0]==0xffff);
@@ -349,7 +349,7 @@ int main(int argc,char **argv) {
         assert(held->data.pixels[0]==0xffff);muse_avatar_release(held);
     } else if(!strcmp(which,"replacement_matte_swap")) {
         image_t *old=seed();free_psram(3u*MIB);fail_queue_after_owner=true;serve(small_fixture,small_len,"\"small-2\"");
-        assert(refresh() && s_image!=old && nulls==1 && s_image->alpha && !s_image->matte_pending);
+        assert(refresh() && s_image!=old && nulls==0 && !fail_payload_count && s_image->alpha && !s_image->matte_pending);
         disk_matches(s_image->raw_pixels,512);
     } else if(!strcmp(which,"s3_replace")) {
         image_t *a=s3_seed(free_bytes);size_t old_live=avatar_webp_live_bytes();uint32_t crc_a=a->crc;
@@ -387,12 +387,21 @@ int main(int argc,char **argv) {
         image_t *a=s3_seed(free_bytes);uint32_t crc_a=a->crc;output_bytes=image_bytes(a);fail_after_output=2;
         serve(avatar_b,avatar_b_len,"\"avatar-b\"");
         assert(refresh() && !fail_after_output && s_image->crc!=crc_a && nulls==1 && s_image->alpha);
-    } else if(!strcmp(which,"s3_tight")) {
-        /* Less free than matting even one still needs: B shows unmatted (not A), and is matted once there's room. */
+    } else if(!strcmp(which,"s3_in_place")) {
+        /* The queue does not fit, but the mask and final display copy do. */
         image_t *a=s3_seed(free_bytes);uint32_t crc_a=a->crc;
+        free_psram(heap_total-heap_used-heap_other-3*MIB/4);serve(avatar_b,avatar_b_len,"\"avatar-b\"");
+        assert(refresh() && s_image->crc!=crc_a && !s_image->matte_pending && s_image->alpha && s_image_saved);
+        assert(min_free>=AVATAR_RESERVE);
+        disk_matches(s_image->raw_pixels,image_bytes(s_image));
+    } else if(!strcmp(which,"s3_tight")) {
+        /* Even the alpha plane is unavailable (fragmentation). Show B, then retry once it fits. */
+        image_t *a=s3_seed(free_bytes);uint32_t crc_a=a->crc;
+        fail_payload=466u*466u;fail_payload_count=8;
         free_psram(heap_total-heap_used-heap_other-3*MIB/4);serve(avatar_b,avatar_b_len,"\"avatar-b\"");
         assert(refresh() && s_image->crc!=crc_a && s_image->matte_pending && !s_image->alpha && s_image_saved && nulls==1);
         assert(!retry_matte(atomic_load(&s_generation)) && s_image->matte_pending);
+        fail_payload_count=0;
         free_psram(heap_total-heap_used-heap_other+3*MIB/4);
         assert(retry_matte(atomic_load(&s_generation)) && s_image->alpha && !s_image->matte_pending);
     } else if(!strcmp(which,"s3_unsaved")) {
@@ -569,7 +578,7 @@ endforeach()
     def test_matte_retry_shares_the_pinned_raw_until_success(self):
         self.run_case('matte_retry')
 
-    def test_replacement_matte_without_room_lets_the_shown_still_go_first(self):
+    def test_replacement_matte_without_queue_keeps_the_shown_still_until_ready(self):
         self.run_case('replacement_matte_swap')
 
     def test_s3_206_replaces_a_matted_466_still(self):
@@ -578,6 +587,9 @@ endforeach()
 
     def test_s3_206_failed_replacement_restores_the_shown_still_from_flash(self):
         self.run_case('s3_restore')
+
+    def test_s3_206_can_matte_without_the_queue(self):
+        self.run_case('s3_in_place')
 
     def test_s3_206_with_too_little_for_any_matte_shows_the_new_still_unmatted(self):
         self.run_case('s3_tight')
