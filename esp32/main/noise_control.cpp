@@ -2588,10 +2588,10 @@ static char *build_register_json(void) {
 #else
                 "Capture one still JPEG frame from the device camera. "
 #endif
-                "The frame is returned as base64 only when this command is explicitly invoked.",
+                "The frame is saved to your files: open payload.path to see it.",
                 nullptr, nullptr);
     cJSON_AddNumberToObject(
-        cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", 30000);
+        cJSON_GetObjectItem(commands, "camera.capture"), "timeout_ms", CAMERA_COMMAND_MS);
 #endif
 
 #if CONFIG_MUSE_STACKCHAN_COMMANDS
@@ -4580,7 +4580,7 @@ static bool s_ble_task_on;
 // close goes once; the client's closed state follows).
 static int64_t s_ble_idle_close_at;
 static bool s_ble_idle_closed;
-static const char *const TASK_NAMES[NOISE_TASK_KINDS] = {"user action", "face", "picture test"};
+static const char *const TASK_NAMES[NOISE_TASK_KINDS] = {"user action", "face", "picture test", "camera"};
 
 // What session.ping sends: the heartbeat a registered gadget already sends
 // on its own (noise_ctrl_heartbeat_due()), byte for byte. The VM takes it

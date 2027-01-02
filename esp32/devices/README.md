@@ -1599,9 +1599,13 @@ on screen. Tap the image to return to the avatar.
 With camera support enabled, a single click waits 350 ms before sleeping so
 that a double-click can open the camera without starting a voice note.
 
-The `camera.capture` command returns a JPEG in
-`payload.data_base64`, with `payload.format` set to `jpeg-base64`. During live
-preview it returns the latest frame. Otherwise it requests a fresh frame.
+The `camera.capture` command saves a JPEG in Muse's files, under
+`workspace/devices/camera/`, and returns its path in `payload.path`, with
+`payload.format` set to `jpeg`: Muse gets a command's result as text, so it
+opens the file to see the photo. If the photo can't be saved, it comes in
+`payload.data_base64` instead (`jpeg-base64`), and `payload.note` says why.
+During live preview it returns the latest frame. Otherwise it requests a fresh
+frame.
 Capture runs asynchronously and reports initialization, timeout, or busy errors.
 The camera uses the existing Himax firmware. It's powered only while a capture
 or the live view runs (a capture takes under a second, start-up included), and

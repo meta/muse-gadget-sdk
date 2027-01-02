@@ -63,6 +63,7 @@
 
 extern "C" {
 #include "cJSON.h"
+#include "camera_upload.h"  // CAMERA_UPLOAD_MS
 #include "link_events.h"   // LINK_EVENTS_RAM_ONLY, in a tunnel reset's reason (link_inbound.inc)
 }
 #include "mg_ble.h"
@@ -1430,6 +1431,17 @@ static void test_extra() {
         req_log k;
         int64_t ik = noise_ctrl_req_open_bound_hdr(live19, true, "GET", AVATAR, nullptr, true, on_req, nullptr, &k);
         CHECK(ik);
+        settle();
+        // camera.capture's hold keeps the session open past the idle close while its bound upload runs.
+        size_t held = notes.size();
+        noise_ctrl_task_hold(NOISE_TASK_CAMERA, CAMERA_COMMAND_MS);
+        settle();
+        for (int s = 0; s < CAMERA_UPLOAD_MS / 1000; s++) {
+            s_now += 1000 * 1000;
+            settle();
+        }
+        CHECK(!has_open_request(held, 0));
+        noise_ctrl_task_hold(NOISE_TASK_CAMERA, 0);
         settle();
         size_t m8 = notes.size();
         s_now += (int64_t)(NOISE_CTRL_IDLE_CLOSE_MS + 1000) * 1000;

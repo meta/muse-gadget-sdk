@@ -35,6 +35,7 @@ from host_sanitizers import sanitizer_flags  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 NOISE = (ROOT / "main" / "noise_control.cpp").read_text()
+CAMERA_MS = re.search(r"#define CAMERA_COMMAND_MS \d+", (ROOT / "main" / "noise_control.h").read_text()).group()
 KCONFIG = (ROOT / "main" / "Kconfig.projbuild").read_text()
 OVERLAYS = sorted((ROOT / "devices").glob("sdkconfig.*"))
 CJSON = cjson_dir()
@@ -162,6 +163,7 @@ class DeviceDescriptionTest(unittest.TestCase):
 #include <string.h>
 #include "cJSON.h"
 #define nullptr NULL
+{CAMERA_MS}
 typedef struct {{ char version[32]; }} esp_app_desc_t;
 static esp_app_desc_t app = {{ .version = "999.0.0-0123456789abcdefghij" }};
 const esp_app_desc_t *esp_app_get_description(void) {{ return &app; }}

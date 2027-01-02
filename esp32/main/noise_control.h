@@ -202,10 +202,12 @@ typedef enum {
     NOISE_TASK_USER = 0,    // a user action (noise_ctrl_user_action)
     NOISE_TASK_WAIT_FACE,   // the avatar face: a look owed (mg_face.c)
     NOISE_TASK_WAIT_IMAGE,  // the picture test: Muse asked for a picture (session_image.c)
+    NOISE_TASK_CAMERA,      // camera.capture: from the command to its answer (app.c)
     NOISE_TASK_KINDS,
 } noise_task_t;
 #define NOISE_CTRL_USER_TASK_MS (2 * 60 * 1000)
 #define NOISE_CTRL_WAIT_MAX_MS (15 * 60 * 1000)
+#define CAMERA_COMMAND_MS 60000         // camera.capture's timeout_ms, and its hold
 #define NOISE_CTRL_KEEPALIVE_MS 15000   // <= 20 s: under iOS's ~30 s suspension
 // An open session with no task left: the gadget closes it itself (open_request
 // [0], the close both apps drain gracefully) this long after the last task

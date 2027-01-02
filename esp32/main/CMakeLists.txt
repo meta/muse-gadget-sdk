@@ -124,6 +124,9 @@ set(GADGET_REQUIRES
     esp_driver_pcnt
 )
 
+if(CONFIG_MUSE_WATCHER_CAMERA OR CONFIG_MUSE_P4_CSI_CAMERA OR CONFIG_MUSE_MOSAICO_CAMERA)
+    list(APPEND GADGET_SRCS "camera_upload.c")
+endif()
 if(CONFIG_MUSE_AVATAR_SYNC)
     list(APPEND GADGET_SRCS "avatar_sync.c")
 endif()

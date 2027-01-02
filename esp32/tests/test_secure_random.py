@@ -64,6 +64,7 @@ NOT_SECURITY = {
                                             "names, sent inside the Noise session",
     "components_mosaico/muse_mosaico_iris/muse_ptest_iris.c": "the power test's boot id: no secret, no network",
     "main/avatar_sync.c": "the avatar fetch's retry jitter: timing only",
+    "main/camera_upload.c": "a photo's file name and its upload's multipart boundary: names, sent inside the Noise session",
     "main/vm_api.c": "the token and VM list retries' jitter: timing only",
     "components/muse/muse_settings_ui.c": "the WG1200 weather card's art style, picked for the prompt: no secret",
 }

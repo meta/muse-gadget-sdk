@@ -2275,7 +2275,8 @@ its constants.
   traffic owed (results to send, requests queued, waiting or open,
   link.register unanswered or a control message on its way), or a wait for
   something not yet received (`noise_ctrl_task_hold()`: the avatar face's
-  owed look, the picture test's ask; at most 15 min).
+  owed look, the picture test's ask, `camera.capture` until it's answered;
+  at most 15 min).
   Its start, with the link up and no session, asks for one at once; while
   it's active an open session gets an empty BodyChunk on the existing
   control stream (/link-control) after 15 s with nothing sent
