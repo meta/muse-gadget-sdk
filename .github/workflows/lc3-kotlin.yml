@@ -38,6 +38,7 @@ jobs:
     name: Conformance with liblc3
     # The runner image's JDK 17; the wrapper checks the Gradle download's SHA-256.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: android/lc3-kotlin
