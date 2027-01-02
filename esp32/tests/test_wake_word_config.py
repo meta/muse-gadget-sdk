@@ -219,8 +219,9 @@ int main(void) {
         self.assertLess(off, on)
         self.assertLess(wait.index("muse_chat_ready()", off), on)   # paired first
         self.assertLess(on, wait.index("voice_board_mic_start()"))
-        for name in ("wake_word_start()", "wake_word_stop()"):
-            self.assertEqual(voice.count(name), 1)
+        call = c_function(voice, "static void run_call(void)")
+        self.assertIn("wake_word_turn_wanted() && wake_word_start()", call)
+        self.assertEqual(voice.count("wake_word_stop()"), 1)
 
     def test_only_the_usb_console_turns_it_on(self):
         glue = code(read("main", "wake_word.c"))
@@ -308,7 +309,7 @@ int main(void) {
         kconfig = read("components", "muse_wakeword", "Kconfig")
         block = kconfig[kconfig.index("config MUSE_WAKEWORD_STARTS_CALL") :]
         block = block[: block.index("help")]
-        self.assertIn("depends on MUSE_ENABLED && MUSE_REALTIME_VOICE", block)
+        self.assertIn("depends on (MUSE_ENABLED || HOMEHUB_VOICE_BOARD_VOICE_PE || HOMEHUB_VOICE_BOARD_RESPEAKER_LITE) && MUSE_REALTIME_VOICE", block)
         self.assertIn("default n", block)
         glue = code(read("components", "muse", "muse_wakeword_glue.c"))
         tick = c_function(glue, "static void tick(const muse_wakeword_input_t *in)")

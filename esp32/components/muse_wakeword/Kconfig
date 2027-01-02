@@ -141,15 +141,15 @@ menu "Muse wake word"
 
     config MUSE_WAKEWORD_STARTS_CALL
         bool "A wake starts a live voice call instead of a voice note"
-        depends on MUSE_ENABLED && MUSE_REALTIME_VOICE
+        depends on (MUSE_ENABLED || HOMEHUB_VOICE_BOARD_VOICE_PE || HOMEHUB_VOICE_BOARD_RESPEAKER_LITE) && MUSE_REALTIME_VOICE
         default n
         help
             Muse replies to a gadget in text: a voice note is answered by
             captions, in silence, and only a live voice call is spoken. With
             this on, saying "Hey Muse" asks for a hands-free call
-            (muse_input_call_wake()) in place of the voice note, so Muse
-            answers aloud. The mic is shut while Muse is audible, so you
-            take turns, and the call ends on a press, after the idle limit
+            in place of the voice note. On Voice PE and reSpeaker Lite,
+            wake calls use half duplex for local wake interruption.
+            The call ends on a press, after the idle limit
             (CONFIG_MUSE_REALTIME_VOICE_IDLE_S) or at the length limit
             (CONFIG_MUSE_REALTIME_VOICE_MAX_S).
 

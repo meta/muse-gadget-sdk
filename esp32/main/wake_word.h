@@ -28,7 +28,8 @@
 //   is the full UI's own setting (NVS "muse"/"ww_on", default off), kept
 //   across restarts. Muse can only turn it off (wakeword.disable), and
 //   forgetting the owner turns it off.
-// - Nothing leaves the device for a wake that no speech follows: the voice
+// - Wake-started calls stream immediately upon connecting, even on a false wake.
+//   For notes nothing leaves the device without subsequent speech: the voice
 //   task waits up to CONFIG_MUSE_WAKEWORD_START_TIMEOUT_MS for speech
 //   before it opens a turn, and the note then starts with up to 1 s of
 //   the audio before that speech.

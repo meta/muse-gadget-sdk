@@ -333,7 +333,17 @@ static void run_call(void) {
     static int16_t pcm[REPLY_CHUNK];
     char text[96] = "";
     muse_vc_gate_t gate;
+#if VOICE_WAKE_WORD && CONFIG_MUSE_WAKEWORD_STARTS_CALL
+    bool detecting_reply = false;
+    bool reply = false, interrupted = false;
+    int64_t quiet_since = 0;
+    // Wake calls need a closed uplink for local interruption, even with AEC.
+    bool duplex = !s_wake_triggered && call_full_duplex();
+    if (!s_wake_triggered && !duplex && wake_word_enabled()) wake_word_arm();
+    bool local = !duplex && wake_word_turn_wanted() && wake_word_start();
+#else
     bool duplex = call_full_duplex();
+#endif
     muse_vc_gate_init(&gate, duplex, CALL_TAIL_US);
     bool live = false, hung_up = false, ended = false;
     int64_t give_up = 0;
@@ -349,11 +359,41 @@ static void run_call(void) {
     ESP_LOGI(TAG, "call: started (%s duplex)", duplex ? "full" : "half");
     while (!ended) {
         int peak = 0;
-        size_t got = voice_board_mic_read(chunk, CAPTURE_CHUNK, &peak);
+        size_t captured = voice_board_mic_read(chunk, CAPTURE_CHUNK, &peak);
+        size_t got = captured;   // frames eligible for upload
         int64_t now = esp_timer_get_time();
         // The mute switch is read after the capture and before anything is
         // handed on: a chunk captured while the switch went on is dropped.
         bool muted = voice_board_muted();
+#if VOICE_WAKE_WORD && CONFIG_MUSE_WAKEWORD_STARTS_CALL
+        // A disable, even followed by a quick re-enable, ends this wake's consent.
+        if (s_wake_triggered && !wake_word_turn_wanted()) muted = true;
+        // A quiet gap between sentences isn't the end of a reply. Match
+        // the full UI's three-second fallback for a missing completion.
+        if (reply) {
+            if (!muse_vc_gate_mic_open(&gate, now) || voice_player_queued()) quiet_since = now;
+            else if (muse_voice_call_reply_done() || now - quiet_since >= 3000000) reply = false;
+            if (reply) got = 0;
+        }
+        // During half-duplex playback only the local wake detector hears
+        // these samples. Never send its pre-roll or re-arm a disabled wake.
+        if (reply && wake_word_turn_wanted() && captured && !muted && live && !hung_up && !interrupted) {
+            if (!detecting_reply) {
+                wake_word_reset();
+                detecting_reply = true;
+                wake_word_listening(true);
+            }
+            if (wake_word_feed(chunk, captured) && wake_word_turn_wanted()) {
+                interrupted = true;
+                muse_voice_call_barge_in();  // the session flushes queued playback below
+                ESP_LOGI(TAG, "call: wake word interrupted reply");
+            }
+        } else if (detecting_reply) {
+            wake_word_reset();
+            detecting_reply = false;
+            wake_word_listening(false);
+        }
+#endif
         if (got && !muted && live && !hung_up && muse_vc_gate_mic_open(&gate, now)) {
             muse_voice_call_audio(chunk, got);
             led_status_set_level(peak / 12000.0f);
@@ -365,6 +405,15 @@ static void run_call(void) {
                 live = true;
                 led_status_set_voice(LED_VOICE_LISTENING);
                 break;
+#if VOICE_WAKE_WORD && CONFIG_MUSE_WAKEWORD_STARTS_CALL
+            case MUSE_VOICE_CALL_EV_REPLY_START:
+            case MUSE_VOICE_CALL_EV_REPLY:
+                if (local && live && !hung_up) {
+                    reply = true;
+                    quiet_since = now;
+                }
+                break;
+#endif
             case MUSE_VOICE_CALL_EV_SAY_AGAIN:
                 // Push-to-talk calls only; this board has no caption to ask on.
                 ESP_LOGI(TAG, "call: Muse dropped the input");
@@ -381,7 +430,7 @@ static void run_call(void) {
         bool press = false;
         voice_evt_t evt;
         while (xQueueReceive(s_events, &evt, 0) == pdTRUE) press |= evt == EVT_PRESS;
-        if (!hung_up && (press || muted || !got)) {
+        if (!hung_up && (press || muted || !captured)) {
             ESP_LOGI(TAG, "call: hanging up (%s)", press ? "press" : muted ? "muted" : "microphone failed");
             hung_up = true;
             give_up = now + CALL_END_WAIT_US;
@@ -394,7 +443,7 @@ static void run_call(void) {
                 ESP_LOGW(TAG, "call: no word that it ended");
                 break;
             }
-            if (!got) vTaskDelay(pdMS_TO_TICKS(20));   // no mic to pace the loop
+            if (!captured) vTaskDelay(pdMS_TO_TICKS(20));   // no mic to pace the loop
             continue;
         }
         // Move what has arrived to the player (up to 200 ms per pass).
@@ -405,16 +454,37 @@ static void run_call(void) {
                 // The caller barged in: drop what the player still holds.
                 voice_player_begin();
                 muse_vc_gate_flush(&gate, now);
+#if VOICE_WAKE_WORD && CONFIG_MUSE_WAKEWORD_STARTS_CALL
+                reply = interrupted = false;
+                if (detecting_reply) {
+                    wake_word_reset();
+                    wake_word_listening(false);
+                    detecting_reply = false;
+                }
+#endif
             }
             if (!n) break;
             int64_t queued = (int64_t)voice_player_queued() * 1000000 / VOICE_PLAYER_RATE;
             muse_vc_gate_playout(&gate, pcm, n, now, queued + CALL_SPEAKER_LAG_US);
             voice_player_write(pcm, n);
+#if VOICE_WAKE_WORD && CONFIG_MUSE_WAKEWORD_STARTS_CALL
+            if (local) {
+                reply = true;
+                quiet_since = now;
+            }
+#endif
         }
         if (live) {
-            led_status_set_voice(muse_vc_gate_mic_open(&gate, now) ? LED_VOICE_LISTENING : LED_VOICE_SPEAKING);
+            bool speaking = !muse_vc_gate_mic_open(&gate, now);
+#if VOICE_WAKE_WORD && CONFIG_MUSE_WAKEWORD_STARTS_CALL
+            speaking |= reply;
+#endif
+            led_status_set_voice(speaking ? LED_VOICE_SPEAKING : LED_VOICE_LISTENING);
         }
     }
+#if VOICE_WAKE_WORD && CONFIG_MUSE_WAKEWORD_STARTS_CALL
+    if (detecting_reply) wake_word_listening(false);
+#endif
     voice_board_mic_stop();
     led_status_set_level(0);
     if (ended && !hung_up) {
@@ -613,6 +683,21 @@ static bool wifi_turn(void) {
     led_status_set_level(0);
     led_status_set_voice(LED_VOICE_LISTENING);
 #if VOICE_WAKE_WORD
+#if CONFIG_MUSE_WAKEWORD_STARTS_CALL
+    if (s_wake_triggered) {
+        // The listener left the mic running for a note. Calls own their
+        // capture and never send the listener's pre-roll.
+        voice_board_mic_stop();
+        if (wake_word_turn_wanted() && !voice_board_muted() && muse_voice_call_ready()) {
+            run_call();
+        } else if (wake_word_turn_wanted() && !voice_board_muted()) {
+            return fail("voice call unavailable");
+        } else {
+            led_status_set_voice(LED_VOICE_IDLE);
+        }
+        return false;
+    }
+#endif
     if (s_wake_triggered && !wake_speech_follows()) {
         led_status_set_voice(LED_VOICE_IDLE);
         return false;

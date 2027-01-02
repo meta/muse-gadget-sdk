@@ -235,6 +235,9 @@ jobs:
           - board: home-assistant-voice
             target: esp32s3
             overlays: ";devices/sdkconfig.home-assistant-voice"
+          - board: home-assistant-voice-wake-call
+            target: esp32s3
+            overlays: ";devices/sdkconfig.home-assistant-voice;devices/sdkconfig.muse-wakeword;devices/sdkconfig.muse-realtime-voice"
           - board: espressif-s3-devkitc-1
             target: esp32s3
             overlays: ";devices/sdkconfig.espressif-s3-devkitc-1"

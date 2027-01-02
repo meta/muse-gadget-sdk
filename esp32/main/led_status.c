@@ -1731,6 +1731,9 @@ static bool voice_render(void) {
             float breath = 0.5f - 0.5f * cosf(2 * (float)M_PI * frame / 50);
             for (int i = 0; i < RING_LEDS; i++) {
                 px[i] = scaled(COLOR_GREEN, 0.2f + 0.8f * breath);
+#if CONFIG_MUSE_WAKEWORD_STARTS_CALL
+                if (s_wake_listening && i == 0 && (RING_LEDS > 1 || frame % 50 < 8)) px[i] = COLOR_LISTENING;
+#endif
             }
             break;
         }
