@@ -44,7 +44,10 @@ pairing, credentials and TLS trust, follow
 - To read the `screenId`, take the TV's DIAL description URL from the discovery entry
   for `urn:dial-multiscreen-org:service:dial:1`. Its response carries an
   `Application-URL` header; add a trailing slash if it has none. Read it each time and
-  do not hard-code it. Tested values: Samsung `http://<tv-ip>:7678/nservice/` giving
+  do not hard-code it. Use the description URL and the `Application-URL` only if each is
+  `http://<tv-ip>[:<port>]/<path>` with the confirmed IPv4 address as the host and no
+  user name, password, query or fragment: only the port and path may differ. Otherwise
+  stop and report it. Tested values: Samsung `http://<tv-ip>:7678/nservice/` giving
   `http://<tv-ip>:8080/ws/app/` (singular `app`); LG `http://<tv-ip>:1574/` giving
   `http://<tv-ip>:36866/apps`.
 
@@ -57,6 +60,10 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
 - TV requests go through Home Link only. The YouTube requests in this skill (the video
   lookup and the Lounge API) are internet requests to `www.youtube.com` and use the
   normal internet path. Never send a TV request over normal egress as a fallback.
+- Send TV requests only to the confirmed `<tv-ip>`, and YouTube requests only to
+  `https://www.youtube.com` with certificate checks on. Follow no redirects on any of
+  them, including in clients that follow them by default such as Python `requests`: a
+  `3xx` is a failure, so stop and report it, and never request its `Location`.
 - LG: the pairing and stored client key from the LG skill, and an SSAP client that can
   reach `wss://<tv-ip>:3001` through Home Link's HTTP `CONNECT` proxy. On the tested set,
   port 3000 was open but did not serve a WebSocket.
@@ -151,7 +158,8 @@ Launch the app at most once per request, and only if it is not already open.
 
 ## Get the Screen ID
 
-1. **Read it from the TV.** `GET <Application-URL>YouTube`. On a TV that allows the read,
+1. **Read it from the TV.** `GET <Application-URL>YouTube`, with the `Application-URL`
+   checked as in "Identify the Device". On a TV that allows the read,
    the XML reports `<state>`, and once the app is running it also carries
    `<additionalData>` with a `<screenId>`. With the app stopped the state is `stopped`
    and there is no `screenId`. After a launch, re-read every 5 seconds for up to 60
@@ -167,12 +175,17 @@ as above and use the stored `screenId`; that combination was not tested.
 
 ## Send the Video
 
+Every request here is a `POST` with headers `Origin: https://www.youtube.com/` and
+`Content-Type: application/x-www-form-urlencoded`, and its fields form-encoded in the body.
+
 1. Get a Lounge token: `POST https://www.youtube.com/api/lounge/pairing/get_lounge_token_batch`
    with form field `screen_ids=<screenId>`. The JSON carries `screens[0].loungeToken`.
 2. Open a session: `POST https://www.youtube.com/api/lounge/bc/bind?RID=0&VER=8&CVER=1` with
-   header `X-YouTube-LoungeId-Token: <loungeToken>` and the client form fields (`device`,
-   `id`, `name`, `mdx-version`, `pairing_type`, `app`). The response text contains the
-   session IDs as `["c","<SID>",...]` and `["S","<gsessionid>"]`.
+   the extra header `X-YouTube-LoungeId-Token: <loungeToken>` and the client form fields
+   `device=REMOTE_CONTROL`, `id=aaaaaaaaaaaaaaaaaaaaaaaaaa` (26 `a`s), `name=Python`,
+   `mdx-version=3`, `pairing_type=cast` and `app=android-phone-13.14.55`. The response is
+   not one JSON document; its text contains the session IDs as `["c","<SID>",...]` and
+   `["S","<gsessionid>"]`.
 3. Check that the TV is in the session. The same response carries a `loungeStatus` event
    listing the session's devices. With the TV's YouTube app open, the TV was listed as a
    `LOUNGE_SCREEN` device. With a made-up `screenId` the token and session requests still
@@ -180,9 +193,9 @@ as above and use the stored `screenId`; that combination was not tested.
    do not send the playback request: see Troubleshooting.
 4. Send the one playback request:
    `POST https://www.youtube.com/api/lounge/bc/bind?SID=<SID>&gsessionid=<gsessionid>&RID=1&VER=8&CVER=1`
-   with the same token header and form fields `count=1`, `req0__sc=setPlaylist`,
-   `req0_videoId=<video-id>`, `req0_currentTime=0`, `req0_currentIndex=-1`, an empty
-   `req0_listId` and `req0_audioOnly=false`.
+   with the same token header and only these form fields, not the client fields:
+   `count=1`, `req0__sc=setPlaylist`, `req0_videoId=<video-id>`, `req0_currentTime=0`,
+   `req0_currentIndex=-1`, an empty `req0_listId` and `req0_audioOnly=false`.
 5. Send it exactly once. Direct from a laptop it returned `200` at once; from the Muse
    runtime it once returned nothing within 30 seconds and the video still started. A
    missing response means the outcome is unknown: check the result, never resend.
@@ -190,9 +203,10 @@ as above and use the stored `screenId`; that combination was not tested.
 On the tested LG a video sent this way played with nobody touching the remote, both when
 no profile screen was showing and when YouTube's profile screen was already on display.
 
-The tested requests in steps 1, 2 and 4 copied casttube 0.2.1's headers and client form
-fields unchanged (`HEADERS` and `BIND_DATA` in its `YouTubeSession.py`, see Sources).
-Whether the Lounge API accepts other client identification was not tested.
+These headers and client fields are the tested values, copied unchanged from casttube
+0.2.1's `HEADERS` and `BIND_DATA` (see Sources). Whether the Lounge API accepts other
+client identification was not tested. Send the `Origin` header only to
+`www.youtube.com`, never to the TV (see Limits).
 
 ## LG Deep-Link Alternative
 
@@ -273,11 +287,11 @@ thing at a time. Do not resend a launch or the playback request while diagnosing
 
 ## Sources
 
-- [casttube `YouTubeSession.py`](https://github.com/ur1katz/casttube/blob/master/casttube/YouTubeSession.py) — Lounge token, bind and `setPlaylist` requests (version 0.2.1).
-- [ha-samsungtv-smart `samsungcast.py`](https://github.com/ollo69/ha-samsungtv-smart/blob/master/custom_components/samsungtv_smart/api/samsungcast.py) — reads `screenId` from `:8080/ws/app/YouTube` on Samsung TVs and hands it to casttube.
-- [ytcast](https://github.com/MarcoLucidi01/ytcast) — how DIAL's `screenId` bridges to the Lounge API, and `pairing/get_screen` with a TV code when DIAL is unavailable; its DIAL requests send a YouTube `Origin` header.
-- [RDK xdialserver `gdial-rest.c`](https://github.com/rdkcentral/xdialserver/blob/main/server/gdial-rest.c) — quotes the YouTube DIAL requirement that requests without an `Origin` header are rejected.
-- [samsung-tv-ws-api](https://github.com/xchwarze/samsung-tv-ws-api) — Samsung REST application endpoints on port 8001.
-- [home-assistant-lg-youtube](https://github.com/kiwaili/home-assistant-lg-youtube) — the `contentTarget` launch on webOS 4.10 and the already-open behavior.
-- [bscpylgtv SSAP client](https://github.com/chros73/bscpylgtv) — registration, `getForegroundAppInfo` and `system.launcher/launch` with params.
+- [casttube `YouTubeSession.py`](https://github.com/ur1katz/casttube/blob/56c1e02963415b965258b59fa526db610443ab8a/casttube/YouTubeSession.py) — `HEADERS`, `BIND_DATA` and the Lounge token, bind and `setPlaylist` requests in "Send the Video" (version 0.2.1).
+- [ha-samsungtv-smart `samsungcast.py`](https://github.com/ollo69/ha-samsungtv-smart/blob/0fd29c456effd9619794b01a441e2fac4c6e7999/custom_components/samsungtv_smart/api/samsungcast.py) — reads `screenId` from `:8080/ws/app/YouTube` on Samsung TVs and hands it to casttube.
+- [ytcast](https://github.com/MarcoLucidi01/ytcast/tree/2c04a4a46a2673c7e94ad4d1b22d9ccd5e72a93c) — how DIAL's `screenId` bridges to the Lounge API, and `pairing/get_screen` with a TV code when DIAL is unavailable; its DIAL requests send a YouTube `Origin` header.
+- [RDK xdialserver `gdial-rest.c`](https://github.com/rdkcentral/xdialserver/blob/652d90d18e5623a2e4f35a4bd34e9a91f71d7bed/server/gdial-rest.c) — quotes the YouTube DIAL requirement that requests without an `Origin` header are rejected.
+- [samsung-tv-ws-api](https://github.com/xchwarze/samsung-tv-ws-api/tree/bfc09693919ec9ca13a49282b19c86607a7f1dfa) — Samsung REST application endpoints on port 8001 (version 3.0.7).
+- [home-assistant-lg-youtube](https://github.com/kiwaili/home-assistant-lg-youtube/tree/4d593d6cc50ceeaac97a7e33822032fd0852d074) — the `contentTarget` launch on webOS 4.10 and the already-open behavior.
+- [bscpylgtv SSAP client](https://github.com/chros73/bscpylgtv/tree/191e8957a164a7a15b0b687071b534394a161aed) — registration, `getForegroundAppInfo` and `system.launcher/launch` with params.
 - [oEmbed](https://oembed.com/) — the lookup format; YouTube's endpoint is `https://www.youtube.com/oembed`.
