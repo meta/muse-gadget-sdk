@@ -1,6 +1,6 @@
 # Skill Catalog
 
-69 active skills: 67 device/family skills, one shared Google Cast skill, and one Linux wake-word setup skill.
+70 active skills: 67 device/family skills, one shared Google Cast skill, one shared YouTube-on-TVs skill, and one Linux wake-word setup skill.
 Use the matching device skill for model compatibility, setup, safety and supported operations.
 
 ## Gadget setup
@@ -46,6 +46,7 @@ Use the matching device skill for model compatibility, setup, safety and support
 - [Sonos speakers](gadget-sonos-speakers/SKILL.md) — playback, volume and grouping.
 - [Sony Bravia TVs](gadget-sony-bravia-tvs/SKILL.md) — local REST control of power, volume, inputs and apps with Pre-Shared Key authentication.
 - [VIZIO D40f-G9](gadget-vizio-d40f-g9/SKILL.md) — SmartCast management; Cast when advertised.
+- [YouTube on TVs](gadget-youtube-on-tvs/SKILL.md) — play one exact, verified video in the TV's YouTube app; tested on Samsung Tizen and LG webOS, unverified on other TVs that run the YouTube app.
 
 ## Printers and appliances
 
