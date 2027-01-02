@@ -277,6 +277,8 @@ never has a command's parameters, output or error message.
   the ESP32, and chosen by that id when setup named it; its name never is
   (`../protocols/test-vectors/vm-select-v1.json`, which both clients check). A 401 or 403 on the upgrade
   means fetch fresh VM credentials, not retry the same bearer.
+- Declare no `max_body_chunk` on the upgrade (the ESP32 firmware does): the
+  128 KiB receive limit already takes the protocol's largest frame, 64 KiB.
 - A 502, 503 or 504 from the edge on the upgrade means it couldn't reach the
   VM: a suspended VM has no route until something wakes it, and `fetch_vms`
   doesn't. (Any other 5xx is the edge's own trouble, which no wake fixes: the
