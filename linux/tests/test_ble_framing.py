@@ -85,3 +85,17 @@ def test_oversize_message_is_discarded():
     assembler = ChunkAssembler(max_bytes=20)
     chunks = encode_chunks(b"z" * 30, 23)
     assert [assembler.feed(c) for c in chunks] == [None, None]
+
+
+@pytest.mark.parametrize("mtu", [4, 5, 6])
+def test_mtu_without_payload_room_is_rejected(mtu):
+    with pytest.raises(ValueError, match="MTU"):
+        encode_chunks(b"data", mtu)
+
+
+def test_small_positive_payload_room_round_trips():
+    data = b"abc"
+    chunks = encode_chunks(data, 7)
+    assert all(len(chunk) == 4 for chunk in chunks)
+    assembler = ChunkAssembler()
+    assert [assembler.feed(chunk) for chunk in chunks] == [None, None, data]
