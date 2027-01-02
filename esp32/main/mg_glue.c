@@ -136,9 +136,8 @@ static uint32_t speaker_depth_us(void) {
     const muse_board_t *b = muse_board_get();
     if (!b) return UINT32_MAX;
     uint32_t us = muse_audio_dma_depth_us(b->i2s_dma_desc, b->i2s_dma_frames, MUSE_AUDIO_RATE);
-    if (b->speaker_speech_chain) {
-        us += (uint32_t)((uint64_t)MUSE_SPK_DSP_LOOKAHEAD * 1000000u / MUSE_AUDIO_RATE);
-    }
+    unsigned lookahead = (b->speaker_speech_chain ? 1u : 0u) + (b->speaker_equalizer ? 1u : 0u);
+    us += (uint32_t)((uint64_t)MUSE_SPK_DSP_LOOKAHEAD * 1000000u * lookahead / MUSE_AUDIO_RATE);
     return us;
 }
 
@@ -205,13 +204,20 @@ static int speaker_boost_db10(void) {
 // it runs (mg_chain_t, mg_chain.h): every reply chunk, silence while it still
 // holds audio, emptied when the speaker already went quiet on a reply.
 static muse_spk_chain_t *s_play_chain;
+static muse_spk_eq_t *s_play_eq;
 
 static void speaker_chain(int16_t *pcm, size_t n) {
-    muse_spk_chain_run(s_play_chain, pcm, n, MUSE_AUDIO_RATE);
+    if (s_play_chain) {
+        muse_spk_chain_run(s_play_chain, pcm, n, MUSE_AUDIO_RATE);
+    }
+    if (s_play_eq) {
+        muse_spk_eq_process(s_play_eq, pcm, n, MUSE_AUDIO_RATE);
+    }
 }
 
 static void speaker_chain_reset(void) {
-    muse_spk_chain_reset(s_play_chain);
+    if (s_play_chain) muse_spk_chain_reset(s_play_chain);
+    if (s_play_eq) muse_spk_eq_reset(s_play_eq);
 }
 
 static void attention(void) {
@@ -811,13 +817,25 @@ void mg_glue_start(void) {
 #if CONFIG_MUSE_ENABLED
     // The board, whether or not the Muse boot task has published muse_board yet.
     const muse_board_t *b = muse_board ? muse_board : muse_board_get();
-    if (b && b->speaker_speech_chain &&
-        (s_play_chain = heap_caps_calloc_prefer(1, sizeof(*s_play_chain), 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT,
-                                               MALLOC_CAP_8BIT)) != NULL) {
-        platform.speaker_chain = speaker_chain;
-        platform.speaker_chain_reset = speaker_chain_reset;
-    } else if (b && b->speaker_speech_chain) {
-        ESP_LOGW("link.mg", "no memory for the speaker's speech chain: replies play unchained");
+    if (b && (b->speaker_speech_chain || b->speaker_equalizer)) {
+        if (b->speaker_speech_chain) {
+            s_play_chain = heap_caps_calloc_prefer(1, sizeof(*s_play_chain), 2,
+                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
+        }
+        if (b->speaker_equalizer) {
+            s_play_eq = heap_caps_calloc_prefer(1, sizeof(*s_play_eq), 2,
+                                                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
+        }
+        if (s_play_chain || s_play_eq) {
+            platform.speaker_chain = speaker_chain;
+            platform.speaker_chain_reset = speaker_chain_reset;
+        }
+        if (b->speaker_speech_chain && !s_play_chain) {
+            ESP_LOGW("link.mg", "no memory for the speaker's speech chain: replies play unchained");
+        }
+        if (b->speaker_equalizer && !s_play_eq) {
+            ESP_LOGW("link.mg", "no memory for the speaker's equalizer: replies play without EQ");
+        }
     }
 #endif
 #if CONFIG_MUSE_ENABLED && CONFIG_MUSE_GADGET_BLE_VIDEO

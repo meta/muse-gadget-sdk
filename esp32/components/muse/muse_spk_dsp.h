@@ -24,9 +24,10 @@
  * through muse_audio_write; muse_audio.h):
  *   1. high-pass, 4th-order Butterworth (two biquads) at hpf_hz: the 200-800
  *      Hz of speech the speaker can't make only eats the amp's headroom;
- *   2. a compressor: peak detector (attack, release), hard knee at thr_db,
+ *   2. five optional peaking EQ bands (100, 300, 1000, 3000 and 6000 Hz);
+ *   3. a compressor: peak detector (attack, release), hard knee at thr_db,
  *      ratio, then makeup_db;
- *   3. a peak limiter at ceil_db: 2 ms look-ahead, instant-ish attack,
+ *   4. a peak limiter at ceil_db: 2 ms look-ahead, instant-ish attack,
  *      lim_release_ms release, and a final clamp, so no sample ever passes
  *      the ceiling (-1 dBFS: DAC -6 dBFS at volume 100, under the amp's clip).
  * Its per-sample math is made cheap for the S31 (log2 / exp2 by polynomial, within
@@ -38,6 +39,10 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#define MUSE_SPK_EQ_BANDS 5
+#define MUSE_SPK_EQ_BLOB_LEN 8
+#define MUSE_SPK_EQ_MAX_BOOST_DB 32
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,6 +56,7 @@ typedef struct {
     float attack_ms, release_ms;
     float ceil_db;          /* the limiter's ceiling, dBFS (<= 0) */
     float lim_release_ms;
+    float eq_db[MUSE_SPK_EQ_BANDS];   /* 100, 300, 1000, 3000 and 6000 Hz peaking bands */
 } muse_spk_dsp_cfg_t;
 
 /* The defaults (measured): 700 Hz, -30 dBFS, 4:1, +20 dB, 3 / 120 ms, -1 dBFS, 50 ms. */
@@ -64,6 +70,8 @@ typedef struct {
     int nbq;                         /* high-pass biquads (0 or 2) */
     float b[2][5];                   /* b0 b1 b2 a1 a2 (a0 = 1) */
     float z[2][2];                   /* transposed direct form II state */
+    float eq_b[MUSE_SPK_EQ_BANDS][5];
+    float eq_z[MUSE_SPK_EQ_BANDS][2];
     float att, rel;                  /* compressor detector coefficients */
     float env;                       /* detector level, linear (1 = full scale) */
     float makeup;                    /* linear */
@@ -84,7 +92,18 @@ typedef struct {
     float comp_gr_max;               /* dB, positive */
     float lg_min;                    /* the limiter's smallest gain */
     float out_peak;                  /* the largest output sample, linear */
-} muse_spk_dsp_t;   /* ~390 bytes */
+} muse_spk_dsp_t;   /* ~600 bytes */
+
+typedef struct {
+    int8_t band_db[MUSE_SPK_EQ_BANDS];   /* -6..+6 dB */
+    uint8_t boost_db;                    /* 0..MUSE_SPK_EQ_MAX_BOOST_DB, before the peak limiter */
+} muse_spk_eq_cfg_t;
+
+typedef struct {
+    muse_spk_dsp_t limiter;
+    uint32_t gen;
+    bool made;
+} muse_spk_eq_t;
 
 void muse_spk_dsp_init(muse_spk_dsp_t *d, const muse_spk_dsp_cfg_t *c, int rate);
 /* Starts afresh with the same settings: filters, detector, gain and look-ahead emptied (what it held is gone). */
@@ -103,6 +122,19 @@ typedef struct {
     float out_peak_db;               /* dBFS */
 } muse_spk_dsp_stats_t;
 void muse_spk_dsp_stats(muse_spk_dsp_t *d, muse_spk_dsp_stats_t *out, bool reset);
+
+/* Five-band EQ configuration shared by the device speaker and streamed audio.
+ * The versioned blob persists independently in NVS ("muse_spk"/"eq"). */
+void muse_spk_eq_defaults(muse_spk_eq_cfg_t *c);
+bool muse_spk_eq_settings_ok(const muse_spk_eq_cfg_t *c);
+void muse_spk_eq_config(muse_spk_eq_cfg_t *out, uint32_t *gen);
+bool muse_spk_eq_preview(const muse_spk_eq_cfg_t *c);   /* live update, RAM only */
+bool muse_spk_eq_set(const muse_spk_eq_cfg_t *c);       /* live update and persist */
+void muse_spk_eq_restore(void);                         /* discard previews and restore the last saved settings */
+void muse_spk_eq_blob_pack(const muse_spk_eq_cfg_t *c, uint8_t out[MUSE_SPK_EQ_BLOB_LEN]);
+bool muse_spk_eq_blob_unpack(const uint8_t *blob, size_t len, muse_spk_eq_cfg_t *c);
+void muse_spk_eq_process(muse_spk_eq_t *eq, int16_t *pcm, size_t n, int rate);
+void muse_spk_eq_reset(muse_spk_eq_t *eq);
 
 /*
  * The chain's settings (>spk.dsp), shared by the console and every chain
