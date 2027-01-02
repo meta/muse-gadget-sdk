@@ -26,14 +26,27 @@ GADGET_EXPORT(on_start) void on_start(void)
     int32_t side = w < h ? w : h;
     int32_t inset = sys_info(INFO_SAFE_INSET) + side / 12;
     int32_t width = w - inset * 2, height = (h - inset * 2) / 3;
-    if (width < 1 || height < 1) return;
+    if (width < 1 || height < 1) {
+        sys_exit();
+        return;
+    }
 
     int32_t canvas = ui_create(W_CANVAS, UI_ROOT);
-    ui_set(canvas, P_WIDTH, w);
-    ui_set(canvas, P_HEIGHT, h);
-    cv_fill(canvas, 0x121214);
+    /* Setting the second dimension allocates the RGB565 pixels. The widget
+     * alone can fit even when the full screen does not. */
+    if (canvas <= 0 || ui_set(canvas, P_WIDTH, w) < 0 || ui_set(canvas, P_HEIGHT, h) < 0 ||
+        cv_fill(canvas, 0x121214) < 0) {
+        sys_log("Could not open a full-screen canvas");
+        sys_exit();
+        return;
+    }
 
     int32_t style = ui_style_create();
+    if (style <= 0) {
+        sys_log("Could not create the card style");
+        sys_exit();
+        return;
+    }
     ui_style_set(style, P_RADIUS, side / 20);
     ui_style_set(style, P_BG_COLOR, 0x5E7FA6);
     ui_style_set(style, P_BG_GRAD_COLOR, 0x7E639F);

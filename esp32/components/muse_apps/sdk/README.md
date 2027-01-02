@@ -79,7 +79,7 @@ that the physical gadget lacks a screen or sensors.
 | `examples/timer.c` (8 KB) | A foreground countdown with hour/minute/second wheels and large fixed-width digits. Tap to pause or resume; double-tap to finish. The talk button goes back to the picker (and there resets the wheels), the second button exits, and tapping the finished screen restores the selected duration |
 | `examples/chat.c` (6 KB) | Muse's chat in bubbles in a scrolling column, the reply growing as Muse writes it, and what Muse is doing at the top. The talk button still talks to Muse (with touch or a second button to close it); the second button asks it for a joke |
 | `examples/dashboard.c` (3 KB) | The battery, a motion chart from the accelerometer, a soil probe if there is one, Muse's latest reply, and a count kept between runs |
-| `examples/canvas_effects.c` | Canvas cards with rounded borders, gradients and shadows, reusing a shared style |
+| `examples/canvas_effects.c` | Canvas cards with gradients and shadows, checking the canvas allocation before drawing |
 | `examples/orientation_test.c` | Roll, pitch and yaw from the `orientation` device, the held pose from `accel` events, and the sample rate received |
 | `examples/whoopie.c` (4 KB) | A whoopie cushion: a tap or the talk button squashes it, puffs of air escape and it plays `pfft.raw` from its folder with `snd_play` (`MUSE.md`'s Sound says how to make one) |
 | `examples/capacitive_touch_test.c` | The `capacitive_touch` device: the live slider position from pad A (0 %) to pad B (100 %), and each pad press, release and swipe as it arrives |
