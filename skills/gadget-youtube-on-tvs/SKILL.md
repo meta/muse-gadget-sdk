@@ -317,8 +317,8 @@ thing at a time. Do not resend a launch or the playback request while diagnosing
 
 - Tested on one TV per brand, with one or two videos and one or two runs per path. Treat
   other models, firmware and YouTube app versions as unverified until checked. The LG
-  runs of the main flow came minutes after a profile had been chosen by hand, not after
-  the TV had been off for a long time, and ran direct from a laptop, not through Home
+  runs of the main flow came soon after a profile had been chosen by hand, not after the
+  TV had been off for a long time. Most ran direct from a laptop; one went through Home
   Link.
 - The main flow depends on YouTube's Lounge API, which is undocumented and can change or
   stop working without notice. A Lounge request leaves a remote-control client listed on
