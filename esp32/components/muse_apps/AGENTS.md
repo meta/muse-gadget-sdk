@@ -177,6 +177,11 @@ wheels' hashes in `sdk/zig.txt`:
 `pip install --require-hashes -r components/muse_apps/sdk/zig.txt`), checking
 imports and signatures against `api.capabilities.json`, exports and the manifest.
 
+With animated avatars, the app task can pause the decoder after the download
+and before setting the budget. Only drop the kept frame if the app still
+falls below the minimum. Release the hold on failed launches and when the
+app stops, including replacement, preemption and a trap during startup.
+
 Each app's PSRAM budget is set at start: free PSRAM minus a 1 MB reserve for
 the gadget, capped at 2 MB, refusing below 1 MB (`budget_now()`). It covers
 WAMR code, linear memory and stack, module allocations (`muse_apps_alloc`)

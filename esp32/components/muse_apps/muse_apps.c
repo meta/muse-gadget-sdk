@@ -51,6 +51,9 @@
 #include "muse_ui.h"
 #include "muse_voice.h"
 #include "sdkconfig.h"
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+#include "muse_avatar_motion.h"
+#endif
 #if CONFIG_MUSE_VIDEO
 #include "muse_video.h"
 #endif
@@ -625,6 +628,39 @@ static size_t budget_now(size_t also_free)
     return b & ~(size_t)(65536 - 1);
 }
 
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+/* Only the app task owns this hold. Other users (including sync) can have
+ * their own, and even a timed out yield has to be balanced. */
+static bool s_avatar_held;
+#endif
+
+static size_t launch_budget(size_t also_free)
+{
+    size_t budget = budget_now(also_free);
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    if (budget < BUDGET_MAX_BYTES) {
+        s_avatar_held = true;
+        if (muse_avatar_motion_yield(true) && budget_now(also_free) < BUDGET_MIN_BYTES) {
+            /* Keep the picture for a quick return unless admission needs it.
+             * A display reader can still own it, so count only free memory. */
+            muse_avatar_motion_drop_frame();
+        }
+        budget = budget_now(also_free);
+    }
+#endif
+    return budget;
+}
+
+static void release_avatar(void)
+{
+#if CONFIG_MUSE_AVATAR_ANIMATIONS
+    if (s_avatar_held) {
+        s_avatar_held = false;
+        muse_avatar_motion_yield(false);
+    }
+#endif
+}
+
 /* The loaded app's budget (from its start, on_start included); with none,
  * what one started now would get. */
 size_t muse_apps_mem_budget(void)
@@ -974,6 +1010,7 @@ static void stop(int reason, const char *message, bool keep_view)
     muse_apps_log("stopped (%s%s%s) after %u frames, %u events, peak %u KB", s_last.reason, message ? ": " : "",
                   message ? message : "", (unsigned)s_app.frames, (unsigned)s_app.events, (unsigned)(peak / 1024));
     unload();
+    release_avatar();
     s_app.started_us = 0;
 }
 
@@ -1316,6 +1353,7 @@ static bool ends_with(const char *s, const char *tail)
  * launcher if it asked, else the face if the view had the screen. */
 static void run_failed(const req_t *r, bool covered, const char *code, const char *message)
 {
+    release_avatar();
     muse_apps_reply(&r->o, muse_apps_error(code, message));
     if (r->o.from == MUSE_APPS_FROM_LAUNCHER) {
         char note[80];
@@ -1368,12 +1406,12 @@ static void run(req_t *r)
     }
     int64_t t1 = esp_timer_get_time();
 
-    size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     /* The download (or the console's 256 KB upload buffer) is freed once the
      * module is loaded, before the app can grow into its budget. */
     size_t freed_soon = bytes ? heap_caps_get_allocated_size(bytes) : 0;
-    size_t budget = budget_now(freed_soon);
+    size_t budget = launch_budget(freed_soon);
     if (budget < BUDGET_MIN_BYTES) {
+        size_t free_psram = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
         free(bytes);
         snprintf(err, sizeof(err), "not enough memory: %u KB free, an app needs at least %u KB plus %u KB to spare",
                  (unsigned)((free_psram + freed_soon) / 1024), BUDGET_MIN_BYTES / 1024, RESERVE_BYTES / 1024);
