@@ -61,6 +61,10 @@ set(GADGET_SRCS
     "factory_test.c"
 )
 
+if(CONFIG_HOMEHUB_DEVICE_WAKE_BENCH AND NOT CONFIG_MUSE_GADGET_BLE_STANDALONE)
+    list(APPEND GADGET_SRCS "wake_on_lan.c" "wake_on_lan_packet.c")
+endif()
+
 if(CONFIG_GADGET_SDK_TOKEN_CONSOLE)
     list(APPEND GADGET_SRCS "sdk_token_console.c")
 endif()

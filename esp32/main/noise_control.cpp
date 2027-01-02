@@ -2232,6 +2232,12 @@ static char *build_register_json(void) {
                 " Also returns structured capabilities: board, devices and WASM API discovery."
 #endif
                 , nullptr, nullptr);
+#if CONFIG_HOMEHUB_DEVICE_WAKE_BENCH && !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    cJSON *wake_required = cJSON_CreateObject();
+    cJSON_AddItemToObject(wake_required, "mac", string_param("Target unicast MAC"));
+    add_command(commands, "device.wake", "Send Wake-on-LAN; report packets sent",
+                wake_required, nullptr);
+#endif
 #if CONFIG_HOMEHUB_TUNNEL && !CONFIG_MUSE_GADGET_BLE_STANDALONE
     // Offered only where app.c handles it: a BLE-only gadget has no network to scan.
     add_command(commands, "device.discover",

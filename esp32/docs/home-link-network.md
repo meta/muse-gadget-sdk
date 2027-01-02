@@ -152,6 +152,24 @@ DHCP's ports (67 or 68, as `port` or `to_port`); for a TCP or UDP port a
 device socket holds; when `to_port` already relays (UDP) or forwards (TCP)
 another device port; and beyond 8 TCP forwards or 16 UDP forwards.
 
+## `device.wake` (bench only)
+
+`CONFIG_HOMEHUB_DEVICE_WAKE_BENCH` is off by default. Enable it only on an
+isolated bench Link and VM. It advertises and accepts `device.wake` with one
+required field, `mac`, a unicast MAC address with colon or hyphen separators.
+There are no caller-supplied network destinations, ports, or payload bytes.
+
+The Link sends up to three magic packets to the Wi-Fi station's subnet
+broadcast address on UDP port 9, 100 ms apart. It accepts at most one burst
+per second. A successful result contains `{"sent": 3}` or a lower positive
+count if only some sends succeeded. This counts local sends, not delivery
+or a device waking. Check the target's control service separately. The
+firmware refuses invalid MACs or a request without a usable station address.
+
+Don't enable it in shipping firmware until target-specific authorization is
+in place. Pairing with the Link alone doesn't authorize waking every device
+on its LAN. The prototype does not use or change tunnel UDP forwarding.
+
 ## The LAN address
 
 `link.register`'s `metadata` carries `"lan_ipv4"` (dotted quad) and

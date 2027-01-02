@@ -333,6 +333,16 @@ menu "ESP32 Device SDK"
             the classic ESP32) should disable this. The control API to the VM
             keeps working; the status turns green once the control session is up.
 
+    config HOMEHUB_DEVICE_WAKE_BENCH
+        bool "Enable device.wake for isolated bench builds only"
+        depends on HOMEHUB_TUNNEL && !MUSE_GADGET_BLE_STANDALONE
+        default n
+        help
+            Advertise and accept device.wake over the control session. This
+            paired VM can then send Wake-on-LAN packets for any valid MAC on
+            the station's LAN. Do not enable in shipping firmware until the
+            command has target-specific authorization.
+
     config HOMEHUB_TUNNEL_UDP_IDLE_S
         int "Seconds an idle UDP flow keeps its NAPT mapping"
         depends on HOMEHUB_TUNNEL

@@ -94,6 +94,9 @@
 #include "tunnel_netif.h"
 #include "tunnel_relay.h"
 #include "net_discovery.h"
+#if CONFIG_HOMEHUB_DEVICE_WAKE_BENCH && !CONFIG_MUSE_GADGET_BLE_STANDALONE
+#include "wake_on_lan.h"
+#endif
 #include "ota.h"
 #include "link_pairing.h"
 #include "bug_report.h"
@@ -4405,6 +4408,75 @@ static cJSON *command_error(const char *code, const char *message) {
     return result;
 }
 
+#if CONFIG_HOMEHUB_DEVICE_WAKE_BENCH && !CONFIG_MUSE_GADGET_BLE_STANDALONE
+typedef struct {
+    noise_ctrl_session_generation_t session_generation;
+    char request_id[64];
+    uint8_t packet[WAKE_ON_LAN_PACKET_SIZE];
+} device_wake_args_t;
+
+static cJSON *device_wake_result(wake_on_lan_status_t status, unsigned sent) {
+    if (status == WAKE_ON_LAN_NOT_CONNECTED) {
+        return command_error("not_connected", "Wi-Fi has no usable station address");
+    }
+    if (status == WAKE_ON_LAN_SEND_FAILED) {
+        return command_error("send_failed", "No Wake-on-LAN packets were sent");
+    }
+    cJSON *result = cJSON_CreateObject();
+    cJSON *payload = cJSON_AddObjectToObject(result, "payload");
+    if (!cJSON_AddBoolToObject(result, "ok", true) ||
+        !cJSON_AddNumberToObject(payload, "sent", sent)) {
+        cJSON_Delete(result);
+        return command_error("out_of_memory", "Couldn't report Wake-on-LAN result");
+    }
+    return result;
+}
+
+static void device_wake_task(void *arg) {
+    device_wake_args_t *args = arg;
+    unsigned sent;
+    wake_on_lan_status_t status = wake_on_lan_send(args->packet, &sent);
+    noise_ctrl_send_command_result(args->session_generation, args->request_id,
+                                   device_wake_result(status, sent));
+    free(args);
+    vTaskDelete(NULL);
+}
+
+static cJSON *device_wake_command(cJSON *params, const char *request_id,
+                                 noise_ctrl_session_generation_t session_generation) {
+    uint8_t packet[WAKE_ON_LAN_PACKET_SIZE];
+    const cJSON *mac = cJSON_GetObjectItemCaseSensitive(params, "mac");
+    if (!cJSON_IsObject(params) || params->child != mac || !cJSON_IsString(mac)
+        || mac->next || !wake_on_lan_make_packet(mac->valuestring, packet)) {
+        return command_error("invalid_params", "Provide only a valid unicast MAC address");
+    }
+
+    // Command handlers are serialized on the Noise session task.
+    static int64_t next_wake_us;
+    const int64_t now = esp_timer_get_time();
+    if (now < next_wake_us) {
+        return command_error("rate_limited", "Wait one second between wake requests");
+    }
+    device_wake_args_t *args = malloc(sizeof(*args));
+    cJSON *async = cJSON_CreateObject();
+    if (!args || !cJSON_AddBoolToObject(async, "_async", true)) {
+        free(args);
+        cJSON_Delete(async);
+        return command_error("out_of_memory", "Couldn't prepare Wake-on-LAN request");
+    }
+    args->session_generation = session_generation;
+    snprintf(args->request_id, sizeof(args->request_id), "%s", request_id);
+    memcpy(args->packet, packet, sizeof(packet));
+    if (xTaskCreate(device_wake_task, "device_wake", 4096, args, 4, NULL) != pdPASS) {
+        free(args);
+        cJSON_Delete(async);
+        return command_error("out_of_memory", "Couldn't start Wake-on-LAN task");
+    }
+    next_wake_us = now + 1000000;
+    return async;
+}
+#endif
+
 static char *json_strdup_string(cJSON *params, const char *key) {
     cJSON *item = params ? cJSON_GetObjectItem(params, key) : NULL;
     if (!cJSON_IsString(item) || !item->valuestring || !*item->valuestring) {
@@ -5347,6 +5419,11 @@ static cJSON *on_ws_command(
 #if CONFIG_HOMEHUB_NET_FORWARD
     if (strcmp(command, "net.forward") == 0) {
         return net_forward_command(params);
+    }
+#endif
+#if CONFIG_HOMEHUB_DEVICE_WAKE_BENCH && !CONFIG_MUSE_GADGET_BLE_STANDALONE
+    if (strcmp(command, "device.wake") == 0) {
+        return device_wake_command(params, request_id, session_generation);
     }
 #endif
 #if CONFIG_HOMEHUB_TUNNEL && !CONFIG_MUSE_GADGET_BLE_STANDALONE
