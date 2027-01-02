@@ -189,6 +189,6 @@ esp_err_t voice_board_init(void) {
     if (err == ESP_OK) err = i2s_channel_enable(s_tx);
     if (err != ESP_OK) return err;
     voice_board_set_volume(60);
-    ESP_LOGI(TAG, "reSpeaker audio ready; XIAO BOOT is push-to-talk");
+    ESP_LOGI(TAG, "reSpeaker audio ready; talk button: %s", CONFIG_HOMEHUB_BUTTON_LABEL);
     return ESP_OK;
 }

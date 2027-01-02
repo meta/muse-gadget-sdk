@@ -23,8 +23,8 @@ commands it lists.
 ## What it can do
 
 - People talk to Muse from it: holding the talk button (the centre button on
-  the Voice PE, the XIAO's BOOT button on the reSpeakers) records a voice
-  note, sent on release. Muse answers in the Muse app.
+  the Voice PE, XIAO BOOT by default on the reSpeakers, or Usr on a Lite
+  configured for it) records a voice note, sent on release. Muse answers in the Muse app.
 - The dial sets the speaker volume on the Voice PE. If it lists
   `voice.configure`, the volume it sets is kept across restarts.
 - If it lists `device.discover`, it's a bridge to the home network. The scan
