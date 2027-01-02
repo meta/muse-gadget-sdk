@@ -91,7 +91,8 @@ class PublishPamPuckTest(unittest.TestCase):
 
     def test_read_release_version_uses_the_esp32_dir(self) -> None:
         # The path is relative to the esp32 directory, never the cwd.
-        self.assertEqual(pub.read_release_version(ROOT), "1.1.0")
+        version = (ROOT / "version.txt").read_text().strip()
+        self.assertEqual(pub.read_release_version(ROOT), version)
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(pub.PublishError):
                 pub.read_release_version(Path(tmp))
@@ -236,11 +237,12 @@ class PublishPamPuckTest(unittest.TestCase):
                 pub.check_release_absent(ROOT, "t")
 
     def test_dry_run_writes_manifest_and_uploads_nothing(self) -> None:
+        version = (ROOT / "version.txt").read_text().strip()
         with tempfile.TemporaryDirectory() as tmp:
             build_dir = Path(tmp) / "build"
             out_dir = Path(tmp) / "out"
             build_dir.mkdir()
-            raw = _fake_bin("1.1.0", 2048)
+            raw = _fake_bin(version, 2048)
             (build_dir / "muse-gadget.bin").write_bytes(raw)
             (build_dir / "sdkconfig").write_text(
                 'CONFIG_GADGET_SDK_TOKEN=""\n'
@@ -287,11 +289,12 @@ class PublishPamPuckTest(unittest.TestCase):
             manifest = json.loads((out_dir / "pam-puck-manifest.json").read_text())
             self.assertEqual(manifest["sha256"], hashlib.sha256(raw).hexdigest())
             self.assertEqual(manifest["size"], len(raw))
-            self.assertEqual(manifest["version"], "1.1.0")
-            self.assertEqual(manifest["file"], "pam-puck-v1.1.0.bin")
+            self.assertEqual(manifest["version"], version)
+            self.assertEqual(manifest["file"], f"pam-puck-v{version}.bin")
             self.assertTrue((out_dir / manifest["file"]).exists())
 
     def test_keep_only_latest_retention_and_cleanup_guards(self) -> None:
+        version = (ROOT / "version.txt").read_text().strip()
         # list_older_pam_releases ignores current tag and non-pam-puck tags.
         def fake_list(cmd, **_kw):
             return subprocess.CompletedProcess(
@@ -357,7 +360,7 @@ class PublishPamPuckTest(unittest.TestCase):
             build_dir = Path(tmp) / "build"
             out_dir = Path(tmp) / "out"
             build_dir.mkdir()
-            raw = _fake_bin("1.1.0", 2048)
+            raw = _fake_bin(version, 2048)
             (build_dir / "muse-gadget.bin").write_bytes(raw)
             (build_dir / "sdkconfig").write_text(
                 'CONFIG_GADGET_SDK_TOKEN=""\n'
@@ -387,7 +390,10 @@ class PublishPamPuckTest(unittest.TestCase):
                     return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
                 if cmd[:3] == ["gh", "release", "view"] and "--json" in cmd:
                     return subprocess.CompletedProcess(
-                        cmd, 0, stdout=json.dumps({"tagName": "pam-puck-v1.1.0", "assets": []}), stderr=""
+                        cmd,
+                        0,
+                        stdout=json.dumps({"tagName": f"pam-puck-v{version}", "assets": []}),
+                        stderr="",
                     )
                 raise AssertionError(f"unexpected command: {cmd}")
 
@@ -431,9 +437,9 @@ class PublishPamPuckTest(unittest.TestCase):
                         cmd,
                         0,
                         stdout=json.dumps({
-                            "tagName": "pam-puck-v1.1.0",
+                            "tagName": f"pam-puck-v{version}",
                             "assets": [
-                                {"name": "pam-puck-v1.1.0.bin", "size": len(raw)},
+                                {"name": f"pam-puck-v{version}.bin", "size": len(raw)},
                                 {"name": "pam-puck-manifest.json", "size": 300},
                             ],
                         }),
@@ -456,17 +462,17 @@ class PublishPamPuckTest(unittest.TestCase):
                 ])
             self.assertEqual(rc, 0)
             self.assertEqual(
-                order, ["create:pam-puck-v1.1.0", "verify", "delete:pam-puck-1.0.0-gold"]
+                order, [f"create:pam-puck-v{version}", "verify", "delete:pam-puck-1.0.0-gold"]
             )
 
             # The uploaded asset is pam-puck-v<version>.bin from version.txt.
             manifest = json.loads((out_dir / "pam-puck-manifest.json").read_text())
-            self.assertEqual(manifest["version"], "1.1.0")
-            self.assertEqual(manifest["file"], "pam-puck-v1.1.0.bin")
+            self.assertEqual(manifest["version"], version)
+            self.assertEqual(manifest["file"], f"pam-puck-v{version}.bin")
             self.assertEqual(
                 manifest["url"],
                 "https://github.com/utsavdotpro/muse-gadget-sdk/releases/download/"
-                "pam-puck-v1.1.0/pam-puck-v1.1.0.bin",
+                f"pam-puck-v{version}/pam-puck-v{version}.bin",
             )
 
     def test_validate_image_version_and_safe_clean(self) -> None:
