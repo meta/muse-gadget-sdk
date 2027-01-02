@@ -84,6 +84,8 @@ class LiveUsers:
         if self.sending:
             # The acknowledgement supplies IDs; matching text could hide an
             # unrelated phone/web message with the same words.
+            if any(pending_id == identifier for pending_id, _ in self.pending):
+                return []
             if len(self.pending) >= 64:
                 raise ValueError('Too many user messages arrived before the send acknowledgement')
             self.pending.append((identifier, text))

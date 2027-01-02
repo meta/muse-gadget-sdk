@@ -129,6 +129,28 @@ def test_live_users_read_the_text_field_too():
     assert users.feed(event('message.user', 'local', text='typed here')) == []
 
 
+def test_live_users_replays_do_not_fill_the_pending_queue():
+    users = LiveUsers()
+    users.sending = True
+    for seq in range(70):
+        item = event('message.user', 'phone', content='same words')
+        item['seq'] = seq
+        assert users.feed(item) == []
+    assert users.feed(event('message.user', 'web', content='same words')) == []
+    assert users.finish_send() == ['same words', 'same words']
+
+
+def test_live_users_ignore_pending_duplicates_even_at_capacity():
+    users = LiveUsers()
+    users.sending = True
+    for i in range(64):
+        users.feed(event('message.user', str(i), content=str(i)))
+    assert users.feed(event('message.user', '0', content='repeat')) == []
+    with pytest.raises(ValueError, match='Too many user messages'):
+        users.feed(event('message.user', 'new', content='new'))
+    assert users.finish_send({'result': {'message_id': '0'}}) == [str(i) for i in range(1, 64)]
+
+
 def test_live_users_bound_text_storage_and_sequences():
     users = LiveUsers()
     item = event('message.user', 'first', content='hello')
