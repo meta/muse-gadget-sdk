@@ -2566,6 +2566,7 @@ static void passport_reset(void) {
     reset();
     board.poll_buttons = passport_poll;
     s_aux_down = false; ap_mv = 3300;
+    s_key = s_key_seen = KEY_NONE; s_key_count = s_keys_lost = 0;   /* no key held over from the case before */
     aux_run(0, 50);
 }
 static unsigned passport_polls(int n) {
@@ -2665,6 +2666,50 @@ static void passport_masked(void) {
     prompt(1000);
     aux_run(1000, 1100);
     ap_mv = 300; aux_run(1100, 1200);              /* DOWN pressed after the prompt, under OK */
+    assert(confirms == 1 && !pending);
+}
+
+/* The AI Passport's key held while its contact breaks for up to 70 ms: the node rises through the windows above the
+ * key's to no key and back. It stays that one press: no release, no press of a key above it, and no up for the pairing
+ * prompt. Let go for longer it's released, and two quick taps (up 90 ms between them) stay two. */
+static void passport_contact_break(void) {
+    static const int below[] = { 0, 300 };         /* UP and DOWN: OK's window is above both */
+    for (int k = 0; k < 2; k++) {
+        for (int polls = 1; polls <= 7; polls++) {
+            passport_reset();
+            ap_mv = below[k];
+            assert(passport_polls(3) & (k ? MUSE_BTN_AUX_PRESS : MUSE_BTN_UP));
+            ap_mv = 1000;                          /* the break dwells in OK's window */
+            assert(!passport_polls(polls));
+            ap_mv = below[k];
+            assert(!passport_polls(20));
+        }
+    }
+    passport_reset();
+    ap_mv = 595;                                   /* OK: talk, held */
+    assert(passport_polls(3) & MUSE_BTN_TALK_PRESS);
+    for (int i = 0; i < 3; i++) {                  /* breaks add up to more than a release takes: each is its own */
+        ap_mv = 3300; assert(!passport_polls(7));
+        ap_mv = 595; assert(!passport_polls(1));
+    }
+    ap_mv = 3300;
+    assert(!passport_polls(7));
+    assert(passport_polls(1) == MUSE_BTN_TALK_RELEASE);   /* let go: one release, 80 ms on */
+
+    passport_reset();
+    for (int i = 0; i < 2; i++) {                  /* two quick taps of DOWN */
+        ap_mv = 300; assert(passport_polls(5) == MUSE_BTN_AUX_PRESS);
+        ap_mv = 3300; assert(passport_polls(9) == MUSE_BTN_AUX_RELEASE);
+    }
+
+    passport_reset();
+    ap_mv = 300; aux_run(50, 1000);                /* DOWN held from before */
+    prompt(1000);
+    ap_mv = 3300; aux_run(1000, 1040);             /* its contact breaks after the prompt */
+    ap_mv = 300; aux_run(1040, 1200);
+    assert(!confirms && pending);
+    ap_mv = 3300; aux_run(1200, 1300);             /* let go, and pressed again */
+    ap_mv = 300; aux_run(1300, 1400);
     assert(confirms == 1 && !pending);
 }
 
@@ -2773,6 +2818,59 @@ static void s216_pwr_release_press_release(void) {
     run(600, 700);
     assert(!s_talk_down && downs == ups);
     per_pin = false;
+}
+
+/* The Core2 v1.1's PWR (its aux key, seen only by the AXP2101's latch; it confirms a setup): its press edge is the aux
+ * press, counted from the PMU read before it, and its release edge the release. A press held from before the prompt
+ * and let go after it confirms nothing, though the latch adds a short press at the release; the next press does. A
+ * click between two PMU reads after the prompt confirms. A hold from before muse_pmu_init() cleared the latch, let go
+ * after it, is no press at all, its short or long press with it (gestures latched at the release or partway through
+ * a hold that began before boot): no aux press, and no power-off. */
+static void c2v11_reset(void) {
+    reset();
+    board.poll_buttons = c2v11_poll;
+    c2v11_btnb = 0; c2v11_talk_pressed = false;
+    pmu_sts = 0; pmu_fail = false; power_offs = 0;
+    aux_run(0, 100);
+}
+static unsigned c2v11_events(int polls) {
+    unsigned ev = 0;
+    uint32_t up[PRESS_KEYS];
+    for (int i = 0; i < polls; i++) ev |= poll_keys(up);
+    return ev;
+}
+static void core2_v11_pwr(void) {
+    c2v11_reset();
+    pmu_sts = PKEY_NEG_EDGE;                      /* PWR pressed before the prompt, and held */
+    aux_run(100, 200);
+    assert(!pmu_sts);
+    prompt(200);                                  /* the prompt arms with PWR down */
+    aux_run(200, 400);
+    pmu_sts = PKEY_POS_EDGE | PKEY_SHORT;         /* let go after it: a short press latched with the release */
+    aux_run(400, 500);
+    assert(!confirms && pending);
+    pmu_sts = PKEY_NEG_EDGE;                      /* pressed again, after the prompt */
+    aux_run(500, 600);
+    assert(confirms == 1 && !pending);
+    pmu_sts = PKEY_POS_EDGE | PKEY_SHORT;
+    aux_run(600, 700);
+
+    c2v11_reset();
+    prompt(100);
+    aux_run(100, 200);
+    pmu_sts = PKEY_NEG_EDGE | PKEY_POS_EDGE | PKEY_SHORT;   /* a click between two PMU reads, after the prompt */
+    aux_run(200, 300);
+    assert(confirms == 1 && !pending);
+}
+static void core2_v11_boot_hold(void) {
+    c2v11_reset();                                /* PWR held through boot: muse_pmu_init() cleared its press edge */
+    pmu_sts = PKEY_POS_EDGE | PKEY_SHORT;         /* let go after it */
+    assert(!(c2v11_events(4) & MUSE_BTN_AUX_PRESS) && !pmu_sts);
+    pmu_sts = PKEY_LONG;                          /* held past the long press, then let go */
+    unsigned ev = c2v11_events(4);
+    pmu_sts = PKEY_POS_EDGE;
+    ev |= c2v11_events(4);
+    assert(!(ev & MUSE_BTN_AUX_PRESS) && !pmu_sts && !power_offs);
 }
 
 /* The S3 1.75 (BOOT talks, PWR is aux, seen only by the AXP2101's latch): a PWR press latched before the prompt, its
@@ -3467,6 +3565,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "s216_click")) s216_click();
     else if (!strcmp(argv[1], "s216_one_poll")) s216_one_poll();
     else if (!strcmp(argv[1], "s216_pwr_rpr")) s216_pwr_release_press_release();
+    else if (!strcmp(argv[1], "core2_v11_pwr")) core2_v11_pwr();
+    else if (!strcmp(argv[1], "core2_v11_boot_hold")) core2_v11_boot_hold();
     else if (!strcmp(argv[1], "second_key_release")) second_key_release();
     else if (!strcmp(argv[1], "sticky_unsure")) sticky_unsure();
     else if (!strcmp(argv[1], "sticky_same_after_failure")) sticky_same_after_failure();
@@ -3478,6 +3578,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(argv[1], "passport_keys")) passport_keys();
     else if (!strcmp(argv[1], "passport_masked")) passport_masked();
     else if (!strcmp(argv[1], "passport_second_outage")) passport_second_outage();
+    else if (!strcmp(argv[1], "passport_contact_break")) passport_contact_break();
     else return 2;
     return 0;
 }
@@ -3904,6 +4005,14 @@ S216_FAKES = r'''
 /* The S3 2.16: KEY3 and BOOT on GPIO, PWR on the AXP2101's latch (muse_pmu.c's read above); both KEY3 and PWR talk. */
 static muse_gpio_button_t s216_key, s216_boot;
 static int muse_pmu_set_key_shutdown(bool on) { (void)on; return ESP_OK; }
+'''
+
+C2V11_FAKES = r'''
+/* The M5Stack Core2 v1.1: BtnB on its touch strip (talk; its zone read faked: 1 held, 0 not, -1 a failed read), PWR
+ * (aux) on the AXP2101's latch (muse_pmu.c's read above). */
+static bool c2v11_talk_pressed;
+static int c2v11_btnb;
+static int c2v11_zone(void) { return c2v11_btnb; }
 '''
 
 XIAO_KEY_FAKES = r'''
@@ -4358,6 +4467,8 @@ static muse_mode_t muse_state_mode(float *t) { if (t) *t = 0; return MUSE_MODE_I
 static float muse_state_progress(void) { return 0; }
 static float muse_state_level(void) { return 0; }
 static float muse_state_happiness(void) { return 0; }
+struct muse_reader_t { bool text_only; };
+static muse_reader_t muse_state_reader(void) { return {}; }
 static bool muse_voice_reply_waiting(void) { return false; }
 static void muse_state_caption(char *out, size_t n, uint32_t *version) { (void)n, (void)version; out[0] = 0; }
 static void muse_pixel_render(const muse_pose_t *) {}
@@ -4945,6 +5056,12 @@ class PairingFreshPress(unittest.TestCase):
         s216_names = {"s_key": "s216_key", "s_boot": "s216_boot", "poll_buttons": "s216_poll"}
         code += S216_FAKES + re.sub(r"\b(s_key|s_boot|poll_buttons)\b", lambda m: s216_names[m[1]],
                                     block(s216, "static unsigned poll_buttons(void)", "\nstatic void wait_buttons("))
+        # The Core2 v1.1: the AXP2101 branch of the Core2's poll_buttons, with BtnB's strip faked and PWR read through
+        # muse_pmu.c's key latch above.
+        c2_names = {"s_talk_pressed": "c2v11_talk_pressed", "tp_zone": "c2v11_zone", "poll_buttons": "c2v11_poll"}
+        code += C2V11_FAKES + "#define CONFIG_BSP_PMU_AXP2101 1\n" + re.sub(
+            r"\b(s_talk_pressed|tp_zone|poll_buttons)\b", lambda m: c2_names[m[1]],
+            block(c2, "static unsigned poll_buttons(void)", "\n}\n") + "\n}\n") + "#undef CONFIG_BSP_PMU_AXP2101\n"
         xiao = (MUSE / "boards/board_seeed_xiao_amoled.c").read_text()
         xiao_names = {"s_keys": "xa_keys", "s_key_stable": "xa_key_stable", "s_enter_up_seq": "xa_enter_up_seq",
                       "s_back_up_seq": "xa_back_up_seq", "exp_read": "xa_exp_read", "poll_buttons": "xa_poll",
@@ -5005,7 +5122,7 @@ class PairingFreshPress(unittest.TestCase):
             + block(sticky, "/* The digitizer counts rows from the bottom. */", "\n#if CONFIG_MUSE_STICKY_SD"))
         passport = (MUSE / "boards/board_ai_passport.c").read_text()
         code += AI_PASSPORT_FAKES
-        code += "\n".join(re.findall(r"^#define BTN_(?:UP_MAX_MV|DOWN_MAX_MV|OK_MAX_MV|STABLE)\b.*", passport, re.M))
+        code += "\n".join(re.findall(r"^#define BTN_(?:UP_MAX_MV|DOWN_MAX_MV|OK_MAX_MV|STABLE|HELD)\b.*", passport, re.M))
         code += "\n" + block(passport, "typedef enum { KEY_NONE", "\n")
         code += "\nstatic btn_key_t s_key, s_key_seen;\nstatic uint8_t s_key_count;\nstatic uint8_t s_keys_lost;\n"
         code += block(passport, "static btn_key_t key_at(int mv)", "\nstatic btn_key_t read_key(void)")
@@ -5364,6 +5481,12 @@ class PairingFreshPress(unittest.TestCase):
     def test_s3_216_pwr_release_press_release_between_reads_leaves_no_turn_open(self):
         self.run_case("s216_pwr_rpr")
 
+    def test_core2_v11_pwr_held_from_before_the_prompt_confirms_nothing_and_a_fresh_press_does(self):
+        self.run_case("core2_v11_pwr")
+
+    def test_core2_v11_pwr_held_through_boot_and_let_go_is_no_press_and_no_power_off(self):
+        self.run_case("core2_v11_boot_hold")
+
     def test_cardputer_and_s3_216_the_second_keys_release_ends_the_turn_it_took(self):
         self.run_case("second_key_release")
 
@@ -5381,6 +5504,9 @@ class PairingFreshPress(unittest.TestCase):
 
     def test_ai_passport_a_second_adc_outage_keeps_the_first_lost_press(self):
         self.run_case("passport_second_outage")
+
+    def test_ai_passport_held_key_whose_contact_breaks_stays_one_press(self):
+        self.run_case("passport_contact_break")
 
     def test_the_bench_confirms_in_a_release_build_too(self):
         self.run_case("bench", "muse_rel")

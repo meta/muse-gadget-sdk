@@ -2487,7 +2487,8 @@ static char *build_register_json(void) {
         cJSON *sound_required = cJSON_CreateObject();
         cJSON_AddItemToObject(sound_required, "path", string_param("e.g. workspace/chime.mp3"));
         add_command(commands, "sound.play",
-                    "Plays an MP3 saved on this VM on the speaker (max 512 KB, cut at 30 s). Success means queued.",
+                    "Plays an MP3 saved on this VM on the speaker (16 MB, 600 s max). Chat audio doesn't play here: "
+                    "use it for audio you send. Success means queued.",
                     sound_required, nullptr);
         cJSON_AddNumberToObject(cJSON_GetObjectItem(commands, "sound.play"), "timeout_ms", 60000);
     }
@@ -2496,7 +2497,7 @@ static char *build_register_json(void) {
     muse_apps_advertise(commands);   // app.run and app.stop
 #endif
 
-#if CONFIG_HOMEHUB_VOICE
+#if CONFIG_HOMEHUB_VOICE_SPEAKER   // a microphone-only board has no volume to set
     cJSON *volume_optional = cJSON_CreateObject();
     cJSON *volume_param = cJSON_CreateObject();
     cJSON_AddStringToObject(volume_param, "type", "integer");
