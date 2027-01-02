@@ -50,6 +50,14 @@ int main(void)
     muse_vstats_taps_t t = { 0 };
     while (fgets(line, sizeof(line), stdin)) {
         line[strcspn(line, "\n")] = 0;
+        if (!strncmp(line, "size ", 5)) {
+            unsigned size = atoi(line + 5);
+            muse_vstats_sample_t s = { .video = true, .codec = "H.264", .coded_w = size, .coded_h = size,
+                                        .shown_w = 466, .shown_h = 466 };
+            muse_vstats_acc_t a = { 0 };
+            char lines[MUSE_VSTATS_LINES][MUSE_VSTATS_COLS];
+            if (muse_vstats_lines(&a, &s, lines)) puts(lines[0]);
+        }
         if (!strncmp(line, "tap ", 4)) {
             long long ms;
             int b;
@@ -86,6 +94,10 @@ class CallStatsTest(unittest.TestCase):
     def run_lines(self, lines: list[str]) -> list[str]:
         return run_child([str(self.exe)], input="\n".join(lines) + "\n", text=True, capture_output=True,
                          check=True).stdout.splitlines()
+
+    def test_dimensions_fit_or_keep_the_visible_prefix(self) -> None:
+        self.assertEqual(self.run_lines(["size 232", "size 65535"]),
+                         ["H.264 232x232>466x466", "H.264 65535x65535>466x466"[:23]])
 
     def test_five_taps_show_it_the_first_still_toggles(self) -> None:
         self.assertEqual(self.run_lines(["tap 1000 0", "tap 1300 0", "tap 1600 0", "tap 1900 0", "tap 2200 0"]),
