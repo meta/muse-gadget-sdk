@@ -20,6 +20,9 @@
 #include <string.h>
 #include <stdlib.h>
 
+#ifdef MUSE_DISCOVERY_BOUFFALO
+#include "muse_discovery_adapter.h"
+#else
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -27,6 +30,8 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "wifi_mgr.h"
+#endif
 #include "cJSON.h"
 
 #include "lwip/sockets.h"
@@ -34,8 +39,6 @@
 #include "lwip/etharp.h"
 #include "lwip/ip4_addr.h"
 #include "lwip/tcpip.h"
-
-#include "wifi_mgr.h"
 
 static const char *TAG = "link.discover";
 
@@ -94,7 +97,9 @@ static int sanitize_ascii(char *s) {
 #define MAX_VENDOR  128
 #define MAX_HEARD   256   // distinct senders kept for the silent hint
 
+#ifndef DISCOVERY_MAX_JSON_BYTES
 #define DISCOVERY_MAX_JSON_BYTES (256 * 1024)
+#endif
 // Covers network/source metadata and the link.result envelope, including the
 // escaped 63-byte request ID. The daemon caps the entire JSON at 256 KiB.
 #define DISCOVERY_METADATA_BYTES 4096

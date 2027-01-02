@@ -1,0 +1,21 @@
+menuconfig MUSE_MEDIA
+    bool "Board display, audio and voice interaction"
+    default n
+    depends on PSRAM
+    select MULTIMEDIA
+    select BSP_AUDIO_CODEC
+    select BSP_AUDIO_PLAYER
+    select TJPGDEC
+    help
+      Optional board media bundle. The BL618DG profile selects JY6316;
+      the BL616CL AVE profile selects ES8388 and ST7796 DBI. Core Muse
+      pairing stays available without this component.
+
+if MUSE_MEDIA
+config MUSE_LOCAL_TTS
+    bool "Computer-hosted TTS backend"
+    default n
+    help
+      Requires an explicitly configured, reachable computer TTS service.
+      This custom backend is optional and is not an official cloud TTS API.
+endif

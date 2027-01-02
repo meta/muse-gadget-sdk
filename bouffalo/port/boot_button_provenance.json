@@ -1,0 +1,10 @@
+{
+  "source": "Local manufacturer BL618DG_DS_en_0.9.4.pdf",
+  "source_sha256": "984d4a8b88d7b43bd0bd89e5629464736be3eddb9703a916f3c01f7c90e9beb6",
+  "section": "2.7 Boot, Table 2.3; section 6.2.3 Bootstrap timing",
+  "boot_gpio": 33,
+  "download_level": 1,
+  "flash_level": 0,
+  "runtime_input": "GPIO33 input/pulldown, active high",
+  "board_source_confirmation": "bsp/board/bl618dgdk/board.c releases boot2 GPIO33 UART before application console; Muse MIPI uses DSI, not DPI GPIO33"
+}

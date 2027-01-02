@@ -1,0 +1,4 @@
+# BL616CLDK core profile. Uses the SDK board's default memory layout.
+-include $(SDK_DEMO_PATH)/defconfig
+CONFIG_MUSE_MEDIA =n
+CONFIG_MUSE_LOCAL_TTS =n

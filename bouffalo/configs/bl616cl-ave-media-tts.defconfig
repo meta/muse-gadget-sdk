@@ -1,0 +1,3 @@
+# BL616CL AVE V10 media with optional computer-hosted speech synthesis.
+-include $(SDK_DEMO_PATH)/configs/bl616cl-ave-media.defconfig
+CONFIG_MUSE_LOCAL_TTS =y

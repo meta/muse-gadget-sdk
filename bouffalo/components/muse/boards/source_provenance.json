@@ -1,0 +1,19 @@
+[
+  {
+    "source": "examples/solution/webrtc_mjpeg/bl618dgdk_solution/board_gpio_overlay.c",
+    "target": "components/muse/boards/board_bl618dgdk_gpio.c",
+    "sha256": "a3946a307926b8d60e6f1b9791e33dae6dc0d70a86fb8f5b8876ce50189f86de",
+    "target_sha256": "b956a49bcec15f6c8920924ffae72b20e098cf8cb8ed4bee66aff7bf194a1b2b",
+    "modifications": [
+      "I2C SCL/SDA changed from GPIO13/16 to GPIO5/4 for this board backend.",
+      "I2S MCLK on GPIO6 routed via CLKOUT3, with I2S divider 0.",
+      "External audio PA enable GPIO48 configured as output and driven high before codec discovery; input monitoring enabled."
+    ]
+  },
+  {
+    "source": "examples/solution/webrtc_mjpeg/bl618dgdk_solution/board_gpio_overlay.h",
+    "target": "components/muse/boards/board_bl618dgdk_gpio.h",
+    "sha256": "6309c1c75810a81fb02bdc1c5b5367db9b27c6153bc7dac9aefe972f2342ec94",
+    "target_sha256": "6309c1c75810a81fb02bdc1c5b5367db9b27c6153bc7dac9aefe972f2342ec94"
+  }
+]

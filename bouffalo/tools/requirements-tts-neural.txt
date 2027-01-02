@@ -1,0 +1,4 @@
+# CPU-only local MeloTTS through sherpa-onnx (validated with Python 3.10).
+sherpa-onnx==2.0.1
+numpy==2.2.6
+scipy==1.15.3

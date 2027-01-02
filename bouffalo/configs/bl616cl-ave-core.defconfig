@@ -1,0 +1,6 @@
+# BL616CL AVE V10 core profile. Retain the SDK board memory and RF defaults.
+-include $(SDK_DEMO_PATH)/configs/bl616cl-core.defconfig
+# SW1 connects BOOT/GPIO36 to 3.3 V through R14; R29 pulls it down.
+CONFIG_MUSE_PAIRING_BUTTON_ENABLED =y
+CONFIG_MUSE_PAIRING_BUTTON_GPIO =36
+CONFIG_MUSE_PAIRING_BUTTON_ACTIVE_HIGH =y

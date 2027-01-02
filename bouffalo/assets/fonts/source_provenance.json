@@ -1,0 +1,18 @@
+[
+  {
+    "source": "examples/solution/facedetect/display/font.c",
+    "target": "assets/fonts/font.c",
+    "sha256": "c3a3c943ad981aede967c3657ace129f4daf3ca166ec96093db381e4fcef0045",
+    "source_repository": "bouffalo_sdk (original imported baseline)",
+    "sha256_kind": "original imported file; current target may include documented adaptations",
+    "target_sha256": "70ea639f206c27707c79ef9e024530793df9ee7382a91428e083300a8591ede8"
+  },
+  {
+    "source": "examples/solution/facedetect/display/font.h",
+    "target": "assets/fonts/font.h",
+    "sha256": "372a3f3349fa14e5259217e136380470d92bd5429cf1e6edf4eb263dbc31a6c7",
+    "source_repository": "bouffalo_sdk (original imported baseline)",
+    "sha256_kind": "original imported file; current target may include documented adaptations",
+    "target_sha256": "372a3f3349fa14e5259217e136380470d92bd5429cf1e6edf4eb263dbc31a6c7"
+  }
+]
