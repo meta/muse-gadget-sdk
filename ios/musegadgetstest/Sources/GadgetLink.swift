@@ -209,6 +209,7 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         micLock.unlock()
     }
     var onDeviceLog: ((String) -> Void)?
+    private var logLine = ""
     /* [ui_input, ...] notifications (touch events, hid_status), on the BLE queue. */
     var onUiInput: (([UInt8]) -> Void)?
 
@@ -495,6 +496,7 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
 
     func disconnected() {
         nusTx = nil
+        logLine = ""
         proof = nil
         lock.lock()
         per = nil
@@ -687,9 +689,21 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         } else if c.uuid == Mg.control {
             onControl([UInt8](v))
         } else if c.uuid == Mg.nusTx {
-            for line in String(decoding: v, as: UTF8.self).split(separator: "\n") where !line.isEmpty {
-                onDeviceLog?(String(line))
+            onNusLog(v)
+        }
+    }
+
+    func onNusLog(_ data: Data) {
+        logLine += String(decoding: data, as: UTF8.self)
+        while let nl = logLine.firstIndex(of: "\n") {
+            let line = String(logLine[..<nl]).replacingOccurrences(of: "\r", with: "")
+            logLine.removeSubrange(...nl)
+            if !line.isEmpty {
+                onDeviceLog?(line)
             }
+        }
+        if logLine.count > 4096 {
+            logLine.removeAll()
         }
     }
 

@@ -133,5 +133,14 @@ enum GadgetLinkProofTests {
         g.sendFrame(Data(count: 10))
         check(g.proven && g.queuedBytes() == 10, "no mirror frame after the match")
         _ = l
+
+        var logs: [String] = []
+        g.onDeviceLog = { logs.append($0) }
+        g.onNusLog(Data("first ".utf8))
+        g.onNusLog(Data("line\r\n\nsecond\n".utf8))
+        check(logs == ["first line", "second"], "NUS log lines split across notifications")
+        g.onNusLog(Data(repeating: 65, count: 4097))
+        g.onNusLog(Data("after\n".utf8))
+        check(logs.last == "after", "NUS log buffer did not reset after overflow")
     }
 }
