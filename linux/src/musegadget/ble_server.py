@@ -92,6 +92,12 @@ def bluetooth_block(adapter: str | None = None) -> str | None:
     return None
 
 
+# BlueZ before 5.87 sends 8 bytes too many with MGMT_OP_ADD_EXT_ADV_DATA (its commit 2a6968b40). Kernels ignored
+# them, except the few releases between "Bluetooth: MGMT: validate Add Extended Advertising Data length" and
+# "Bluetooth: MGMT: Fix backward compatibility with userspace". BlueZ only says that it failed.
+_ADV_REJECTED_HINT = ("Some mid-2026 kernels (Linux 6.12.92, 6.18.34 and 7.0.11, for example) reject advertising from "
+                      "BlueZ older than 5.87: update the kernel or BlueZ, restart, and pair again.")
+
 # What BlueZ answers for an adapter removed since it was listed: its path, or its Adapter1, is gone.
 _ADAPTER_GONE = ("org.freedesktop.DBus.Error.UnknownObject", "org.freedesktop.DBus.Error.UnknownMethod",
                  "org.freedesktop.DBus.Error.InvalidArgs")
@@ -359,7 +365,7 @@ class BleServer:
         dbus.Interface(adapter_obj, LE_ADV_MANAGER_IFACE).RegisterAdvertisement(
             ADV_PATH, {},
             reply_handler=lambda: log.info("advertising as %s", self._local_name),
-            error_handler=lambda e: self._fatal("advertising failed", e),
+            error_handler=self._advertising_failed,
         )
         self._loop = GLib.MainLoop()
         # The GLib loop blocks Python's own signal handling; without these a
@@ -410,6 +416,11 @@ class BleServer:
             except dbus.exceptions.DBusException as err:
                 log.warning("disconnect failed: %s", err)
         return False
+
+    def _advertising_failed(self, err: Exception) -> None:
+        self._fatal("advertising failed", err)
+        if err.get_dbus_name() == "org.bluez.Error.Failed":
+            log.error(_ADV_REJECTED_HINT)
 
     def _fatal(self, what: str, err: Exception) -> None:
         log.error("%s: %s", what, err)
