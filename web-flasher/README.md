@@ -54,6 +54,13 @@ AtomS3's 8 MB flash and has no PSRAM; replies are shown as text on its display.
 Choose **M5Stack AtomS3 + Atomic Voice Base (experimental)** in the board list
 to flash it from Chrome or Edge.
 
+## Temporary firmware download failures
+
+A failed network request or HTTP 5xx response for an install's firmware part
+gets two more attempts, after one and two seconds. Each attempt uses the
+same content-named URL. Missing parts (404) stop the install. No serial
+command, erase or write is retried.
+
 ## The SDK token
 
 The site's builds have no SDK token, and a gadget needs one to pair. After
@@ -97,7 +104,10 @@ warnings. Keep USB connected. This may take several minutes. An unknown
 capacity, a failed read or a mismatch stops the install. A retry from the
 same dialog after a failed erase or write keeps that backup and takes no
 other. Keep your original backup if a later write fails. The file contains
-raw bytes, with no browser restore or portability guarantee. No backup data
+raw bytes, with no browser restore or portability guarantee. The installer also compares
+each block's 16-byte stub checksum across both reads. This detects a
+disagreement between passes. It cannot identify a consistently incorrect
+address mapping. No backup data
 is uploaded.
 
 ## Updates say what happened
@@ -134,7 +144,7 @@ is uploaded.
 The pure logic (version compare, masking, stop messages, the log) is in
 `flasher-core.js`, which `esp32/tests/test_web_flasher.py` runs in Node,
 against `tools/redact.py` for the masking. What these steps say is in
-`i18n.js` in English and Japanese like the rest of the page (`install.*`,
+`i18n.js` in every language, like the rest of the page (`install.*`,
 `stop.*`, `transfer.*`, `version.*`, `log.*`); the lines the page adds to the
 installer's dialog follow the page's language, while the dialog's own text
 stays English. The session log's own lines are English; status lines go in
@@ -151,7 +161,11 @@ partition table). The manifest's parts are named by their content
 installer's downloads stops the install instead of mixing builds. The minimum
 is the one in the manifest the installer installs; Connect & install stays off until the selected board's manifest has
 loaded with it (a manifest that takes over 20 seconds fails like a missing
-one), and with no minimum nothing is erased or written. It doesn't check
+one), and with no minimum nothing is erased or written. For the Waveshare
+1.75 and 1.75C the installer also requires the exact capacity declared in
+`boards.json` (`flash_mb`). Both use the same USB ID and the same partition
+minimum. A mismatch or an unknown capacity stops the install before erase or
+write. Check the model on the board even if the capacity matches. It doesn't check
 PSRAM: esptool only sees PSRAM inside the chip's package, and some boards
 have it beside the chip.
 
@@ -220,23 +234,28 @@ go one at a time, and a failed one shows what the gadget has instead.
 
 ## Languages
 
-The page is in English, with a Japanese switch in the header. The visitor's
-choice is kept in this browser (`localStorage`); until they choose, a browser
-whose first language is Japanese gets Japanese. Every piece of text is in
-`i18n.js`, by key, in both languages: index.html marks elements with
+The page is in English, with a switch for Japanese and Brazilian Portuguese in
+the header. The visitor's choice is kept in this browser (`localStorage`);
+until they choose, a browser whose first language is Japanese gets Japanese,
+and one whose first language is Portuguese, of any country, gets Brazilian
+Portuguese. Every piece of text is in `i18n.js`, by key, in every language:
+index.html marks elements with
 `data-i18n="key"` (or `data-i18n-label` for an `aria-label`), and the scripts
 call `t(key, params)`. Switching redraws all of it, status lines included.
 Text is only ever set as text, never as HTML.
 
-- Add new text to both tables. `tests/i18n.test.mjs` fails on a key missing
-  from either, on placeholders (`{name}`) or code that differ, and on visible
+- Add new text to every table. `tests/i18n.test.mjs` fails on a key missing
+  from any, on placeholders (`{name}`) or code that differ, and on visible
   text in index.html that isn't in the table.
 - Keep names, domains, URLs, console commands and token formats as they are.
 - ESP Web Tools' install dialog has no language setting (10.4.0), so it stays
-  in English; the page says so in Japanese.
+  in English; the page says so in the other languages.
 - The Japanese was machine-translated and reviewed, reusing the contributor's
   own Japanese for the Device settings terms. Corrections from native
   speakers are welcome.
+- The Brazilian Portuguese was machine-translated and reviewed by a native
+  speaker, reusing the terms of the firmware's own
+  (`esp32/components/muse/muse_lang.c`).
 
 ## Adding a board
 

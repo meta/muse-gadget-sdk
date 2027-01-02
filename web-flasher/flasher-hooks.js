@@ -26,7 +26,7 @@
 //   for is never written without it). The minimum is min_flash_bytes of the manifest the dialog
 //   installs (its _manifest), or before the dialog has one the page's
 //   (getSelection().minFlashBytes); without one, nothing is erased or
-//   written. A check is kept only for the minimum it was made against.
+//   written. A check is kept only for the minimum and optional board capacity it checked.
 // - A board whose flash holds its maker's own data (boards.json "erase":
 //   false) is never erased: its eraseFlash() returns without erasing, and the
 //   dialog (below) neither asks about an erase nor asks the installer for one.
@@ -76,6 +76,9 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
   let installing = null;   // the dialog that started the last install
   patchInstallDialog(dialog, log, () => getSelection().erase !== false, (d) => (installing = d));
 
+  // ESP Web Tools owns the parallel part GETs. Leave every other fetch alone.
+  if (window.fetch) window.fetch = withPartRetries(window.fetch.bind(window), () => installing);
+
   let lastPort = null;
 
   const requestPort = navigator.serial.requestPort.bind(navigator.serial);
@@ -107,17 +110,22 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
             !builds[0].parts.length || typeof value.flashMd5sum !== "function" ||
             builds[0].parts.some((p) => !Number.isSafeInteger(p?.bytes) || p.bytes <= 0 ||
               !/^[0-9a-f]{32}$/.test(p.flash_md5)))) return NO_VERIFICATION;
-        if (checked?.minimum === minimum) return checked.problem;
+        // Some boards share both the USB id and partition layout but have
+        // different wiring. Their declared capacity can rule a variant out.
+        const expected = getSelection().flashMB;
+        if (checked?.minimum === minimum && checked.expected === expected) return checked.problem;
         const id = await value.readFlashId();
         const size = value.flashSizeBytes(value.DETECTED_FLASH_SIZES[(id >> 16) & 0xff] ?? "");
         let problem = null;
-        // An unknown flash chip reports no size; let it through.
-        if (size > 0 && size < minimum) {
+        // Keep the generic minimum-only rule on all other boards.
+        if (expected && size !== expected * MB) {
+          problem = { expected, unknown: !(size > 0), size: size / MB };
+        } else if (size > 0 && size < minimum) {
           let needed = MB;
           while (needed < minimum) needed *= 2;
           problem = { needed: needed / MB, size: size / MB };
         }
-        checked = { minimum, problem, size };
+        checked = { minimum, expected, problem, size };
         return problem;
       };
       // One backup per loader, before the first destructive operation.
@@ -151,6 +159,9 @@ export function installFlasherHooks({ getSelection, onInstalled, onErase, onWrit
         const problem = await checkFlash();
         if (problem === NO_VERIFICATION) throw new LocalizedError("flash.invalidParts");
         if (problem === NO_MINIMUM) throw new LocalizedError("flash.noMinimum");
+        if (problem?.expected) {
+          throw new LocalizedError(problem.unknown ? "flash.unknownVariant" : "flash.wrongVariant", problem);
+        }
         if (problem) throw new LocalizedError("flash.tooSmall", problem);
         // Use the install dialog's manifest, even if the page has refreshed.
         // Generated manifests have one build. ESP Web Tools uses "keep" for
@@ -293,4 +304,33 @@ function patchInstallDialog({ onConnected, beforeInstall, onClosing, onDialogSta
       };
     }
   });
+}
+
+// The pinned installer calls fetch(absoluteURL) with no init. Only its
+// same-origin, content-named parts are safe to repeat across a deployment.
+export function withPartRetries(get, current, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  return function fetchPart(url, ...args) {
+    const dialog = current();
+    if (args.length || typeof url !== "string" || !dialog?.manifestPath ||
+        !dialog._manifest?.builds?.[0]?.parts?.length) return get(url, ...args);
+    const base = new URL(dialog.manifestPath, location.href);
+    const part = base.origin === location.origin && dialog._manifest.builds[0].parts.some(({ path }) =>
+      /^[a-f0-9]{16}-[a-zA-Z0-9._-]+\.bin$/.test(path) && new URL(path, base).href === url);
+    if (!part) return get(url);
+    return download();
+
+    async function download() {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const response = await get(url);
+          if (attempt === 2 || response.status < 500 || current() !== dialog) return response;
+          await response.body?.cancel();
+        } catch (error) {
+          if (attempt === 2 || !(error instanceof TypeError) || current() !== dialog) throw error;
+        }
+        await wait(1000 * (attempt + 1));
+        if (current() !== dialog) throw new DOMException("Install changed", "AbortError");
+      }
+    }
+  };
 }

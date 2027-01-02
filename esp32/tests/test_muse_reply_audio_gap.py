@@ -54,6 +54,13 @@ static atomic_bool s_reply_waiting;
 static bool s_fail_caption, s_fail_away;
 static bool muse_voice_reply_waiting(void) { return atomic_load(&s_reply_waiting); }
 static int step, scenario, captions, silence_writes;
+static muse_reader_t reader;
+void muse_state_set_reader(muse_reader_t r) { reader=r; }
+bool muse_chat_has_tts(void) { return false; }
+uint32_t muse_chat_reader_key(int message) { return message==0 && scenario!=3 ? 42 : 0; }
+/* The text's own share, apart from the ring's: the first message's text has had its time. */
+float muse_chat_reader_shown(size_t played,int message) { (void)played; return message==0 ? 1 : .25f; }
+static bool sent;
 static bool emptied;          /* scenario 3: the reply taken back while it's being said */
 static char last_caption[64];
 static int64_t now;
@@ -76,11 +83,27 @@ static size_t strlcpy(char *dst,const char *src,size_t n) {
 static void go_idle(const char *text) { (void)text; mode=MUSE_MODE_IDLE; progress=0; }
 static bool got_event(int event) {
     (void)event;
-    return scenario==1 && step==3;
+    return (scenario==1 && step==3) || (scenario==5 && step==0);
 }
 void muse_chat_turn_cancel(void) {}
 muse_chat_ev_t muse_chat_turn_event(char *text,size_t cap) {
     (void)cap; text[0]=0;
+    if (!sent) { sent=true; return MUSE_CHAT_EV_SENT; }
+#if !CONFIG_MUSE_VOICE_SESSION
+    if (step==1) { step++; strcpy(text,"heard"); return MUSE_CHAT_EV_HEARD; }
+    if (step==3) { step++; strcpy(text,"reply"); return MUSE_CHAT_EV_REPLY; }
+    if (step==5) { assert(!strcmp(last_caption,"reply")); step++; emptied=true; return MUSE_CHAT_EV_REPLY; }
+    if (step==7) { step++; return MUSE_CHAT_EV_DONE; }
+    return MUSE_CHAT_EV_NONE;
+#endif
+    /* Text arrives before the first frame, or a press cancels the wait. */
+    if (scenario==4 && step==0) {
+        assert(reader.waiting);
+        step++;
+        strcpy(text,"reply");
+        return MUSE_CHAT_EV_REPLY;
+    }
+    if (scenario==4 && step==2) { step++; return MUSE_CHAT_EV_DONE; }
     if (step==3 && scenario==2) return MUSE_CHAT_EV_ERROR;
     if (step==2 && scenario==3 && !emptied) { emptied=true; return MUSE_CHAT_EV_REPLY; }
     if (step==5) { step++; return MUSE_CHAT_EV_DONE; }
@@ -88,7 +111,25 @@ muse_chat_ev_t muse_chat_turn_event(char *text,size_t cap) {
 }
 size_t muse_chat_turn_read(int16_t *buf,size_t frames,int wait_ms) {
     (void)wait_ms;
+#if !CONFIG_MUSE_VOICE_SESSION
+    if (step==0 || step==2) assert(reader.waiting && !reader.text_only);
+    if (step==4) assert(!reader.waiting && reader.text_only);
+    if (step==6) assert(!reader.waiting && !reader.text_only && !last_caption[0]);
+    assert(step<=8);
+    step++;
+    return 0;
+#endif
+    if (scenario==4) {
+        /* Streamed text keeps the wait until a message plays: no caption layout in between. */
+        assert(reader.waiting && !reader.key && step<4);
+        step++;
+        return 0;
+    }
     assert(step<7);
+    if (step==0) assert(reader.waiting);
+    if (step==1) assert(!reader.waiting && reader.text_only==(scenario!=3) && reader.progress==1 && reader.shown==1);
+    /* Identical zero samples, but the second message has speech. */
+    if (step==4) assert(!reader.waiting && !reader.text_only && reader.progress==.2f && reader.shown==.25f);
     if (step==1) {
         assert(mode==MUSE_MODE_SPEAKING && !atomic_load(&s_reply_waiting));
         now+=100000; /* a brief underflow must not flicker the avatar */
@@ -113,6 +154,8 @@ static float muse_audio_level(const int16_t *buf,size_t n) { (void)buf; (void)n;
 static void muse_audio_write_end(void) {}   /* the speech chain's tail */
 static void muse_audio_write(const int16_t *buf,size_t n) {
     (void)buf; (void)n;
+    if (step==1) assert(reader.text_only==(scenario!=3));
+    if (step==4) assert(!reader.text_only);
     if (step!=1 && step!=4) silence_writes++;
     now+=20000;
 }
@@ -133,11 +176,22 @@ int main(void) {
     assert(pose_mode(MUSE_MODE_THINKING)==MUSE_MODE_THINKING);
     atomic_store(&s_reply_waiting,false);
     assert(pose_mode(MUSE_MODE_SPEAKING)==MUSE_MODE_SPEAKING);
-    for (scenario=0;scenario<4;scenario++) {
+#if !CONFIG_MUSE_VOICE_SESSION
+    bool ok=false;
+    assert(!chat_reply(&ok,"SENDING VOICE NOTE",true));
+    assert(ok && step==9);
+    return 0;
+#endif
+    for (scenario=0;scenario<6;scenario++) {
         step=0; now=1000000; progress=0; captions=0; silence_writes=0; emptied=false;
+        sent=false;
         bool delivered=false;
         bool interrupted=chat_reply(&delivered,"SENDING VOICE NOTE",true);
-        assert(interrupted==(scenario==1));
+        assert(interrupted==(scenario==1 || scenario==5));
+        if (scenario>=4) {
+            assert(delivered && !reader.waiting && step==(scenario==4 ? 4 : 0));
+            continue;
+        }
         assert(!atomic_load(&s_reply_waiting));
         assert(silence_writes>=2 && captions>0);
         if (scenario==0 || scenario==3) assert(delivered && progress==1);
@@ -150,12 +204,15 @@ int main(void) {
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)
             (path / 'reply.c').write_text(code)
-            subprocess.run([
-                os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
-                '-I', str(ROOT / 'components/muse'), str(path / 'reply.c'),
-                '-o', str(path / 'reply'),
-            ], check=True)
-            subprocess.run([str(path / 'reply')], check=True)
+            for session, latest in ((0, 0), (1, 0), (1, 1)):
+                with self.subTest(session=session, latest=latest):
+                    subprocess.run([
+                        os.environ.get('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
+                        f'-DCONFIG_MUSE_LATEST_REPLY={latest}', f'-DCONFIG_MUSE_VOICE_SESSION={session}',
+                        '-I', str(ROOT / 'components/muse'), str(path / 'reply.c'),
+                        '-o', str(path / 'reply'),
+                    ], check=True)
+                    subprocess.run([str(path / 'reply')], check=True)
 
 
 if __name__ == '__main__':

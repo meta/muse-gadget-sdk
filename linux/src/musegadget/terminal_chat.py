@@ -236,7 +236,7 @@ async def run_chat(session_id=None, *, input_reader=None, output=None):
                 show_status("Muse: " + text[:200])
 
     try:
-        request = {"op": "subscribe_chat"}
+        request = {"op": "subscribe_chat", "access_reminder": True}
         if session_id:
             request["session_id"] = session_id
         writer.write(json.dumps(request).encode() + b"\n")
@@ -252,6 +252,10 @@ async def run_chat(session_id=None, *, input_reader=None, output=None):
                 pass  # Missing terminal capabilities: retain the plain-text client.
             else:
                 show_status("Muse is ready · /quit or /exit · /clear")
+        if ready.get("access_reminder") is True:
+            display.write("Security reminder\n"
+                          "By default, Muse can run commands and read, write or delete files\n"
+                          "as the configured Linux account without asking each time.\n\n", persist=False)
         if input_reader is None and isinstance(display, PlainDisplay):
             input_reader = asyncio.StreamReader(limit=MAX_INPUT)
             # The pipe transport makes stdin non-blocking (a terminal shares
@@ -335,14 +339,17 @@ async def run_chat(session_id=None, *, input_reader=None, output=None):
                     return
                 if len(raw) > MAX_INPUT:
                     raise ValueError("terminal message exceeds 64 KiB")
-                message = raw.decode("utf-8").strip()
-                if message in ("/quit", "/exit"):
+                # Remove the line ending, not meaningful message whitespace
+                # (for example code indentation or Unicode space separators).
+                message = raw.decode("utf-8").removesuffix("\n").removesuffix("\r")
+                command = message.strip()
+                if command in ("/quit", "/exit"):
                     return
-                if message == "/clear":
+                if command == "/clear":
                     display.clear()
                     view.current = None
                     continue
-                if not message:
+                if not command:
                     continue
                 try:
                     messages.put_nowait(message)
