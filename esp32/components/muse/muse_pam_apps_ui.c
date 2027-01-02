@@ -19,6 +19,7 @@
 #if CONFIG_MUSE_PAM_BUILTIN_APPS
 
 #include "muse_pam_apps_core.h"
+#include "muse_instant.h"
 #include "muse_pam_keypad.h"
 #include "muse_clock.h"
 #include "muse_wifi.h"
@@ -223,6 +224,20 @@ static void nvs_load_once(void)
         }
     }
     portEXIT_CRITICAL(&s_rate_lock);
+}
+
+/* The cached rates for instant voice actions (muse_instant.h): never fetches, so a voice action never waits on
+ * the network; false (and out->valid false) until the Currency app has fetched once. Any task. */
+bool muse_pam_fx_rates(muse_curr_rates_t *out)
+{
+    if (!out) {
+        return false;
+    }
+    nvs_load_once();
+    portENTER_CRITICAL(&s_rate_lock);
+    *out = s_rates;
+    portEXIT_CRITICAL(&s_rate_lock);
+    return out->valid;
 }
 
 static void nvs_save_rates(const muse_curr_rates_t *r)

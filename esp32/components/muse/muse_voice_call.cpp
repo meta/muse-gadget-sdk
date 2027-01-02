@@ -76,6 +76,14 @@
 #include "muse_voice_call.h"
 #include "muse_voice_call_core.h"
 #include "muse_voice_call_priv.h"
+#if defined(CONFIG_MUSE_INSTANT_ACTIONS) && CONFIG_MUSE_INSTANT_ACTIONS
+#include "muse_clock.h"
+#include "muse_instant.h"
+#include "muse_passcode.h"
+extern "C" {
+#include "muse_settings.h"
+}
+#endif
 
 static const char *TAG = "muse_call";
 
@@ -1210,6 +1218,64 @@ static void play(const muse_vc_event_t &ev, int64_t now)
     s_frames_out++;
 }
 
+/* How long after the caller's speech ended each milestone of the turn came (instant voice actions: what the
+ * local answer gains over Muse's reply). Microseconds, 0 until seen. Log only, never the caller's words. */
+static int64_t s_lat_stop_us, s_lat_heard_us, s_lat_local_us, s_lat_created_us, s_lat_audio_us;
+static bool s_lat_logged;
+
+static int lat_ms(int64_t at_us)
+{
+    return at_us ? (int)((at_us - s_lat_stop_us) / 1000) : -1;
+}
+
+/* Once the transcript and either the local answer or the first reply audio are in. */
+static void lat_log(void)
+{
+    if (s_lat_logged || !s_lat_stop_us || !s_lat_heard_us || !(s_lat_local_us || s_lat_audio_us)) {
+        return;
+    }
+    s_lat_logged = true;
+    ESP_LOGI(TAG, "instant: speech-end->heard %d ms, ->local %d ms, response.created %d ms, first reply audio %d ms"
+                  " (-1: not seen)",
+             lat_ms(s_lat_heard_us), lat_ms(s_lat_local_us), lat_ms(s_lat_created_us), lat_ms(s_lat_audio_us));
+}
+
+#if defined(CONFIG_MUSE_INSTANT_ACTIONS) && CONFIG_MUSE_INSTANT_ACTIONS
+/* What the caller said, if it is an instant voice action (muse_instant.h): true with the result line (applying a
+ * brightness change), false for anything else, so the call goes on as it always did. Never while locked. */
+static bool instant_answer(const char *text, char *line, size_t cap)
+{
+    muse_instant_t m;
+    if (muse_passcode_locked() || !muse_instant_match(text, &m)) {
+        return false;
+    }
+    muse_curr_rates_t rates = {};
+    if (m.kind == MUSE_INSTANT_FX) {
+        muse_pam_fx_rates(&rates);   /* cached only; invalid rates fail the format below */
+    }
+    int64_t ms = INT64_MIN;
+    muse_clock_get(&ms, nullptr, nullptr);
+    int64_t now_s = ms > 0 ? ms / 1000 : 0;
+    if (m.kind == MUSE_INSTANT_BRIGHT) {
+        m.a = muse_instant_bright_target(&m, muse_settings_brightness(), muse_settings_brightness_min());
+        m.op = '=';
+    }
+    if (!muse_instant_format(&m, &rates, now_s, line, cap)) {
+        return false;
+    }
+    if (m.kind == MUSE_INSTANT_BRIGHT) {
+        muse_settings_set_brightness((int)m.a);
+        m.a = muse_settings_brightness();   /* what was applied (the floor) */
+        muse_instant_format(&m, &rates, now_s, line, cap);
+    }
+    char *nl = strchr(line, '\n');   /* the caption is one line: the rates' status line stays out */
+    if (nl) {
+        *nl = '\0';
+    }
+    return true;
+}
+#endif
+
 static void on_line(void *ctx, const char *line, size_t len)
 {
     (void)ctx;
@@ -1220,8 +1286,22 @@ static void on_line(void *ctx, const char *line, size_t len)
     }
     int64_t now = now_us();
     if (ev.kind == MUSE_VC_EV_AUDIO) {
+        if (s_lat_stop_us && !s_lat_audio_us) {
+            s_lat_audio_us = now;
+            lat_log();
+        }
         play(ev, now);
         return;
+    }
+    if (ev.kind == MUSE_VC_EV_SPEECH_STOPPED) {
+        s_lat_stop_us = now;
+        s_lat_heard_us = s_lat_local_us = s_lat_created_us = s_lat_audio_us = 0;
+        s_lat_logged = false;
+    } else if (ev.kind == MUSE_VC_EV_RESPONSE_CREATED && s_lat_stop_us && !s_lat_created_us) {
+        s_lat_created_us = now;
+    } else if (ev.kind == MUSE_VC_EV_USER_TEXT && s_call.state == MUSE_VC_LIVE && s_lat_stop_us && !s_lat_heard_us) {
+        s_lat_heard_us = now;
+        lat_log();
     }
     bool before = s_call.state == MUSE_VC_LIVE;
     bool was_speaking = s_call.speaking;
@@ -1262,6 +1342,19 @@ static void on_line(void *ctx, const char *line, size_t len)
         break;
     case MUSE_VC_EV_USER_TEXT:
         if (before) {
+#if defined(CONFIG_MUSE_INSTANT_ACTIONS) && CONFIG_MUSE_INSTANT_ACTIONS
+            char local[EV_TEXT];
+            if (instant_answer(decode_caption(ev.text), local, sizeof(local))) {
+                muse_voice_call_barge_in();   /* Muse's reply is cut; its server side is best effort */
+                emit(MUSE_VOICE_CALL_EV_HEARD, local);
+                if (s_lat_stop_us && !s_lat_local_us) {
+                    s_lat_local_us = now_us();
+                }
+                s_lat_logged = false;
+                lat_log();
+                break;
+            }
+#endif
             char heard[EV_TEXT];
             muse_chat_tail_words(decode_caption(ev.text), heard, sizeof(heard));
             if (heard[0]) emit(MUSE_VOICE_CALL_EV_HEARD, heard);

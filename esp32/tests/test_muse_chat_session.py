@@ -41,6 +41,11 @@ class ChatSession(unittest.TestCase):
         constants = source[source.index('#define MIC_RATE'):source.index('/* ---- Voice task')]
         types = source[source.index('enum phase_t'):source.index('/* 10 KB')]
         handlers = source[source.index('static int find_msg('):source.index('static void on_chat_ack(')]
+        # The instant-actions matcher is muse_instant's and tested in test_instant_actions.py; here its hook is a stub.
+        answer = handlers.index('static bool instant_answer(')
+        handlers = (handlers[:answer] + 'static bool instant_answer(const char *text, char *line, size_t cap) {\n'
+                    '    return !strcmp(text, "200 times 19") && snprintf(line, cap, "200 x 19 = 3,800") > 0;\n}'
+                    + handlers[handlers.index('\n}\n', answer) + 2:])
         reset = source[source.index('static bool turn_start('):source.index('static void turn_begin(')]
         begin_turn = source[source.index('static void turn_begin('):source.index('/* Moves mic audio to the dictation')]
         done = source[source.index('static void turn_done('):source.index('/* Ends any turn')]
@@ -78,6 +83,7 @@ class ChatSession(unittest.TestCase):
 #include "muse_text.h"
 #endif
 #include "muse_tts.h"
+#define CONFIG_MUSE_INSTANT_ACTIONS 1
 static void tts_cancel(void);   /* defined with the muse_tts.h hook below; a retraction calls it */
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
@@ -95,7 +101,7 @@ static std::atomic<bool> s_turn_active{false};
 static std::atomic<bool> s_incoming{false};
 static std::atomic<bool> s_incoming_used{true};
 static char s_reply_shown[EV_TEXT];
-static int64_t s_last_seq, s_last_row_seq, s_last_user_seq, s_marks[4];
+static int64_t s_last_seq, s_last_row_seq, s_last_user_seq, s_marks[7];
 static bool psram_fails;
 static void *psram_alloc(size_t n) { return psram_fails ? nullptr : malloc(n); }
 static muse_presence_t presence = MUSE_PRESENCE_UNKNOWN;
@@ -113,13 +119,15 @@ static char last_caption[EV_TEXT];
 static int done_events;
 static int64_t clock_us = 12345;
 static char done_text[EV_TEXT], console_type[32], console_fields[128];
-enum mark_t { M_TEXT, M_DONE, M_SENT, M_MP3 };
-static void mark(mark_t) {}
+enum mark_t { M_TEXT, M_DONE, M_SENT, M_MP3, M_RELEASE, M_HEARD, M_LOCAL, M_COUNT };
+static void mark(mark_t m) { s_marks[m] = clock_us ? clock_us : 1; }
 static int mp3_inits;   /* tts_speak() resets the decoder for each spoken message */
 extern "C" void mp3dec_init(mp3dec_t *dec) { memset(dec, 0, sizeof(*dec)); mp3_inits++; }
 static int64_t now_us() { return clock_us; }
+static int heard_events;
 static void emit(muse_chat_ev_t type, const char *text) {
     if (s_turn.text) return;
+    if (type == MUSE_CHAT_EV_HEARD) heard_events++;
     if (type == MUSE_CHAT_EV_REPLY) {
         captions++;
         strlcpy(last_caption, text ? text : "", sizeof(last_caption));
@@ -922,6 +930,20 @@ static void late_rows_by_their_own_order_and_content() {
     assert(s_turn.msgs[0].len == 6 && s_turn.msgs[1].done && !strcmp(s_turn.msgs[2].id, "outer"));
 }
 /* The user's own row is numbered with the rows, so its number can be far above the live events'. */
+/* The voice note's transcript row counts only if it is this turn's own: another message's row during a note turn
+ * sets neither timing mark and shows nothing, while the note's own row still does. */
+static void note_hook_needs_this_turns_row() {
+    begin();
+    mark(M_RELEASE);
+    numbered("message.user", "phone", "", 901, "display_text", "200 times 19");
+    assert(!s_marks[M_HEARD] && !s_marks[M_LOCAL] && !heard_events);
+    numbered("message.user", "stranger", "", 902, "display_text", "200 times 19\n[file:x.wav]");
+    assert(!s_marks[M_HEARD] && !s_marks[M_LOCAL] && !heard_events);
+    numbered("message.user", "note", "", 903, "display_text", "200 times 19\n[file:x.wav]");
+    assert(s_marks[M_HEARD] && s_marks[M_LOCAL] && heard_events == 1);
+    memset(s_marks, 0, sizeof(s_marks));
+    heard_events = 0;
+}
 static void user_row_leaves_the_reply_deltas() {
     begin();
     numbered("message.user", "note", "", 977, "content", "What time is it?");
@@ -2647,6 +2669,7 @@ int main(int argc, char **argv) {
     case 29: chained_and_mid_stream_replies(); break;
     case 30: late_rows_by_their_own_order_and_content(); break;
     case 127: user_row_leaves_the_reply_deltas(); break;
+    case 218: note_hook_needs_this_turns_row(); break;
     case 128: late_row_after_a_newer_user_row(); break;
     case 129: another_clients_reply_while_waiting(); break;
     case 130: own_user_row_before_the_ack(); break;
@@ -3090,6 +3113,9 @@ int main(int argc, char **argv) {
 
     def test_every_foreign_start_before_the_ack_goes_at_the_ack(self):
         self.run_case(134)
+
+    def test_voice_note_hook_needs_this_turns_row(self):
+        self.run_case(218)
 
     def test_self_named_pieces_after_another_clients_row_are_ours(self):
         self.run_case(135)

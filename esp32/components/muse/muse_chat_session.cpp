@@ -96,6 +96,13 @@ extern "C" {
 #if CONFIG_MUSE_DICTATION_FIELD || CONFIG_MUSE_PAM_WORK_STATUS
 #include "muse_passcode.h"
 #endif
+#if defined(CONFIG_MUSE_INSTANT_ACTIONS) && CONFIG_MUSE_INSTANT_ACTIONS
+#include "muse_clock.h"
+#include "muse_instant.h"
+#if !(CONFIG_MUSE_DICTATION_FIELD || CONFIG_MUSE_PAM_WORK_STATUS)
+#include "muse_passcode.h"
+#endif
+#endif
 #if CONFIG_MUSE_REALTIME_VOICE
 #if CONFIG_MUSE_REALTIME_VOICE_CALL_REGISTER
 #include "muse_call_register.h"
@@ -580,8 +587,9 @@ static std::atomic<bool> s_turn_active{false};
 #endif
 
 /* Turn milestones, logged together when the turn ends. */
-enum mark_t : uint8_t { M_RELEASE, M_SENT, M_ACK, M_TEXT, M_DONE, M_TTS, M_MP3, M_AUDIO, M_COUNT };
-static const char *const MARK_NAMES[M_COUNT] = { "release", "sent", "ack", "text", "done", "tts", "mp3", "audio" };
+enum mark_t : uint8_t { M_RELEASE, M_SENT, M_ACK, M_TEXT, M_DONE, M_TTS, M_MP3, M_AUDIO, M_HEARD, M_LOCAL, M_COUNT };
+static const char *const MARK_NAMES[M_COUNT] = { "release", "sent",  "ack",   "text",  "done",
+                                                 "tts",     "mp3",   "audio", "heard", "local" };
 static int64_t s_marks[M_COUNT];
 static char s_reply_shown[EV_TEXT];   /* the pre-speech caption last sent */
 #if CONFIG_MUSE_BOARD_WXM_WG1200
@@ -3539,6 +3547,75 @@ static void review_watch_event(const char *event, cJSON *payload, cJSON *line)
 }
 #endif
 
+#if defined(CONFIG_MUSE_INSTANT_ACTIONS) && CONFIG_MUSE_INSTANT_ACTIONS
+/* What the note said, if it is an instant voice action (muse_instant.h): true with the result line (applying a
+ * brightness change), false for anything else. Never while locked. */
+static bool instant_answer(const char *text, char *line, size_t cap)
+{
+    muse_instant_t m;
+    if (muse_passcode_locked() || !muse_instant_match(text, &m)) {
+        return false;
+    }
+    muse_curr_rates_t rates = {};
+    if (m.kind == MUSE_INSTANT_FX) {
+        muse_pam_fx_rates(&rates);   /* cached only; invalid rates fail the format below */
+    }
+    int64_t ms = INT64_MIN;
+    muse_clock_get(&ms, nullptr, nullptr);
+    int64_t now_s = ms > 0 ? ms / 1000 : 0;
+    if (m.kind == MUSE_INSTANT_BRIGHT) {
+        m.a = muse_instant_bright_target(&m, muse_settings_brightness(), muse_settings_brightness_min());
+        m.op = '=';
+    }
+    if (!muse_instant_format(&m, &rates, now_s, line, cap)) {
+        return false;
+    }
+    if (m.kind == MUSE_INSTANT_BRIGHT) {
+        muse_settings_set_brightness((int)m.a);
+        m.a = muse_settings_brightness();   /* what was applied (the floor) */
+        muse_instant_format(&m, &rates, now_s, line, cap);
+    }
+    char *nl = strchr(line, '\n');   /* the caption is one line: the rates' status line stays out */
+    if (nl) {
+        *nl = '\0';
+    }
+    return true;
+}
+#endif
+
+/* The transcript row of this turn's voice note: "<transcript>\n[file:...]", or "[Voice note]" before the server has
+ * transcribed it. M_HEARD marks when it reached the puck, always and log only (timing, ms after release), so the
+ * lead over Muse's reply text can be measured. With instant voice actions built in, a local answer is also shown as
+ * the caption (M_LOCAL). Only this turn's own row (named by the ack) counts, never another message's. Show only: the
+ * note is already with Muse, which answers as ever, and the turn is never cancelled. */
+static void note_transcript(cJSON *payload, const char *id)
+{
+    if (s_turn.phase == P_IDLE || s_turn.text || !s_marks[M_RELEASE] || s_marks[M_HEARD] || !is_user_id(id)) {
+        return;
+    }
+    cJSON *display = cJSON_GetObjectItem(payload, "display_text");
+    if (!cJSON_IsString(display)) {
+        return;
+    }
+    char heard[256];
+    strlcpy(heard, display->valuestring, sizeof(heard));
+    char *att = strstr(heard, "\n[file:");
+    if (att) {
+        *att = '\0';
+    }
+    if (!heard[0] || !strcmp(heard, "[Voice note]")) {
+        return;
+    }
+    mark(M_HEARD);
+#if defined(CONFIG_MUSE_INSTANT_ACTIONS) && CONFIG_MUSE_INSTANT_ACTIONS
+    char local[EV_TEXT];
+    if (instant_answer(heard, local, sizeof(local))) {
+        emit(MUSE_CHAT_EV_HEARD, local);
+        mark(M_LOCAL);
+    }
+#endif
+}
+
 static void on_event(cJSON *line)
 {
     if (strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(line, "type")) ?: "", "event") != 0) {
@@ -3559,6 +3636,7 @@ static void on_event(cJSON *line)
         if (s_turn.phase != P_IDLE) {   /* one while the note is still recorded counts too */
             strlcpy(s_turn.user_row, id ? id : "", sizeof(s_turn.user_row));
         }
+        note_transcript(payload, id);
         return;
     }
     cJSON *seq = cJSON_GetObjectItem(line, "seq");
