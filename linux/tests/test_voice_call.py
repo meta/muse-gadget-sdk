@@ -15,6 +15,7 @@
 import asyncio
 import base64
 import json
+import logging
 import math
 import struct
 import time
@@ -308,6 +309,57 @@ def test_silent_keepalives_neither_gate_mic_nor_extend_idle():
                 pings.cancel()
                 await asyncio.gather(pings, return_exceptions=True)
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("events, expected, played", [
+    ([], (0, 0, 0, 0, 0, 0), b""),
+    ([cavd(b"")], (0, 0, 0, 0, 1, 0), b""),
+    ([cavd(bytes(FRAME_BYTES))] * 2,
+     (2 * FRAME_BYTES, 2, 2 * FRAME_BYTES, 2, 0, 0), b""),
+    ([cavd(bytes(FRAME_BYTES)), cavd(b""),
+      {"type": "response.output_audio.delta", "delta": base64.b64encode(TONE).decode()},
+      cavd(bytes(FRAME_BYTES))],
+     (2 * FRAME_BYTES + len(TONE), 3, 2 * FRAME_BYTES, 2, 1,
+      len(TONE) + FRAME_BYTES), TONE + bytes(FRAME_BYTES)),
+], ids=["no-pcm", "empty", "zero-keepalive", "mixed"])
+def test_downlink_pcm_summary_counts_arrival_separately_from_playback(caplog, events, expected, played):
+    caplog.set_level(logging.DEBUG, logger="musegadget.voice_call")
+
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            output = Output()
+            call = VoiceCall(session, device_id="gadget-synthetic")
+            task = asyncio.create_task(call.run(source(), output))
+            media, start = await admit(vm, extra=events)
+            await chunk(vm, media, end=True)
+            await hangup(vm, media, start, media_ended=True)
+            assert await task == "remote_end"
+            assert output.pcm == played
+    asyncio.run(scenario())
+    summaries = [record for record in caplog.records
+                 if record.getMessage().startswith("Voice downlink PCM:")]
+    assert len(summaries) == 1
+    assert summaries[0].levelno == logging.DEBUG
+    assert summaries[0].args == expected
+
+
+def test_downlink_pcm_summary_is_disabled_without_debug_logging(caplog):
+    caplog.set_level(logging.INFO, logger="musegadget.voice_call")
+
+    async def scenario():
+        async with connected(register_device=False) as (session, vm, unused):
+            output = Output()
+            call = VoiceCall(session, device_id="gadget-synthetic")
+            task = asyncio.create_task(call.run(source(), output))
+            media, start = await admit(vm, extra=[cavd(TONE)])
+            await chunk(vm, media, end=True)
+            await hangup(vm, media, start, media_ended=True)
+            assert await task == "remote_end"
+            assert output.pcm == TONE
+            assert call._downlink_stats is None
+    asyncio.run(scenario())
+    assert not any(record.getMessage().startswith("Voice downlink PCM:")
+                   for record in caplog.records)
 
 
 def test_speech_timeout_ends_a_call_nobody_speaks_in():

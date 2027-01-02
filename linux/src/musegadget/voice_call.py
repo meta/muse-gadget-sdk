@@ -145,7 +145,7 @@ class _InputGated(Exception):
 
 @dataclass
 class MicStats:
-    """Source audio sent on one call, excluding generated silence after EOF.
+    """Source audio on one call, excluding generated silence after EOF.
 
     A frame below the RMS threshold can pass during the speech tail. Muted
     samples count only frames the threshold replaced, even if already silent.
@@ -154,6 +154,11 @@ class MicStats:
     sent_samples: int = 0
     muted_samples: int = 0
     below_threshold_frames: int = 0
+    gated_samples: int = 0  # discarded before sending, never part of sent_samples
+
+    @property
+    def gated_seconds(self) -> float:
+        return self.gated_samples / SAMPLE_RATE
 
     @property
     def sent_seconds(self) -> float:
@@ -166,6 +171,16 @@ class MicStats:
     @property
     def muted_fraction(self) -> float:
         return self.muted_samples / self.sent_samples if self.sent_samples else 0.0
+
+
+@dataclass
+class _DownlinkStats:
+    received_bytes: int = 0
+    received_deltas: int = 0
+    zero_bytes: int = 0
+    zero_deltas: int = 0
+    empty_deltas: int = 0
+    queued_bytes: int = 0
 
 
 @dataclass(frozen=True)
@@ -364,6 +379,7 @@ class VoiceCall:
         self._playback_bytes = 0
         self._audible_frames = 0
         self._received_audio = False
+        self._downlink_stats: _DownlinkStats | None = None
         self._playing_until = 0.0
         self._next_write = self._output_until = 0.0
         self._room_waited = 0.0  # what playback has slept so far waiting for room in the output
@@ -388,6 +404,8 @@ class VoiceCall:
         if self._used:
             raise ValueError("a VoiceCall can only run once")
         self._used = True
+        if log.isEnabledFor(logging.DEBUG):
+            self._downlink_stats = _DownlinkStats()
         self._output = output
         self._started_mono = time.monotonic()
         self._ready_deadline = self._started_mono + min(self.ready_timeout, self.overall_timeout)
@@ -470,6 +488,16 @@ class VoiceCall:
                 error = exc
                 raise
             finally:
+                stats = self._downlink_stats
+                if stats is not None:
+                    log.debug(
+                        "Voice downlink PCM: %d bytes in %d nonempty deltas, "
+                        "%d bytes in %d all-zero deltas, %d empty deltas, "
+                        "%d bytes queued for playback",
+                        stats.received_bytes, stats.received_deltas,
+                        stats.zero_bytes, stats.zero_deltas,
+                        stats.empty_deltas, stats.queued_bytes,
+                    )
                 if not self._barge_in_failure.cancelled():
                     failure = self._barge_in_failure.exception()
                     if failure is not error:
@@ -664,9 +692,17 @@ class VoiceCall:
                 self._emit(InputSuppressed())
             pcm = audio_from_event(event)
             if pcm:
+                all_zero = not any(pcm)
+                stats = self._downlink_stats
+                if stats is not None:
+                    stats.received_bytes += len(pcm)
+                    stats.received_deltas += 1
+                    if all_zero:
+                        stats.zero_bytes += len(pcm)
+                        stats.zero_deltas += 1
                 # Validated zero keepalives may arrive before readiness. Drop
                 # them without activating audio or renewing either deadline.
-                if not any(pcm) and not self._received_audio and not self._waiting_audio:
+                if all_zero and not self._received_audio and not self._waiting_audio:
                     if self.ready.is_set():
                         if self._reply_gate.audio(event) != DROP:
                             self._audio_response_id(event)
@@ -683,6 +719,8 @@ class VoiceCall:
                     self._hold((pcm, response_id), len(pcm))
                 else:
                     self._queue_pcm(pcm, response_id)
+            elif pcm is not None and self._downlink_stats is not None:
+                self._downlink_stats.empty_deltas += 1
         if not self.ready.is_set():
             raise ConnectionError("voice response ended before readiness")
         await self._drain_playback()
@@ -811,6 +849,8 @@ class VoiceCall:
                     self._mic_epoch += 1
                 self._activity = time.monotonic()
         self._playback_bytes += len(pcm)
+        if self._downlink_stats is not None:
+            self._downlink_stats.queued_bytes += len(pcm)
         if self._on_event is not None:
             # Queued first: if the callback raises, cleanup still reports
             # this audio in PlaybackFlushed. Nothing plays before it returns.
@@ -1020,6 +1060,10 @@ class VoiceCall:
             last = max(last, min(now, self._audible_moved + _stall_seconds(room)))
         return last
 
+    def _record_gated_input(self, pcm: bytes, eof: bool) -> None:
+        if self.mic_stats is not None and not eof:
+            self.mic_stats.gated_samples += len(pcm) // 2
+
     async def _input(self, source, realtime: bool) -> None:
         # Let the watchdog own the readiness deadline. On Python 3.9,
         # wait_for(Event.wait()) can swallow cancellation racing with readiness.
@@ -1046,6 +1090,7 @@ class VoiceCall:
             position = self._source_bytes  # in the capture, whether sent or dropped
             self._source_bytes += 0 if eof else len(pcm)
             if realtime and not eof and self._gated():
+                self._record_gated_input(pcm, eof)
                 continue
             while self._gated():
                 await asyncio.sleep(FRAME_SECONDS)
@@ -1068,9 +1113,11 @@ class VoiceCall:
             # A hold/playback cycle during pacing invalidates this frame even
             # if the gate reopened before we woke up.
             if epoch != self._mic_epoch:
+                self._record_gated_input(pcm, eof)
                 continue
             if self._gated():
                 if realtime and not eof:
+                    self._record_gated_input(pcm, eof)
                     continue
                 while self._gated():
                     await asyncio.sleep(FRAME_SECONDS)
@@ -1079,6 +1126,7 @@ class VoiceCall:
                                              "audio": base64.b64encode(pcm).decode("ascii"),
                                              "send_timestamp_ms": int(time.time() * 1000)})
             except _InputGated:
+                self._record_gated_input(pcm, eof)
                 continue  # Never replay a frame invalidated while it waited for the wire.
             # Only sent speech gets a tail. Keep its original capture time.
             if speech:

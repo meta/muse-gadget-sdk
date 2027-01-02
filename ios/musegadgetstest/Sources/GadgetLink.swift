@@ -176,6 +176,9 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
     private var audioStartNs: Int64 = 0, audioFramesSent: Int64 = 0
     private var aAvail: Int64 = 0, aRecv: Int64 = 0, aSent: Int64 = 0
     private var txType = Mg.typeVideoH264
+    /* The device ended a stream itself: it may discard Data until our next change_data_type
+     * (mgcommands.h), whatever txType says. Only that change_data_type clears it (selector(for:)). */
+    private var needSelector = false
     var statAudioBytes: Int64 = 0, statTypeSwitches: Int64 = 0, statDataIn: Int64 = 0
     /* -mic: the gadget's mic stream as received (written on the BLE queue, closed from main: under micLock). */
     private let micLock = NSLock()
@@ -773,10 +776,7 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
             }
             onCommandError?(forCmd, code)
             if forCmd == Int(Mg.cmdStreamAudio) {
-                lock.lock()
-                audioOnFlag = false
-                txType = videoType
-                lock.unlock()
+                endAudioFromDevice()
             }
             if forCmd == Int(Mg.cmdStreamVideo) && streaming() {
                 lock.lock()
@@ -812,10 +812,7 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
             } else if v[1] == 3 {
                 let kept = v.count >= 3 && v[2] == 0
                 mlog("audio: the gadget stopped playback (" + (kept ? "played out" : "dropped") + ")")
-                lock.lock()
-                audioOnFlag = false
-                txType = videoType
-                lock.unlock()
+                endAudioFromDevice()
             }
             return
         }
@@ -874,6 +871,7 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
             frameQ.removeAll()
             cur = nil
             queued = 0
+            needSelector = true   /* as after its end of the playback (endAudioFromDevice) */
             lock.unlock()
             mlog("gadget stopped the stream")
             listener?.onStreamStopped()
@@ -1055,6 +1053,29 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         lock.broadcast()
         lock.unlock()
         mlog("audio: start_streaming " + (lc3 ? "LC3" : "SBC") + " 16 kHz (\(frameBytes) B frames)")
+    }
+
+    /* The gadget ended the playback (stop_streaming: its own end, or the answer to ours) or refused its
+     * start. Its own end holds Data until our next change_data_type (mgcommands.h), and a startAudio or
+     * stopAudio of ours that crossed it doesn't lift the hold (refused busy; nothing left to stop), so the
+     * next Data write sends one first (after our own stop, a spare one). */
+    private func endAudioFromDevice() {
+        lock.lock()
+        audioOnFlag = false
+        needSelector = true
+        lock.unlock()
+    }
+
+    /* Under lock (the send loop; the host tests, with nothing else running): the change_data_type to write
+     * before a Data write of `type`, or nil if none is needed. */
+    func selector(for type: UInt8) -> Data? {
+        if txType == type && !needSelector {
+            return nil
+        }
+        txType = type
+        needSelector = false
+        statTypeSwitches += 1
+        return Data([Mg.cmdChangeDataType, type])
     }
 
     func stopAudio() {
@@ -1415,10 +1436,8 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
                 let k = audioFramesDue()
                 if k > 0 {
                     /* The switch goes first; the frames go out on the next pass. */
-                    if txType != audioType {
-                        txType = audioType
-                        statTypeSwitches += 1
-                        ctl = Data([Mg.cmdChangeDataType, audioType])
+                    if let sel = selector(for: audioType) {
+                        ctl = sel
                         break
                     }
                     let a = takeAudio(k)
@@ -1453,10 +1472,8 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
                         let maxN = coc != nil ? 2048 : min(writeMax, max(20, wmax))
                         let n = min(maxN, f.count - curOff)
                         if sent - creditRecv + Int64(n) <= min(min(creditAvail, bufferSize), airCap) {
-                            if txType != videoType && coc == nil {
-                                txType = videoType
-                                statTypeSwitches += 1
-                                ctl = Data([Mg.cmdChangeDataType, videoType])
+                            if coc == nil, let sel = selector(for: videoType) {
+                                ctl = sel
                                 break
                             }
                             let s = f.startIndex + curOff

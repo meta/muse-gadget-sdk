@@ -25,7 +25,8 @@ command.
 
 > **Note:** Built by hackers, for hackers, just for fun. Proceed at your own
 > risk! Muse gets the same access to the machine as the account you install it
-> for.
+> for. By default, it can run commands and read, write or delete files
+> without asking you each time.
 
 ## What you need
 
@@ -209,6 +210,18 @@ latency doesn't cut off the end of a reply or reopen the mic while it plays,
 and the mic gate also waits out the input latency, so the microphone's late
 capture of the reply doesn't go to Muse as your speech.
 
+When live audio closes, a warning reports any input overflow or output
+underflow flagged by PortAudio. These are counts of affected callbacks.
+If they accompany missing microphone audio or speaker crackle, compare
+another run with a higher `MUSEGADGET_PA_LATENCY`.
+
+A separate warning reports gaps between buffers read from the Linux SDK's
+bounded microphone queue. This identifies capture discarded when the reader
+falls behind, independently of PortAudio status or server-side input
+suppression. The count excludes capture before the first read, after the last
+read and between separate capture iterators; it is a lower bound, not a
+measurement of all missing microphone samples.
+
 Half duplex is the default: microphone input is gated during audible playback
 and a short settling tail. Silent media does not mute the mic or extend idle
 life. `--full-duplex` disables this echo protection; use headphones or your own
@@ -243,10 +256,26 @@ and still pass through. The muted time includes already silent frames that
 the threshold replaced. It cannot tell you how much speech was lost.
 Both durations exclude discarded input and the silence generated after EOF.
 
+The separate input gate duration counts source samples the client discarded
+before sending, for example during a hold or half-duplex playback, including
+frames invalidated while waiting to send. A paused WAV does not count as
+discarded audio. This is not a measure of speech, device capture overruns
+or suppression on the server.
+
 In Python, `VoiceCall(..., collect_mic_stats=True)` makes the same counters
 available as `call.mic_stats` (otherwise `None`). Read `sent_seconds`,
-`muted_seconds`, `muted_fraction` (0 to 1, zero before any input is sent)
-and `below_threshold_frames`. The counters stay local and retain no audio.
+`muted_seconds`, `muted_fraction` (0 to 1, zero before any input is sent),
+`below_threshold_frames` and `gated_seconds`. The counters stay local and retain no audio.
+
+For a voice-only call with no audible reply, enable debug logging from the
+start with `musegadget -v voice-call ...`. The call-end `Voice downlink PCM`
+summary counts validated nonempty PCM deltas and bytes, entirely zero-filled
+deltas and bytes, empty audio deltas, and bytes admitted to the playback queue.
+Zero-filled keepalives may be normal; queued bytes need not have reached
+the speaker. These counts help distinguish missing downlink PCM from received
+silence or audio not admitted to playback, without guessing the cause.
+The counters are enabled only for debug logging and retain no audio samples,
+transcript or identifiers.
 
 With `VoiceCall(..., on_event=callback)`, the callback receives
 `InputSuppressed()` once when the server explicitly suppresses the current
