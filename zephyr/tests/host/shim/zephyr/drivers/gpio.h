@@ -208,12 +208,16 @@ static inline int gpio_pin_set_dt(const struct gpio_dt_spec *spec, int value)
 	return host_led_rc;
 }
 
-/* sw0's interrupt as last configured (src/mg_poweroff.c's wake). */
-extern int host_sw0_interrupt;
+/* sw0's interrupt as last configured (src/mg_poweroff.c's wake), and what
+ * arming its level wake returns (host_sw0_wake_rc: a wake that can't be armed). */
+extern int host_sw0_interrupt, host_sw0_wake_rc;
 
 static inline int gpio_pin_interrupt_configure_dt(const struct gpio_dt_spec *spec, int flags)
 {
 	if (spec->pin == HOST_DT_PIN_sw0) {
+		if (flags == GPIO_INT_LEVEL_ACTIVE && host_sw0_wake_rc) {
+			return host_sw0_wake_rc;
+		}
 		host_sw0_interrupt = flags;
 	}
 	return 0;

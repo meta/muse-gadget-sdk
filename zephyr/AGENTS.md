@@ -1851,10 +1851,15 @@ recovery:
   failed write or an output not ready written again 10 ms later; every way
   into System OFF, the boot's power gate included, waits for it at most
   300 ms from its first try, then goes off anyway and logs the output that
-  didn't go dark: host `test_power_off_dark`, `test_poweroff`), drops
-  the link, waits for the button's release, arms
+  didn't go dark: host `test_power_off_dark`, `test_poweroff`), stops
+  advertising and drops the link (as the SMP reset does: a phone that
+  reconnects when its link drops finds nothing to connect to), waits for
+  the button's release, arms
   it as a level wake (GPIO SENSE) and enters System OFF (`sys_poweroff`);
-  a press wakes it and it boots as after a reset (MCUboot first). On USB
+  a press wakes it and it boots as after a reset (MCUboot first). A wake
+  that can't be armed leaves it on, lit and advertising again; the power off
+  releases only its own hold, so an SMP reset's or the bench reach test's
+  stays until its reboot (`src/mg_adv_policy.h`, host `test_poweroff`). On USB
   the board keeps charging a cell while off. Unknown device actions still
   answer `[error, device_action, unsupported]`.
 - **LED language**: the single-color column, under The LED in
@@ -2565,6 +2570,11 @@ Apple silicon included (above).
   boot record (unhealthy count, SAFE mode, healthy, breadcrumbs, CRC), the
   setup reset hold, the held capture output and the Nordic UART's word
   policy.
+- `tests/host` (any OS), `test_poweroff`: a planned power off against the
+  advertiser as `src/mg_ble.c` runs it (its holds from `src/mg_adv_policy.h`):
+  nothing advertises between the link's drop and System OFF (connected, with
+  no link, the key held), and a gadget whose wake can't be armed stays on and
+  advertises again, but not while an SMP reset's hold is in place.
 - `tests/host` (any OS): the shared seal's vectors
   (`../protocols/test-vectors/mg-session-seal-v1.json`) on this app's PSA
   glue; sealed credentials: a sealed hello on a plain link (no insecure,

@@ -64,6 +64,8 @@ int k_work_reschedule_for_queue(struct k_work_q *q, struct k_work_delayable *dw,
 int k_work_cancel_delayable(struct k_work_delayable *dw);
 int64_t k_uptime_get(void);
 uint32_t k_uptime_get_32(void);
+/* Sleeps on the fake clock: delayed work that falls due meanwhile runs. */
+int32_t k_sleep(k_timeout_t timeout);
 
 /* Work items: a submitted item runs at once (the queue's thread, here the
  * caller); one without a handler is counted and never run, as an item that
@@ -80,9 +82,6 @@ static inline int k_work_submit(struct k_work *w)
 	return k_work_submit_to_queue(NULL, w);
 }
 extern int host_null_work_submits;
-/* A thread's sleep: the test that links a caller defines it (the clock
- * moves, delayed work runs). */
-void k_sleep(k_timeout_t t);
 /* While set, submitted items wait (a busy queue) until host_release_work(),
  * the queue's other work done at host_busy_until (the clock). */
 extern bool host_hold_work;

@@ -216,6 +216,12 @@ void host_advance(int64_t ms)
 	host_now_ms = end;
 }
 
+int32_t k_sleep(k_timeout_t timeout)
+{
+	host_advance(timeout.ms);
+	return 0;
+}
+
 /* ---- settings ---- */
 
 struct entry {
@@ -423,7 +429,7 @@ bool host_encrypted = true;
 int host_notify_skip;
 int host_notify_fail;
 int host_notify_wait_ms;
-int host_sw0_interrupt; /* shim/zephyr/drivers/gpio.h */
+int host_sw0_interrupt, host_sw0_wake_rc; /* shim/zephyr/drivers/gpio.h */
 bool host_notify_unsubscribed;
 static struct k_work_q app_q;
 
