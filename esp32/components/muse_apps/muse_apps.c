@@ -39,6 +39,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
+#include "muse_app_launcher.h"
 #include "muse_app_view.h"
 #include "muse_apps_flash.h"
 #include "muse_apps_priv.h"
@@ -142,6 +143,8 @@ typedef struct {
     char id[MUSE_APPS_ID_MAX];      /* an installed app's, "" otherwise */
     char title[MUSE_APPS_NAME_MAX]; /* its name in the launcher */
     bool from_launcher;             /* closing it goes back to the launcher */
+    bool from_shared;               /* that launcher is the shared one (muse_app_launcher.h) */
+    uint32_t view_gen;              /* its opening of the app view */
     bool running;
     bool ui_locked;
     bool has_manifest;
@@ -956,7 +959,7 @@ static void stop(int reason, const char *message, bool keep_view)
     muse_apps_sys_stop();
     muse_apps_vm_close_all();
     if (!keep_view) {
-        muse_app_view_close();
+        muse_app_view_close_gen(s_app.view_gen);
     }
     muse_ui_app_brightness(0);
     set_running_id("");
@@ -1009,6 +1012,17 @@ static void show_launcher(const char *note)
     }
 }
 
+/* Back where the app came from: the shared launcher (both engines' apps)
+ * or this engine's own. */
+static void back_to_launcher(const char *note)
+{
+    if (s_app.from_shared) {
+        muse_app_launcher_show();
+    } else {
+        show_launcher(note);
+    }
+}
+
 /* The launcher gives the screen back: to the face, or (keep_view) to an app. */
 static void hide_launcher(bool keep_view)
 {
@@ -1036,7 +1050,7 @@ static void crashed(const char *where)
     snprintf(note, sizeof(note), "%s stopped", s_app.title[0] ? s_app.title : s_app.name);
     stop(STOP_TRAP, msg, back);
     if (back) {
-        show_launcher(note);
+        back_to_launcher(note);
     } else {
         muse_state_set_caption("APP STOPPED");
     }
@@ -1320,14 +1334,22 @@ static void run_failed(const req_t *r, bool covered, const char *code, const cha
     if (r->o.from == MUSE_APPS_FROM_LAUNCHER) {
         char note[80];
         snprintf(note, sizeof(note), "%s won't open", r->name[0] ? r->name : "That app");
-        show_launcher(note);
+        if (r->o.shared_launcher) {
+            muse_app_launcher_show();
+        } else {
+            show_launcher(note);
+        }
     } else if (covered) {
         muse_app_view_close();
     }
 }
 
+/* The Lua engine, when it's built in too (weak: absent otherwise). */
+__attribute__((weak)) extern void muse_lua_apps_stop_external(void);
+
 static void run(req_t *r)
 {
+    if (muse_lua_apps_stop_external) muse_lua_apps_stop_external();
     bool covered = s_app.running || s_launcher;   /* the view has the screen already */
     stop(GADGET_STOP_REPLACED, NULL, true);
     hide_launcher(true);
@@ -1475,6 +1497,8 @@ static void run(req_t *r)
     }
     set_running_id(s_app.id);
     s_app.from_launcher = r->o.from == MUSE_APPS_FROM_LAUNCHER;
+    s_app.from_shared = r->o.shared_launcher;
+    s_app.view_gen = muse_app_view_generation();
     s_app.started_us = esp_timer_get_time();
     s_app.frames = s_app.events = 0;
     s_app.frame_rate = s_app.on_frame ? 30 : 0;
@@ -1547,7 +1571,7 @@ static void handle_stop(const req_t *r)
         bool back = s_app.from_launcher;
         stop(GADGET_STOP_USER, "removed", back);
         if (back) {
-            show_launcher(NULL);
+            back_to_launcher(NULL);
         }
         return;
     }
@@ -1557,7 +1581,7 @@ static void handle_stop(const req_t *r)
                 bool back = s_app.from_launcher;
                 stop(GADGET_STOP_USER, NULL, back);
                 if (back) {
-                    show_launcher(NULL);
+                    back_to_launcher(NULL);
                 }
             } else {
                 hide_launcher(false);
@@ -1753,7 +1777,7 @@ static void turn(void)
         bool back = s_app.from_launcher;
         stop(GADGET_STOP_EXIT, NULL, back);
         if (back) {
-            show_launcher(NULL);
+            back_to_launcher(NULL);
         }
     }
 }
@@ -1858,10 +1882,48 @@ static void *app_task(void *arg)
 
 static bool post_req(const req_t *r);
 
-/* Apps in Settings (muse_settings_ui.c, through muse_app_view.h). */
+/* Apps in Settings (muse_settings_ui.c, through muse_app_view.h): the
+ * shared launcher, listing this engine's apps beside any Lua ones. */
 static void open_launcher(void)
 {
-    req_t r = {.kind = REQ_LAUNCHER, .o = {.from = MUSE_APPS_FROM_LAUNCHER}};
+    muse_app_launcher_show();
+}
+
+static int wasm_launcher_list(muse_app_launcher_entry_t *out, int max)
+{
+    muse_apps_entry_t entries[MUSE_APPS_MAX];
+    int n = muse_apps_store_list(entries, MUSE_APPS_MAX);
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++) {
+        snprintf(out[i].id, sizeof out[i].id, "%.31s", entries[i].id);
+        snprintf(out[i].name, sizeof out[i].name, "%.47s", entries[i].name);
+    }
+    return n;
+}
+
+static bool wasm_launcher_launch(const char *id)
+{
+    muse_apps_origin_t o = {.from = MUSE_APPS_FROM_LAUNCHER, .shared_launcher = true};
+    return muse_apps_store_open(&o, id);
+}
+
+static bool wasm_launcher_remove(const char *id)
+{
+    muse_apps_origin_t o = {.from = MUSE_APPS_FROM_LAUNCHER, .shared_launcher = true};
+    return muse_apps_store_remove(&o, id);
+}
+
+static const muse_app_launcher_provider_t s_wasm_provider = {
+    .kind = "wasm",
+    .list = wasm_launcher_list,
+    .launch = wasm_launcher_launch,
+    .remove = wasm_launcher_remove,
+};
+
+/* The Lua engine starting an app stops this one (one screen). */
+void muse_apps_stop_external(void)
+{
+    req_t r = {.kind = REQ_STOP, .o = {.from = MUSE_APPS_FROM_VIEW}, .reason = GADGET_STOP_REPLACED};
     post_req(&r);
 }
 
@@ -1897,7 +1959,7 @@ void muse_apps_start(muse_apps_result_fn send_result)
     pthread_t t;
     if (pthread_create(&t, NULL, app_task, NULL) == 0) {
         pthread_detach(t);
-        muse_app_view_set_home(open_launcher);
+        muse_app_launcher_register(&s_wasm_provider);
     } else {
         ESP_LOGE(TAG, "couldn't start the app task");
         vQueueDeleteWithCaps(s_reqs);   /* nobody would answer: requests are refused instead */

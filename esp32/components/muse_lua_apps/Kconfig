@@ -1,0 +1,38 @@
+menu "Muse Lua apps"
+
+    config MUSE_LUA_APPS
+        bool "Lua apps"
+        depends on MUSE_ENABLED && SPIRAM && HOMEHUB_DAEMON_REQUESTS && !MUSE_UI_FREEINK
+        depends on !HOMEHUB_BLE_COMMANDS
+        depends on !MUSE_BOARD_OSTB_ECHOEAR_2ST && !MUSE_BOARD_WAVESHARE_S3_LCD7 && !MUSE_BOARD_VIEWE_SMARTRING_PLUS
+        select MUSE_APP_VIEW
+        select CAPABILITIES_REGISTRY
+        default n
+        help
+            Muse can run a small Lua 5.4 app on the screen: lua.run takes
+            a script (inline, or a .lua file on the VM) and runs it in a
+            sandboxed interpreter (no io/os/package/debug, a PSRAM
+            allocator cap and a per-callback instruction limit) in place
+            of the face, until lua.stop, another app, the power key, the
+            talk hold, a call or the video view. The bindings mirror the
+            WebAssembly apps API groups (sys/ui/cv/muse/chat/file/state/
+            dev/snd) as a Lua `gadget` table. Installed Lua apps
+            (lua.install) show in the shared launcher beside any
+            WebAssembly apps; each engine lists only its own, and
+            starting one engine's app stops the other's.
+
+    config MUSE_LUA_APPS_IMAGE
+        bool "Lua app images (ui_image_load/ui_image_set)"
+        depends on MUSE_LUA_APPS
+        select LV_USE_LODEPNG
+        default n
+        help
+            Let Lua apps decode PNG and baseline JPEG pictures with
+            ui_image_load and ui_image_set. PNG uses LVGL's lodepng;
+            JPEG uses the ROM's TJpgDec (rom/tjpgd.h) where the chip
+            has one, so no JPEG decoder is compiled in. Off by
+            default: the bindings return ERR_UNSUPPORTED and the PNG
+            decoder stays out of the image, which is most of the
+            size. Chips without a ROM TJpgDec (the P4) get PNG only.
+
+endmenu

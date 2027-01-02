@@ -1,0 +1,10 @@
+dependencies:
+  idf:
+    version: ">=5.5"
+  # muse_lua_apps.h hands Link cJSON results, as muse_apps.h does.
+  espressif/cjson:
+    version: "~1.7"
+    public: true
+  # Installed apps in the "apps" LittleFS partition, as muse_apps.
+  joltwallet/littlefs:
+    version: "^1.23"

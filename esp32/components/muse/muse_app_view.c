@@ -37,6 +37,7 @@ static const char *TAG = "muse_app_view";
 #define EXIT_HOLD_US (2000 * 1000)   /* the exit button held this long closes the app */
 
 static atomic_bool s_open;          /* the root exists and covers the face */
+static atomic_uint s_generation;    /* moves at each open */
 static atomic_uint s_app_down;      /* held buttons (bit per muse_app_view_buttons() row) whose press the app got */
 static atomic_bool s_talk_to_muse;  /* the talk key records for Muse, not the app */
 static muse_app_view_cbs_t s_cbs;
@@ -212,6 +213,7 @@ bool muse_app_view_open(const muse_app_view_cbs_t *cbs)
         lv_obj_move_foreground(s_close ? s_close : s_root);
         s_touch_down = false;
         s_cbs = *cbs;
+        atomic_fetch_add(&s_generation, 1);
         atomic_store(&s_talk_to_muse, false);
         /* A press held from before (another app's) is no longer this view's:
          * neither its release nor its hold timers. */
@@ -264,6 +266,18 @@ void muse_app_view_close(void)
 bool muse_app_view_is_open(void)
 {
     return atomic_load(&s_open);
+}
+
+uint32_t muse_app_view_generation(void)
+{
+    return atomic_load(&s_generation);
+}
+
+void muse_app_view_close_gen(uint32_t generation)
+{
+    if (generation && atomic_load(&s_generation) == generation) {
+        muse_app_view_close();
+    }
 }
 
 void muse_app_view_set_nav(muse_app_view_nav_fn fn)
