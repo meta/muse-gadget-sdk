@@ -91,6 +91,16 @@ icon under BOOT.
 - The IMU, RTC and TF card are not integrated.
 - Touch is single-point only (LVGL gesture recognition is off).
 
+## Local time
+
+The standard WiFi build shows the time to the left of **Ready** once it knows
+the local time. If the phone did not share an offset, connect to WiFi
+and open **Settings > Display**. Tap to adjust the preview by an hour or a
+minute. Hold a minute button to repeat in five-minute steps. Tap **Set local
+time** to save without pairing again.
+See the [Muse display guide](README.md) for clock sources and recovery
+after power loss.
+
 ## Notes for maintainers
 
 - The vendor's `bsp/display.h` uses `esp_err_t` without including `esp_err.h`;

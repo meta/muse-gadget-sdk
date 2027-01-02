@@ -14,7 +14,13 @@
  * limitations under the License.
  */
 
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 #include "vm_api.h"
+#if CONFIG_MUSE_PHONE_TIME
+#include "muse_clock.h"
+#endif
 #include "muse_server_hosts.h"
 
 #include <stdatomic.h>
@@ -75,6 +81,9 @@ typedef struct {
     size_t len;
     size_t cap;
     int64_t date_s;   // the response's Date header, unix seconds (0: none)
+#if CONFIG_MUSE_PHONE_TIME
+    int64_t date_received_us;
+#endif
     unsigned retry_after_s;   // its Retry-After in seconds (0: none or not delta-seconds)
     long retry_after_delta;   // a delta-seconds Retry-After, read whole as it came in (-1: none, or a date)
     char retry_after[40];     // an HTTP-date Retry-After as sent ("": none), read once the Date is known too
@@ -239,6 +248,9 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt) {
         && strcasecmp(evt->header_key, "Date") == 0) {
         int64_t t = vm_api_parse_http_date(evt->header_value);
         r->date_s = t >= HTTP_DATE_AFTER ? t : 0;
+#if CONFIG_MUSE_PHONE_TIME
+        r->date_received_us = esp_timer_get_time();
+#endif
 #if CONFIG_HOMEHUB_DAILY_WAKE
         void (*hook)(int64_t) = s_date_hook;
         if (hook && r->https && r->date_s) hook(r->date_s);
@@ -673,6 +685,11 @@ int vm_api_fetch_vms(const char *access_token, vm_info_t *out, int max) {
         count++;
     }
     cJSON_Delete(root);
+#if CONFIG_MUSE_PHONE_TIME
+    if (count > 0 && resp.https && resp.heard_status == 200 && resp.date_s) {
+        muse_clock_network_time(resp.date_s, resp.date_received_us);
+    }
+#endif
     ESP_LOGI(TAG, "%d VMs found", count);
     return count;
 }

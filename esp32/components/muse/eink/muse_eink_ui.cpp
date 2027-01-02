@@ -54,6 +54,7 @@ extern "C" {
 #include "muse_ble.h"
 #include "muse_board.h"
 #include "muse_chat.h"
+#include "muse_clock.h"
 #include "muse_console.h"
 #include "muse_input.h"
 #include "muse_link.h"
@@ -556,6 +557,16 @@ static void read_face(float now)
         }
         strlcpy(f.name, shown, sizeof(f.name));
     }
+#if CONFIG_MUSE_PHONE_TIME
+    // Face comparison suppresses redraws within a minute. Sleeping panels
+    // continue to hold their last frame without waking to update the time.
+    else if (f.mode == MUSE_MODE_IDLE && muse_link_token_stored()) {
+        struct tm local;
+        if (muse_clock_local(&local)) {
+            strftime(f.name, sizeof(f.name), muse_clock_24h() ? "%H:%M" : "%I:%M %p", &local);
+        }
+    }
+#endif
     f.mic = paired && (muse_board->audio_init || muse_board->mic_init);
 
     bool confirm = !b.passkey && muse_link_state() == MUSE_LINK_CONFIRM;

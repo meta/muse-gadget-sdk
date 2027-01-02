@@ -198,6 +198,29 @@ USB cut; any boot drops it. It isn't on the BLE console. To try the hold on a
 healthy cell, build with `CONFIG_MUSE_CHARGE_DARK_TEST_MV=4300` (bench only):
 a USB power-up then stays dark until a key, an unplug or the 2 h limit.
 
+## Local time on Muse displays
+
+With `CONFIG_MUSE_PHONE_TIME` enabled, the gadget tries to read the phone's
+Bluetooth Current Time Service after successful Link setup. Pairing never
+waits for the answer. A local calendar can drive the clock immediately.
+The gadget saves a valid UTC offset as soon as it can, even during the
+short delay before a setup restart. If the write fails, it can retry after
+a software restart, but not after a power cut. On WiFi, the existing HTTPS
+request for the VM list refreshes UTC. A phone or console setting of the
+system clock takes precedence.
+
+If the phone supplies only its calendar, the gadget can estimate an offset
+when a network time sample arrives soon enough. This estimate lasts until
+restart. On touch screens with **Settings > Display**, confirm or correct
+the preview with **Set local time** to keep the offset. Tap an hour or minute
+button for a single step, or hold a minute button for five-minute steps.
+You can also adjust the offset after connecting an existing gadget or when daylight saving
+time changes. The gadget does not predict future changes.
+
+After power loss, a saved offset still needs a fresh time source. A gadget
+using Bluetooth alone needs the phone to supply the time again. A sleeping
+paper display keeps its last frame until it wakes.
+
 ## Features
 
 | Feature | DevKitC-1 | C6 devkit | ideaspark | Waveshare C6 LCD 1.47 | CYD (experimental) | C3 OLED 0.42 | CoreMatrix | SenseCAP Indicator | Waveshare S3 ePaper 1.54 | Waveshare S3 ePaper 1.54G | reTerminal E1001 | reTerminal E1002 | reTerminal E1003 | reTerminal Sticky* | HA Voice PE | reSpeaker Lite (experimental) | reSpeaker XVF3800 (experimental) | Waveshare S3 1.75C | Waveshare S3 1.75 | Waveshare S3 1.85C | Waveshare S3 1.46 | Waveshare S3 1.43 | Waveshare S3 1.43C | Waveshare S3 2.16 | Waveshare S3 2.06 | AIPI Lite | Waveshare C6 1.8 | Waveshare S3 1.8 | Waveshare C6 2.06 | Watcher | StickS3 | StickC Plus2 | Cardputer ADV | Cardputer v1.1 | AtomS3 (experimental) | Atom VoiceS3R | BOX-3 | StopWatch | TriviaPOD* | XIAO S3 1.47 | XIAO AMOLED 2.05* | XIAO AMOLED 1.75* | XIAO AMOLED 2.16* | CoreS3 | CoreS3 Lite (experimental) | Stack-Chan | Core2 | FNK0104B | S3 DevKitC-1 | JC3248W535 | VN S3 1.83-inch | Waveshare LCD7 | Waveshare LCD 1.28 | Waveshare LCD 3.49 | AI Passport | EchoEar-2ST* | ESP-VoCat v1.2* | ATK BOX | ATK BOX2 | Waveshare P4 3.5 | Waveshare P4 4.3 (experimental) | M5Stack Tab5* | RoRoLee | Waveshare S3 1.9 | SpotPear v1.0 (experimental) | SmartRing-Plus | Waveshare S3 1.85B | Waveshare S3 LCD 3.5 | UNIHIKER K10 | LilyGO 1.75 AMOLED | Satellite1 (experimental) | OLIGHKER 4.2 4C | WeatherXM WG1200 | OpenGND S1 | Wio Tracker L2 (IPS)* | Waveshare S3 RLCD 4.2 | LilyGO T-Embed CC1101 | S3 N16R8 + INMP441 | Pocket-Dongle-S3 |

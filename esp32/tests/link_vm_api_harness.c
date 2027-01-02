@@ -41,6 +41,7 @@ typedef struct {
     const char *location;   // a 3xx's Location, or NULL
     bool before_headers;    // err comes before any answer: the status stays the last one
     int stall_ms;           // the server answers this late: past the client's timeout, it times out
+    int body_delay_ms;      // elapsed after headers, before the body
 } fake_response_t;
 
 typedef struct {
@@ -304,6 +305,7 @@ esp_err_t esp_http_client_perform(esp_http_client_handle_t client) {
             return response.err;
         }
         if (response.body) {
+            g_now_us += (int64_t)response.body_delay_ms * 1000;
             size_t len = strlen(response.body);
             if (response.split_at > 0 && response.split_at < len) {
                 emit_body(client, response.body, 0, response.split_at);
@@ -677,6 +679,55 @@ static void test_a_refresh_that_may_have_been_used_is_never_sent_again(void) {
     CHECK(count == 1 && g_request_count == 3, "fetch: count=%d requests=%d", count, g_request_count);
     vm_list_free(vms, count);
 }
+
+#if CONFIG_MUSE_PHONE_TIME
+static int g_samples;
+static int64_t g_utc_s, g_received_us;
+void muse_clock_network_time(int64_t utc_s, int64_t received_us) {
+    g_samples++;
+    g_utc_s = utc_s;
+    g_received_us = received_us;
+}
+
+static void test_clock_on_valid_vm_list(void) {
+    const char *list = "{\"vm_list\":[{\"vm_ws_url\":\"wss://ok\",\"vm_auth_token\":\"tok\"}]}";
+    const char *date = "Thu, 05 Nov 2026 09:40:00 GMT";
+    vm_info_t vm = {0};
+    g_samples = 0;
+    fake_queue_response(403, "");
+    g_responses[0].date = date;
+    CHECK(vm_api_fetch_vms("a", &vm, 1) == VM_API_ERR_AUTH, "rejected credentials");
+    fake_queue_response(200, "{}");
+    g_responses[1].date = date;
+    CHECK(vm_api_fetch_vms("a", &vm, 1) == VM_API_ERR_FAILED, "bad body");
+    fake_queue_response(200, "{\"vm_list\":[]}");
+    g_responses[2].date = date;
+    CHECK(vm_api_fetch_vms("a", &vm, 1) == 0, "empty list");
+    fake_queue_redirect(307, "https://api.muse.ai/v2/fetch_vms");
+    g_responses[3].date = date;
+    fake_queue_response(200, list);
+    CHECK(vm_api_fetch_vms("a", &vm, 1) == 1, "missing Date after redirect");
+    vm_list_free(&vm, 1);
+    fake_queue_response(200, list);
+    g_responses[5].date = "invalid";
+    CHECK(vm_api_fetch_vms("a", &vm, 1) == 1, "bad date should not fail a request");
+    vm_list_free(&vm, 1);
+    CHECK(!g_samples, "accepted an unrelated date");
+    fake_queue_response(200, list);
+    g_responses[6].date = date;
+    g_responses[6].err = ESP_FAIL;
+    fake_queue_response(200, list);
+    CHECK(vm_api_fetch_vms("a", &vm, 1) == 1 && !g_samples, "retry reused Date from interrupted transfer");
+    vm_list_free(&vm, 1);
+    fake_queue_response(200, list);
+    g_responses[8].date = date;
+    g_responses[8].body_delay_ms = 1250;
+    CHECK(vm_api_fetch_vms("a", &vm, 1) == 1, "valid list");
+    vm_list_free(&vm, 1);
+    CHECK(g_samples == 1 && g_utc_s == 1793871600 && g_received_us == g_now_us - 1250000,
+          "Date should be timestamped at header receipt, not body completion");
+}
+#endif
 
 static void test_http_date(void) {
     CHECK(vm_api_parse_http_date("Thu, 05 Nov 2026 09:40:00 GMT") == 1793871600, "a date");
@@ -1712,6 +1763,9 @@ int main(void) {
     RUN_TEST(test_refresh_success_via_access_token);
     RUN_TEST(test_refresh_reads_expires_in);
     RUN_TEST(test_http_date);
+#if CONFIG_MUSE_PHONE_TIME
+    RUN_TEST(test_clock_on_valid_vm_list);
+#endif
     RUN_TEST(test_a_refresh_that_may_have_been_used_is_never_sent_again);
     RUN_TEST(test_refresh_and_mint_carry_sdk_token);
     RUN_TEST(test_refresh_falls_back_to_refresh_token_on_401);

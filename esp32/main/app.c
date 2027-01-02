@@ -3193,6 +3193,22 @@ static bool store_device_key_binding(const device_key_binding_t *device_key) {
     return true;
 }
 
+#if CONFIG_MUSE_PHONE_TIME
+// Use the existing auth_ok grace period; never write flash from the BLE callback.
+static void wait_for_pairing_restart(void) {
+    const TickType_t start = xTaskGetTickCount();
+    const TickType_t grace = pdMS_TO_TICKS(2000);
+    const TickType_t poll = pdMS_TO_TICKS(20);
+    while (!muse_clock_checkpoint_phone()) {
+        TickType_t elapsed = xTaskGetTickCount() - start;
+        if (elapsed >= grace) return;
+        vTaskDelay(poll && poll < grace - elapsed ? poll : grace - elapsed);
+    }
+    TickType_t elapsed = xTaskGetTickCount() - start;
+    if (elapsed < grace) vTaskDelay(grace - elapsed);
+}
+#endif
+
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 // A gadget setup's owner change, committed: what the last owner's settings wrote back since its wipe goes before
 // auth_ok (owner_data_sweep_before_answer()). Not all erased: no auth_ok. The setup fails as a commit whose cleanup
@@ -3280,8 +3296,18 @@ static bool provision_token_only_with_gate_held(const char *access_token,
     stop_setup_ble("token-only provision");
     // An owner change (owner_data_restart_owed()) restarts once auth_ok is out, before the new owner uses the gadget:
     // nothing the last owner's settings left in RAM stays. The operation gate stays held until then.
-    if (!owner_data_restart_owed()) return false;
+    if (!owner_data_restart_owed()) {
+#if CONFIG_MUSE_PHONE_TIME
+        // WiFi can come up later even if the phone never answered either read.
+        muse_clock_mark_paired();
+#endif
+        return false;
+    }
+#if CONFIG_MUSE_PHONE_TIME
+    wait_for_pairing_restart();
+#else
     vTaskDelay(pdMS_TO_TICKS(2000));   // let auth_ok reach the phone, as a paired Muse board's restart does
+#endif
     restart_after_setup_reset();
     return true;
 }
@@ -3691,7 +3717,11 @@ static void on_provision(const char *ssid, const char *password,
 #endif
 #if PAIR_THEN_RESTART
     ESP_LOGI(TAG, "paired; restarting to connect without BLE");
+#if CONFIG_MUSE_PHONE_TIME
+    wait_for_pairing_restart();
+#else
     vTaskDelay(pdMS_TO_TICKS(2000));  // let auth_ok reach the phone
+#endif
     restart_after_setup_reset();   // an owner change's too: its last sweep with it
     // The gate stays held until the restart, as after a setup reset: a reset
     // started in the restart's wait would be cut short by it.
@@ -6955,6 +6985,16 @@ static void gadget_clear_poll(void) {
         gadget_clear_run(atomic_load_explicit(&s_gadget_clear_gen, memory_order_relaxed));
     }
 }
+
+#if CONFIG_MUSE_PHONE_TIME
+// Token only setup can finish without a restart. Normal WiFi setup and
+// owner changes hold the gate through restart, leaving the sample for boot.
+static void phone_time_poll(void) {
+    if (!muse_clock_phone_pending() || !operation_gate_try()) return;
+    if (config_setup_complete() && config_is_provisioned()) muse_clock_apply_phone();
+    operation_gate_give();
+}
+#endif
 #endif
 
 // ---- VM transport status forwarding ----------------------------------------
@@ -7253,6 +7293,9 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
         mg_glue_setup_changed();
     }
     boot_finish_late(setup_complete);
+#if CONFIG_MUSE_PHONE_TIME
+    muse_clock_resume(setup_complete && have_key && config_is_provisioned());
+#endif
     s_setup_stage = setup_complete ? "done" : "idle";
     ui_set_ble("musegadgets");
     // Link's Wi-Fi setup paths stay out of this build (on_provision is token-only).
@@ -7319,6 +7362,9 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     for (unsigned tick = 0;; tick++) {
         run_deferred_resets();
         gadget_clear_poll();
+#if CONFIG_MUSE_PHONE_TIME
+        phone_time_poll();
+#endif
         vTaskDelay(pdMS_TO_TICKS(1000));
         muse_bootguard_tick_reachable();   // stays reachable, not only becomes reachable
         mg_face_tick();   // the avatar face's worker, only while it has work (mg_face.h)
@@ -7801,6 +7847,9 @@ void app_run(void) {
         provisioned = false;
     }
     boot_finish_late(setup_complete);
+#if CONFIG_MUSE_PHONE_TIME
+    muse_clock_resume(setup_complete && provisioned);
+#endif
 
     // Restore endpoints only after saved setup has been validated or repaired.
     if (setup_complete && provisioned) {
@@ -8074,6 +8123,9 @@ void app_run(void) {
         run_deferred_resets();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         gadget_clear_poll();
+#if CONFIG_MUSE_PHONE_TIME
+        phone_time_poll();
+#endif
 #endif
 
         wifi_trial_tick();

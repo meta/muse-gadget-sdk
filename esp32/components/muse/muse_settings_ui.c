@@ -16,9 +16,11 @@
 
 #include "muse_theme_lvgl.h"
 #include "muse_settings_ui.h"
+#include "muse_clock.h"
 #include "muse_settings_card.h"
 #include "muse_restart.h"
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -2554,10 +2556,120 @@ static void on_upright(lv_event_t *e)
 }
 #endif
 
+#if CONFIG_MUSE_PHONE_TIME
+static lv_obj_t *s_clock_group, *s_clock_value, *s_clock_save, *s_clock_action;
+static int s_proposed_minutes;
+
+static void tick_local_time(void)
+{
+    int64_t utc;
+    int minutes;
+    bool stored;
+    bool show = muse_link_token_stored() && muse_clock_preview(&utc, &minutes, &stored);
+    lv_obj_set_hidden(s_clock_group, !show);
+    if (!show) {
+        s_proposed_minutes = INT_MIN;
+        return;
+    }
+
+    /* With no offset, preview UTC until the user explicitly chooses one. */
+    int chosen = s_proposed_minutes == INT_MIN ? minutes : s_proposed_minutes;
+    if (chosen == INT_MIN) chosen = 0;
+    time_t civil = (time_t)utc + chosen * 60;
+    struct tm local;
+    if (!gmtime_r(&civil, &local)) return;
+    char text[40], clock[16];
+    strftime(clock, sizeof(clock), muse_clock_24h() ? "%H:%M" : "%I:%M %p", &local);
+    snprintf(text, sizeof(text), "%s%sUTC%c%02d:%02d", clock, s_list_w < 210 ? "\n" : "   ", chosen < 0 ? '-' : '+',
+             abs(chosen) / 60, abs(chosen) % 60);
+    set_text(s_clock_value, text);
+    lv_obj_set_hidden(s_clock_save, stored && chosen == minutes);
+}
+
+static void adjust_local_time(lv_event_t *e)
+{
+    int64_t utc;
+    int previous;
+    if (!muse_link_token_stored() || !muse_clock_preview(&utc, &previous, NULL)) return;
+    int shift = (int)(intptr_t)lv_event_get_user_data(e);
+    int chosen = s_proposed_minutes == INT_MIN ? previous : s_proposed_minutes;
+    if (chosen == INT_MIN) chosen = 0;
+    bool saved = true;
+    if (shift) {
+        if (lv_event_get_code(e) != LV_EVENT_SHORT_CLICKED && abs(shift) == 1) shift *= 5;
+        chosen += shift;
+        if (chosen >= -720 && chosen <= 840) s_proposed_minutes = chosen;
+    } else {
+        /* A reset or a setup replacing the owner takes priority over a tap. */
+        saved = muse_link_setup_gate_take(0);
+        if (saved) {
+            saved = muse_clock_save_offset(chosen);
+            muse_link_setup_gate_give();
+        }
+        if (saved) s_proposed_minutes = INT_MIN;
+    }
+    set_text(s_clock_action, saved ? "Set local time" : "Retry saving time");
+    tick_local_time();
+}
+
+static void local_time_controls(lv_obj_t *list)
+{
+    s_proposed_minutes = INT_MIN;
+    s_clock_group = column(list);
+    lv_obj_t *heading = lv_obj_create(s_clock_group);
+    lv_obj_remove_style_all(heading);
+    lv_obj_set_size(heading, lv_pct(100), s_list_w < 210 ? 48 : 36);
+    lv_obj_set_scrollable(heading, false);
+    bool wide = s_list_w >= 310;
+    if (wide) lv_obj_align(label(heading, &lv_font_montserrat_20, COLOR_TEXT, "Time"), LV_ALIGN_LEFT_MID, 8, 0);
+    s_clock_value = label(heading, wide ? &lv_font_montserrat_20 : &lv_font_montserrat_16, COLOR_ACCENT, "");
+    lv_obj_set_style_text_align(s_clock_value, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_clock_value, wide ? LV_ALIGN_RIGHT_MID : LV_ALIGN_CENTER, wide ? -8 : 0, 0);
+
+    lv_obj_t *line = NULL;
+    int columns = s_list_w >= 260 ? 4 : 2;
+    int height = columns == 4 ? 60 : 44;
+    static const int shifts[] = { -60, -1, 1, 60 };
+    static const char *const titles[] = {
+        LV_SYMBOL_MINUS " 1h", LV_SYMBOL_MINUS " 1m", LV_SYMBOL_PLUS " 1m", LV_SYMBOL_PLUS " 1h"
+    };
+    for (int i = 0; i < 4; ++i) {
+        if (i % columns == 0) {
+            line = lv_obj_create(s_clock_group);
+            lv_obj_remove_style_all(line);
+            lv_obj_set_size(line, lv_pct(100), height);
+            lv_obj_set_scrollable(line, false);
+            lv_obj_set_flex_flow(line, LV_FLEX_FLOW_ROW);
+            lv_obj_set_style_pad_column(line, 8, 0);
+        }
+        lv_obj_t *item = card(line, true);
+        lv_obj_set_size(item, 0, height);
+        lv_obj_set_flex_grow(item, 1);
+        lv_obj_set_style_pad_hor(item, 0, 0);
+        lv_obj_set_flex_align(item, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        label(item, &lv_font_montserrat_16, COLOR_TEXT, titles[i]);
+        void *step = (void *)(intptr_t)shifts[i];
+        if (abs(shifts[i]) == 1) {
+            /* A hold repeats in five-minute steps, without a final tap on release. */
+            lv_obj_add_event_cb(item, adjust_local_time, LV_EVENT_SHORT_CLICKED, step);
+            lv_obj_add_event_cb(item, adjust_local_time, LV_EVENT_LONG_PRESSED, step);
+            lv_obj_add_event_cb(item, adjust_local_time, LV_EVENT_LONG_PRESSED_REPEAT, step);
+        } else {
+            lv_obj_add_event_cb(item, adjust_local_time, LV_EVENT_CLICKED, step);
+        }
+    }
+    s_clock_save = button(s_clock_group, "Set local time", COLOR_ACCENT, adjust_local_time, &s_clock_action);
+    tick_local_time();
+}
+#endif
+
 static void build_sleep_page(lv_obj_t *tile)
 {
     lv_obj_t *list;
     s_sleep = page(tile, "Display", true, &list);
+#if CONFIG_MUSE_PHONE_TIME
+    local_time_controls(list);
+#endif
     s_sleep_shown = -1;
 #if CONFIG_MUSE_SCREEN_ROTATION
     row(list, NULL, "Orientation", &s_angle_label, on_angle, NULL);
@@ -2623,6 +2735,9 @@ static const char *sleep_name(int secs)
 
 static void tick_sleep(void)
 {
+#if CONFIG_MUSE_PHONE_TIME
+    tick_local_time();
+#endif
     tick_rotation();
     int cur = muse_settings_sleep_s();
     for (int i = 0; i < SLEEP_COUNT; i++) {

@@ -464,6 +464,16 @@ static void boot_finish_late(bool setup_complete) { (void)setup_complete; }
 #define pdMS_TO_TICKS(ms) (ms)
 #endif
 static void vTaskDelay(unsigned ticks) { (void)ticks; }
+static bool clock_paired;
+#define CONFIG_MUSE_PHONE_TIME CONFIG_MUSE_ENABLED
+#if CONFIG_MUSE_PHONE_TIME
+static void muse_clock_mark_paired(void) {
+    assert(config_setup_complete() && !restart_owed);
+    clock_paired = true;
+}
+static void muse_clock_resume(bool paired) { clock_paired = paired; }
+static void wait_for_pairing_restart(void) { vTaskDelay(pdMS_TO_TICKS(2000)); }
+#endif
 /* app.c's own owner_wipe_retire() and its replay flag; the passcode store's save is never pending here. */
 static bool s_owner_wipe_replayed;
 static bool passcode_dirty;   /* the passcode store's save still pending (or failed) */
@@ -511,6 +521,7 @@ static void reset(void) {
     swept_before_answer = -1;
     owner_forget_fails = sweep_fails = passcode_forget_fails = passcode_dirty = false;
     files_close = restart_owed = false;
+    clock_paired = false;
     restarts = restart_events = 0;
     tokens_held = false;
     s_consumed_session = 0;   /* a fresh boot */
@@ -551,6 +562,7 @@ int main(void) {
     unsigned gen = atomic_load(&s_setup_gen);
     run();
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed"));
+    assert(clock_paired == CONFIG_MUSE_ENABLED);
     /* A new pairing: a reset asked for under the one before (a revoked token's unpair, a Forget) leaves it. */
     assert(atomic_load(&s_setup_gen) != gen);
     assert(!strcmp(get("access_token"), "@ACCESS@") && !strcmp(get("refresh_token"), "refresh-token"));
@@ -574,12 +586,14 @@ int main(void) {
     assert(provision_token_only_with_gate_held("@ACCESS@", "refresh-token", "user@example.com", "https://old",
                                                "https://api", "noise.example", &first_binding, "vm-setup", 9));
     assert(nevents == 1 && !strcmp(events[0], "auth_ok+committed") && restarts == 1 && restart_events == 1);
+    assert(!clock_paired);
     /* Their erase failed: the setup fails and leaves nothing. */
     reset();
     owner_forget_fails = true;
     run();
     assert(nevents == 1 && !strcmp(events[0], "fail:error_storage") && count() == 0 && !stops);
     assert(!config_setup_complete() && passcode_forgets == 0);
+    assert(!clock_paired);
 
     /* No Wi-Fi at all: no endpoints or username. */
     mode = LINK_WIFI_NONE;
