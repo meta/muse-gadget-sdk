@@ -91,8 +91,12 @@ int muse_vstats_lines(muse_vstats_acc_t *a, const muse_vstats_sample_t *s, char 
             snprintf(shown, sizeof(shown), "%ux%u", (unsigned)s->shown_w, (unsigned)s->shown_h);
         }
         if (s->codec || coded[0] || shown[0]) {
-            snprintf(lines[n++], MUSE_VSTATS_COLS, "%s%s%s%s%s", s->codec ? s->codec : "",
+            /* Two 65535x65535 pairs and the separator can fill the line by themselves.
+             * Format the whole description, then take the visible prefix. */
+            char summary[MUSE_VSTATS_COLS + sizeof(coded) + sizeof(shown)];
+            snprintf(summary, sizeof(summary), "%.*s%s%s%s%s", MUSE_VSTATS_COLS - 1, s->codec ? s->codec : "",
                      s->codec && (coded[0] || shown[0]) ? " " : "", coded, coded[0] && shown[0] ? ">" : "", shown);
+            snprintf(lines[n++], MUSE_VSTATS_COLS, "%.*s", MUSE_VSTATS_COLS - 1, summary);
         }
         /* kb/s and fps over the last second: only from two samples of one stream */
         const muse_vstats_sample_t *p = &a->prev;

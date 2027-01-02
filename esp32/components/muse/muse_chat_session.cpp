@@ -1450,6 +1450,12 @@ static void tls_resume_keep(esp_tls_t *tls)
 }
 #endif
 
+static void host_error(char *err, size_t err_cap)
+{
+    // The connection error line holds 48 bytes including its terminator.
+    snprintf(err, err_cap, "Can't reach %.35s", s_host);
+}
+
 static bool connect_once(char *err, size_t err_cap, int *http_status)
 {
     *http_status = 0;
@@ -1483,7 +1489,7 @@ static bool connect_once(char *err, size_t err_cap, int *http_status)
 #endif
     int64_t t0 = now_us();
     if (network_proxy_tls_connect(s_host, strlen(s_host), NOISE_PORT, &cfg, c.tls) != 1) {
-        snprintf(err, err_cap, "Can't reach %s", s_host);
+        host_error(err, err_cap);
 #if CONFIG_ESP_TLS_CLIENT_SESSION_TICKETS
         tls_resume_forget();   // never retry with a session that may be what failed
 #endif

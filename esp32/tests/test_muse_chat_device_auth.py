@@ -136,6 +136,7 @@ static muse_device_auth_t s_vm_auth;
 @FORGET_VM@
 
 @RESOLVE_VM@
+@HOST_ERROR@
 
 static void expect(bool ok, const char *what) {
     if (!ok) {
@@ -147,6 +148,14 @@ static void expect(bool ok, const char *what) {
 
 int main() {
     char err[48];
+    strcpy(s_host, "vm.example");
+    host_error(err, sizeof(err));
+    expect(!strcmp(err, "Can't reach vm.example"), "the full short host");
+    memset(s_host, 'a', sizeof(s_host) - 1);
+    s_host[sizeof(s_host) - 1] = 0;
+    host_error(err, sizeof(err));
+    expect(err[47] == 0 && std::string(err) == "Can't reach " + std::string(35, 'a'), "bounded host prefix");
+    s_host[0] = 0;
     // The device's credential goes to its provisioned host, whatever the Muse setting says.
     expect(resolve_vm(err, sizeof(err)), "device credential resolves");
     expect(strcmp(s_vm.vm_token, "DEVICE-BEARER") == 0, "device's bearer");
@@ -198,6 +207,7 @@ class MuseChatHostTest(unittest.TestCase):
                          if line.startswith("static char s_host["))
         source = (HARNESS
                   .replace("@HOST_DECL@", host_decl)
+                  .replace("@HOST_ERROR@", function_source(chat, "static void host_error(char *err, size_t err_cap)"))
                   .replace("@FORGET_VM@", function_source(chat, "static void forget_vm(void)"))
                   .replace("@RESOLVE_VM@", function_source(
                       chat, "static bool resolve_vm(char *err, size_t err_cap)")))
