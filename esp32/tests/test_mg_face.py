@@ -1063,6 +1063,7 @@ AVATAR_HARNESS = r"""
 #include <string.h>
 
 #include "mg_face_core.h"
+#define VM_FILE_GADGET_API true   /* vm_file_path.h: Link's session takes the Gadget API */
 #include "cJSON.h"
 /* (the fake cJSON's missing helpers, as the library's) */
 static cJSON *cJSON_AddObjectToObject(cJSON *o, const char *name) { return cJSON_AddItemToObject(o, name, cJSON_CreateObject()); }
@@ -1081,7 +1082,7 @@ static struct { int width, height; } s_board = { 466, 466 }, *muse_board = &s_bo
 
 static bool s_have, s_from_avatar;
 static face_rec_t s_rec;
-static char s_name[FACE_NAME_MAX], s_path[FACE_PATH_MAX] = "/fs/raw/workspace/devices/n1/face.jpg";
+static char s_name[FACE_NAME_MAX], s_path[FACE_PATH_MAX] = "/api/gadget/files?path=workspace/devices/n1/face.jpg";
 static char s_refused[FACE_ETAG_MAX], s_avatar_refused[FACE_ETAG_MAX];
 static uint32_t s_avatar_refused_url;
 static uint32_t s_cap = FACE_JPEG_MAX;
@@ -1272,7 +1273,7 @@ int main(int argc, char **argv)
     face_boot_load();
     CHECK(s_have && s_from_avatar);
     reply_t again[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL, "{\"ok\":true,\"result\":{\"avatar\":null}}" },
     };
     script(2, again);
@@ -1295,7 +1296,7 @@ int main(int argc, char **argv)
     /* No face.jpg, an avatar whose 512 px copy is over the cap: the 256 px one is stored. */
     reset();
     reply_t big[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
         { "size=512&format=jpeg", true, 206, FACE_JPEG_MAX + 1, "\"a512\"", NULL },
         { "size=256&format=jpeg", true, 206, 9000, "\"a256\"", NULL },
@@ -1310,7 +1311,7 @@ int main(int argc, char **argv)
      * the stored ETag holds only for the URL it was read from; on the same URL it's up to date. */
     reset();
     reply_t first[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
         { "size=512&format=jpeg", true, 206, 9000, "\"e7\"", NULL },
     };
@@ -1321,7 +1322,7 @@ int main(int argc, char **argv)
     face_look(false, 0);
     CHECK(s_turn == 3 && s_stores == 1);   /* same URL, same ETag: up to date */
     reply_t moved[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL,
           ID("Mika", ",\"still_renditions\":{\"sizes\":[256,600],\"formats\":[\"jpeg\"]}") },
         { "size=600&format=jpeg", true, 206, 9000, "\"e7\"", NULL },
@@ -1350,7 +1351,7 @@ int main(int argc, char **argv)
      * the same length at the same URL is a change). */
     reset();
     reply_t untagged[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
         { "size=512&format=jpeg", true, 206, 9000, NULL, NULL },
     };
@@ -1372,7 +1373,7 @@ int main(int argc, char **argv)
     face_boot_load();
     CHECK(s_unread && !s_have);
     reply_t absent[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
         { "size=512&format=jpeg", true, 206, 9000, "\"a512\"", NULL },
     };
@@ -1392,7 +1393,7 @@ int main(int argc, char **argv)
     s_flash_len = sizeof(face_rec_t) + fl;
     s_flash = malloc(s_flash_len);
     CHECK(face_rec_build(s_flash, s_flash_len, fj, (uint32_t)fl, 480, 480, "\"f1\"", "n1", "", FACE_SRC_FILE,
-                         "/fs/raw/workspace/devices/n1/face.jpg"));
+                         "/api/gadget/files?path=workspace/devices/n1/face.jpg"));
     s_flash_fails = true;
     face_boot_load();
     CHECK(s_unread && !s_have);
@@ -1409,7 +1410,7 @@ int main(int argc, char **argv)
      * it, neither the name nor a picture, and it's retried after the usual wait. */
     reset();
     reply_t bad[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL,
           "{\"ok\":true,\"result\":{\"name\":\"Mallory\",\"avatar\":{\"image\":{\"dark\":"
           "\"/api/gadget/identity/avatar?v=dark\"}}},\"x\":[[[[[[[[[[[[[1]]]]]]]]]]]]]}" },
@@ -1428,7 +1429,7 @@ int main(int argc, char **argv)
     for (int i = 0; i < 3; i++) {
         reset();
         reply_t t2[] = {
-            { "/face.jpg", false, 404, 0, NULL, NULL },
+            { "/face.jpg", true, 404, 0, NULL, NULL },
             { "/api/gadget/identity", true, 200, 0, NULL, trick[i] },
         };
         script(2, t2);
@@ -1441,7 +1442,7 @@ int main(int argc, char **argv)
      * after the usual wait, and then stored. */
     reset();
     reply_t down[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, -1, 0, NULL, NULL },
     };
     script(2, down);
@@ -1449,7 +1450,7 @@ int main(int argc, char **argv)
     CHECK(s_sched.owed && s_sched.next_us == s_now + FACE_RETRY_FIRST_MS * 1000LL && !s_have);
     CHECK(!face_sched_wants(&s_sched, s_now, NULL));   /* retried later; the session isn't held for it */
     reply_t up[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
         { "size=512&format=jpeg", true, 206, 9000, "\"a512\"", NULL },
     };
@@ -1465,7 +1466,7 @@ int main(int argc, char **argv)
     /* An answer is done: no avatar yet, or a copy refused (never read again). */
     reset();
     reply_t none[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL, "{\"ok\":true,\"result\":{\"avatar\":null}}" },
     };
     script(2, none);
@@ -1476,7 +1477,7 @@ int main(int argc, char **argv)
     s_have = true;
     s_from_avatar = true;
     reply_t refused[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL, "{\"ok\":false,\"error\":{\"code\":\"busy\"}}" },
     };
     script(2, refused);
@@ -1493,7 +1494,7 @@ int main(int argc, char **argv)
     reset();
     s_have = true;
     s_from_avatar = false;
-    reply_t gone[] = { { "/face.jpg", false, 404, 0, NULL, NULL } };
+    reply_t gone[] = { { "/face.jpg", true, 404, 0, NULL, NULL } };
     script(1, gone);
     face_look(false, 0);
     CHECK(s_turn == 1 && s_have && !s_from_avatar && !s_sched.owed);
@@ -1513,13 +1514,13 @@ int main(int argc, char **argv)
     s_results = s_results_ok = 0;
     s_on_request = accept_set;
     reply_t bg[] = {
-        { "/face.jpg", false, 404, 0, NULL, NULL },
+        { "/face.jpg", true, 404, 0, NULL, NULL },
         { "/api/gadget/identity", true, 200, 0, NULL, "{\"ok\":true,\"result\":{\"avatar\":null}}" },
     };
     script(2, bg);
     face_look(false, 0);
     CHECK(s_set_pending && s_results == 0);   /* left for its own look */
-    reply_t own[] = { { "/face.jpg", false, 206, 14834, "\"f9\"", NULL } };
+    reply_t own[] = { { "/face.jpg", true, 206, 14834, "\"f9\"", NULL } };
     script(1, own);
     face_look(true, s_set_seq);   /* the pass claims the face.set pending with its look */
     CHECK(!s_set_pending && s_results == 1 && s_results_ok == 1);
@@ -1537,7 +1538,7 @@ int main(int argc, char **argv)
         s_rec.jpeg_len = 14834;
         memset(s_rec.owner, 0x11, sizeof(s_rec.owner));
         memset(s_owner_now, changed ? 0x22 : 0x11, sizeof(s_owner_now));
-        reply_t same_len[] = { { "/face.jpg", false, 206, 14834, NULL, NULL } };
+        reply_t same_len[] = { { "/face.jpg", true, 206, 14834, NULL, NULL } };
         script(1, same_len);
         face_look(false, 0);
         CHECK(s_stores == changed);
@@ -1556,7 +1557,7 @@ int main(int argc, char **argv)
         memset(s_rec.owner, 0x11, sizeof(s_rec.owner));
         memset(s_owner_now, changed ? 0x22 : 0x11, sizeof(s_owner_now));
         reply_t absent[] = {
-            { "/face.jpg", false, 404, 0, NULL, NULL },
+            { "/face.jpg", true, 404, 0, NULL, NULL },
             { "/api/gadget/identity", true, 200, 0, NULL, ID("Mika", JPEGS) },
             { "size=512&format=jpeg", true, 206, 9000, "\"n512\"", NULL },
         };
@@ -1578,11 +1579,11 @@ int main(int argc, char **argv)
     s_from_avatar = false;
     snprintf(s_refused, sizeof(s_refused), "\"bad\"");
     accept_set();
-    reply_t refused_tag[] = { { "/face.jpg", false, 206, 14834, "\"bad\"", NULL } };
+    reply_t refused_tag[] = { { "/face.jpg", true, 206, 14834, "\"bad\"", NULL } };
     script(1, refused_tag);
     face_look(false, 0);
     CHECK(s_set_pending && s_results == 0);
-    reply_t own_look[] = { { "/face.jpg", false, 206, 14834, "\"good\"", NULL } };
+    reply_t own_look[] = { { "/face.jpg", true, 206, 14834, "\"good\"", NULL } };
     script(1, own_look);
     face_look(true, s_set_seq);
     CHECK(!s_set_pending && s_results == 1 && s_results_ok == 1);
@@ -1674,6 +1675,7 @@ SESSION_HARNESS = r"""
 #include <string.h>
 
 #include "mg_face_core.h"
+#define VM_FILE_GADGET_API true   /* vm_file_path.h: Link's session takes the Gadget API */
 
 #define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 #define ESP_LOGI(tag, ...) do { (void)tag; printf("I "); printf(__VA_ARGS__); printf("\n"); } while (0)
@@ -1849,6 +1851,7 @@ RACE_HARNESS = r"""
 #include <time.h>
 
 #include "mg_face_core.h"
+#define VM_FILE_GADGET_API true   /* vm_file_path.h: Link's session takes the Gadget API */
 
 #define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 #define ESP_LOGI(tag, ...) do { (void)tag; printf("I "); printf(__VA_ARGS__); printf("\n"); } while (0)
@@ -2115,7 +2118,7 @@ int main(int argc, char **argv)
     s_flash_len = sizeof(face_rec_t) + s_file_len;
     s_flash = malloc(s_flash_len);
     CHECK(face_rec_build(s_flash, s_flash_len, jpeg, (uint32_t)s_file_len, jw, jh, "\"e1\"", "n1", "", FACE_SRC_FILE,
-                         "/fs/raw/workspace/devices/n1/face.jpg") == s_flash_len);
+                         "/api/gadget/files?path=workspace/devices/n1/face.jpg") == s_flash_len);
     s_pick = FACE_PICK_AVATAR;
     s_key = 0;
     s_picture = s_shown = false;
@@ -2248,6 +2251,7 @@ FETCH_HARNESS = r"""
 #include <string.h>
 
 #include "mg_face_core.h"
+#define VM_FILE_GADGET_API true   /* vm_file_path.h: Link's session takes the Gadget API */
 
 #define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 #define ESP_LOGI(tag, ...) do { (void)tag; printf("I "); printf(__VA_ARGS__); printf("\n"); } while (0)
