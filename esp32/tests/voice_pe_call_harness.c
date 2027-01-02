@@ -119,7 +119,8 @@ static char s_seq[512];               /* D down, U up, B begin, A audio, E end: 
 static void seq(char c) { size_t n = strlen(s_seq); if (n + 1 < sizeof(s_seq)) { s_seq[n] = c; s_seq[n + 1] = 0; } }
 
 static int s_mic_starts;
-esp_err_t voice_board_mic_start(void) { s_mic_starts++; return ESP_OK; }
+static bool s_start_error;
+esp_err_t voice_board_mic_start(void) { s_mic_starts++; return s_start_error ? -1 : ESP_OK; }
 void voice_board_mic_stop(void) {}
 size_t voice_board_mic_read(int16_t *pcm, size_t frames, int *peak)
 {
@@ -633,6 +634,53 @@ int main(int argc, char **argv)
         }
         printf("ok %s\n", which == 14 ? "280 ms + tail: a call" : "500 ms: a note");
         return 0;
+#if CONFIG_MUSE_WAKEWORD_BUTTON_TOGGLE
+    } else if ((which >= 39 && which <= 44) || (which >= 46 && which <= 48)) {
+        atomic_store(&s_ready, true);
+        assert(wake_word_init());
+        if (which == 46) {
+            assert(wake_word_console("wake.on"));
+            assert(on_press(false) && on_press(true));
+            s_toggle_at = 1;
+            s_on_read = toggle_on_read;
+            s_release_on_read = 2;
+            assert(!run_turn());
+            wake_word_button_poll();
+            assert(!wake_word_enabled() && !muse_settings_wakeword_on());
+        } else if (which == 47) {
+            assert(on_press(false) && on_press(true));
+            s_release_on_read = 25;
+            assert(!run_turn() && s_turn_ends == 1 && s_turn_audio && !s_call_starts);
+        } else if (which == 48) {
+            s_start_error = true;
+            assert(!run_turn() && s_led_voice == LED_VOICE_ERROR);
+        } else if (which == 39 || which == 40) {
+            assert(wake_word_console(which == 39 ? "wake.on" : "wake.off"));
+            assert(on_press(false) && on_press(true) && on_press(false));
+            assert(!run_turn());
+            wake_word_button_poll();
+            assert(wake_word_enabled() == (which == 40));
+            assert(muse_settings_wakeword_on() == (which == 40));
+            assert(!s_call_starts && !s_turn_ends && !s_turn_audio && !s_note_frames);
+        } else if (which == 41) {
+            s_release_on_read = 5;
+            s_mute_on_read = 12;
+            assert(!run_turn() && s_call_starts == 1 && s_end_calls == 1);
+            assert(!s_turn_audio && !s_note_frames && !s_turn_ends);
+        } else if (which == 42) {
+            s_release_on_read = 25;
+            assert(!run_turn() && s_turn_ends == 1 && !s_call_starts);
+            assert(s_note_frames == VOICE_MIC_RATE * CAPTURE_MIN_MS / 1000 && s_turn_audio > 0);
+        } else {
+            assert(wake_word_console("wake.off"));
+            wake_word_button_request(wake_word_button_begin());
+            if (which == 43) assert(wake_word_disable());
+            else s_muted = true;
+            wake_word_button_poll();
+            assert(!wake_word_enabled());
+        }
+        return 0;
+#endif
     } else if (which == 16) {
         /* A Wi-Fi press whose 5th read fails while the button is still down: a failed turn, not a
          * tap, so no call and no note. */

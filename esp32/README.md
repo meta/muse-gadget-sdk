@@ -549,6 +549,14 @@ sleeps, so battery life is much shorter.
 [`components/muse_wakeword/README.md`](components/muse_wakeword/README.md)
 has the details and costs.
 
+On Voice PE and reSpeaker Lite with `CONFIG_MUSE_WAKEWORD_ENABLE=y`,
+`CONFIG_MUSE_WAKEWORD_BUTTON_TOGGLE=y` lets you toggle listening without
+USB. When connected, idle and unmuted, tap the talk button twice, less
+than 400 ms apart. Use the centre button on Voice PE and the configured
+talk button on the Lite. The light flashes green for on or red for off.
+Single taps wait for the second tap. Holding for 300 ms or longer still
+records a note, including the first 300 ms. During a call a press hangs up.
+
 Muse answers a voice note in text, so a wake-word note gets captions in
 silence. To have Muse answer aloud, add `MUSE_CALLS=1`
 (`MUSE_WAKEWORD=1 MUSE_CALLS=1 tools/muse/board.sh build|flash <board>`): the

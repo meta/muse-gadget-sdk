@@ -16,6 +16,7 @@
 
 // "Hey Muse" on the Link voice path. See wake_word.h.
 
+#include "sdkconfig.h"
 #include "wake_word.h"
 
 #include <stdatomic.h>
@@ -28,7 +29,6 @@
 #include "freertos/task.h"
 #include "muse_wakeword.h"
 #include "muse_wakeword_glue.h"
-#include "sdkconfig.h"
 #include "ww_runner.h"
 
 #include "esp_app_desc.h"
@@ -253,6 +253,35 @@ static bool set_enabled(bool on) {
     set_unlock();
     return ok;
 }
+
+#if CONFIG_MUSE_WAKEWORD_BUTTON_TOGGLE
+// The voice stack lives in PSRAM. Only the internal-stack dial task writes
+// NVS. A disable or owner change cancels any pending enable.
+static atomic_bool s_button_pending;
+static wake_button_t s_button;
+
+wake_button_t wake_word_button_begin(void) {
+    unsigned generation = atomic_load(&s_disables);
+    return (wake_button_t){generation, !atomic_load(&s_enabled)};
+}
+
+void wake_word_button_request(wake_button_t action) {
+    set_lock();
+    s_button = action;
+    atomic_store(&s_button_pending, true);
+    set_unlock();
+}
+
+void wake_word_button_poll(void) {
+    if (!atomic_load(&s_button_pending)) return;
+    set_lock();
+    atomic_store(&s_button_pending, false);
+    if (s_button.generation == atomic_load(&s_disables) && !voice_board_muted()) {
+        if (!set_enabled_locked(s_button.enable)) ESP_LOGW(TAG, "button preference not saved");
+    }
+    set_unlock();
+}
+#endif
 
 void muse_wakeword_set_enabled(bool on) {
     (void)set_enabled(on);

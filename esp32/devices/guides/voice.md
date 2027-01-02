@@ -34,8 +34,10 @@ commands it lists.
 - If it lists `ble.*` commands, it can scan for and talk to nearby Bluetooth
   LE devices: one at a time, and only devices the user means.
 - If it lists `wakeword.disable`, it can listen for "Hey Muse" hands-free.
-  Only someone at the device turns that on, over USB (the web flasher's
-  Device settings); Muse can only turn it off, with `wakeword.disable`.
+  Enable it over USB in Device settings. On builds with the optional
+  shortcut, double-tap the talk button while connected, idle and unmuted.
+  Two green pulses mean on, two red pulses mean off. Muse can only turn
+  it off with `wakeword.disable`.
 
 ## Status light
 

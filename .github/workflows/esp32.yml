@@ -244,6 +244,9 @@ jobs:
           - board: seeed-respeaker-xvf3800
             target: esp32s3
             overlays: ";devices/sdkconfig.seeed-respeaker-xvf3800"
+          - board: seeed-respeaker-lite-wake-button
+            target: esp32s3
+            overlays: ";devices/sdkconfig.seeed-respeaker-lite;devices/sdkconfig.muse-wakeword;devices/sdkconfig.seeed-respeaker-lite-wake-button"
           - board: muse-waveshare-s3-175c
             target: esp32s3
             overlays: ";devices/sdkconfig.muse;devices/sdkconfig.muse-waveshare-s3-175c"

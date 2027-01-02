@@ -50,6 +50,17 @@ bool wake_word_init(void);
 // Init succeeded and the model runs.
 bool wake_word_available(void);
 
+// Local physical shortcut only. Request from voice, poll on the dial task.
+#if CONFIG_MUSE_WAKEWORD_BUTTON_TOGGLE
+typedef struct {
+    unsigned generation;
+    bool enable;
+} wake_button_t;
+wake_button_t wake_word_button_begin(void);
+void wake_word_button_request(wake_button_t action);
+void wake_word_button_poll(void);
+#endif
+
 // The opt-in: true while the device should listen.
 bool wake_word_enabled(void);
 

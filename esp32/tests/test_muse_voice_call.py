@@ -1096,7 +1096,7 @@ class VoicePeCallLoop(unittest.TestCase):
         # 2 s hands-free limit.
         ww = ROOT / 'components/muse_wakeword'
         cls.wake_binary = Path(cls.tmp.name) / 'voice_pe_wake'
-        build([[*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
+        cls.wake_cmd = [*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
                 '-Wno-unused-variable', '-DCONFIG_MUSE_WAKEWORD_ENABLE=1',
                 '-DCONFIG_MUSE_WAKEWORD_START_TIMEOUT_MS=2500', '-DCONFIG_MUSE_WAKEWORD_END_SILENCE_MS=700',
                 '-DCONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS=2000', '-DCONFIG_HOMEHUB_WAKE_SPEECH_RMS=512',
@@ -1104,7 +1104,8 @@ class VoicePeCallLoop(unittest.TestCase):
                 '-I', str(FAKES / 'voice_pe'), '-I', str(FAKES / 'wake'), '-I', str(FAKES), '-I', str(JSON_SRC),
                 '-I', str(TESTS), '-I', str(ROOT / 'main'), '-I', str(MUSE), '-I', str(ww / 'include'),
                 str(TESTS / 'voice_pe_call_harness.c'), str(ROOT / 'main/wake_word.c'), str(ww / 'muse_wakeword_core.c'),
-                str(MUSE / 'muse_voice_call_core.c'), *cjson_source(JSON_SRC), '-lm', '-o', str(cls.wake_binary)]])
+                str(MUSE / 'muse_voice_call_core.c'), *cjson_source(JSON_SRC), '-lm']
+        build([[*cls.wake_cmd, '-o', str(cls.wake_binary)]])
 
     def run_case(self, case, binary=None):
         result = subprocess.run([str(binary or self.binary), str(case)], capture_output=True, text=True, env=ENV)
@@ -1125,6 +1126,16 @@ class VoicePeCallLoop(unittest.TestCase):
         self.run_case(29, self.wake_binary)
         self.run_case(30, self.wake_binary)   # a tap there is still a tap: none of the wake's audio
         self.run_case(31, self.wake_binary)   # a press during the read that hears speech wins too
+
+    def test_physical_button_toggle(self):
+        for board in ('VOICE_PE', 'RESPEAKER_LITE'):
+            exe = Path(self.tmp.name) / board
+            build([[*self.wake_cmd, '-DCONFIG_MUSE_WAKEWORD_BUTTON_TOGGLE=1',
+                    f'-DCONFIG_HOMEHUB_VOICE_BOARD_{board}=1',
+                    '-o', str(exe)]])
+            for case in (*range(39, 45), 46, 47, 48):
+                with self.subTest(board=exe.name, case=case):
+                    self.run_case(case, exe)
 
     def test_a_press_during_a_hands_free_note_holds_it_until_the_release(self):
         self.run_case(23, self.wake_binary)

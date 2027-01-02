@@ -75,6 +75,15 @@ menu "Muse wake word"
             with the e-paper (FreeInk) UI, which has no wake word
             controls.
 
+    config MUSE_WAKEWORD_BUTTON_TOGGLE
+        bool "Double-press the talk button to toggle listening"
+        depends on MUSE_WAKEWORD_ENABLE && !MUSE_ENABLED
+        depends on HOMEHUB_VOICE_BOARD_VOICE_PE || HOMEHUB_VOICE_BOARD_RESPEAKER_LITE
+        default n
+        help
+            While connected, idle and unmuted, tap twice within 400 ms.
+            Green means on, red means off. Single taps wait for this window.
+
     choice MUSE_WAKEWORD_SENSITIVITY
         prompt "Wake word sensitivity"
         default MUSE_WAKEWORD_SENSITIVITY_DEFAULT

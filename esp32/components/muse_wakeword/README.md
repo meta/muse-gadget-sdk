@@ -133,6 +133,10 @@ it listens. The reSpeaker XVF3800 and Satellite1 profiles compile it in. The rul
 the same: off until that opt-in, nothing sent for a wake that no speech
 follows, and a note that starts at most 1 s before the speech.
 
+On Voice PE and reSpeaker Lite, personal builds may use
+`MUSE_WAKEWORD_BUTTON_TOGGLE` for local double-press control.
+See the [board instructions](../../README.md).
+
 Muse can only turn listening off (`wakeword.disable`, the same as
 `wake.off`); there is no remote command to turn it on, so only someone
 at the device can start the gadget listening.
