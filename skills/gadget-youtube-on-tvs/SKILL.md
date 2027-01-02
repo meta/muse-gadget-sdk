@@ -3,8 +3,9 @@ name: gadget-youtube-on-tvs
 description: >-
   Play one exact, user-confirmed YouTube video in the TV's own YouTube app through Muse
   Home Link. Covers Samsung Tizen TVs (DIAL screen ID plus YouTube's Lounge API) and LG
-  webOS TVs (paired SSAP launch carrying the video ID). Not for Cast receivers, Roku or
-  other brands, and not for playlists or queue control.
+  webOS TVs (paired SSAP launch, then the same Lounge request or a launch carrying the
+  video ID). Not for Cast receivers, Roku or other brands, and not for playlists or
+  queue control.
 ---
 
 # YouTube on Samsung and LG TVs
@@ -17,7 +18,8 @@ community-observed, not official integrations.
 | TV | Route | Needs a person at the TV |
 | --- | --- | --- |
 | Samsung Tizen | Launch the app, read the YouTube app's `screenId` from the TV's DIAL status, then one YouTube Lounge API request over the internet | No |
-| LG webOS | One paired SSAP app launch that carries the video ID | First pairing prompt, then YouTube's profile screen when it appears |
+| LG webOS, cast route | Plain paired SSAP app launch, then one Lounge API request using a `screenId` obtained once from YouTube's "Link with TV code" | First pairing prompt and the one-time TV code |
+| LG webOS, deep-link route | One paired SSAP app launch that carries the video ID | First pairing prompt, then YouTube's profile screen each time it appears |
 
 For device identification, pairing, credentials and TLS trust, follow
 [Samsung Tizen TVs](../gadget-samsung-tizen-tvs/SKILL.md) or
@@ -49,11 +51,13 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
 - LG: the pairing and stored client key from the LG skill, and an SSAP client that can
   reach `wss://<tv-ip>:3001` through Home Link's HTTP `CONNECT` proxy. On the tested set,
   port 3000 was open but did not serve a WebSocket.
-- Samsung: no pairing is needed for this route. Treat the `screenId` and the Lounge
-  token as credentials for the TV's YouTube session: keep them out of chat, logs and
-  command arguments, and do not store them.
-- Permission to interrupt what is on screen. Playing a video replaces the TV's current
-  YouTube queue on Samsung and brings YouTube to the foreground on both brands.
+- Samsung: no pairing is needed for this route.
+- Treat a `screenId`, a TV code and the Lounge token as credentials for the TV's YouTube
+  session: keep them out of chat, logs and command arguments. On Samsung, read the
+  `screenId` fresh each time and do not store it. On LG, keep the `screenId` from the TV
+  code in the runtime's private credential storage, as for the SSAP client key.
+- Permission to interrupt what is on screen. Playing a video brings YouTube to the
+  foreground, and the Lounge request replaces the TV's current YouTube queue.
 
 ## Choose and Verify the Video
 
@@ -115,27 +119,55 @@ Do not use these paths on Samsung; each failed on the tested TV:
    registers the client without a prompt.
 2. Read `ssap://com.webos.applicationManager/getForegroundAppInfo` and confirm
    `youtube.leanback.v4` is in the TV's installed-app list. Use the ID the TV returns.
+
+Then use one of two routes. Prefer the cast route when the user has linked the TV once:
+it does not stop at YouTube's profile screen.
+
+### Cast route
+
+3. One-time setup, with the user at the TV: in the TV's YouTube app open Settings and
+   choose "Link with TV code". Ask the user for the code shown, then send
+   `GET https://www.youtube.com/api/lounge/pairing/get_screen?pairing_code=<digits>`.
+   A `200` returns JSON carrying the `screenId`. Store it as described in Prerequisites.
+4. If YouTube is not in the foreground, send one `ssap://system.launcher/launch` with
+   payload `{"id": "youtube.leanback.v4"}` and no `params`, then wait. The tested wait
+   was 20 seconds; a shorter wait was not tried.
+5. Continue with steps 3 to 6 of the Samsung route, using the stored `screenId`.
+
+On the tested TV a video sent this way played with nobody touching the remote, both
+when no profile screen was showing and when the profile screen was already on display.
+
+### Deep-link route
+
+Use this when the TV has not been linked, or the user does not want the Lounge API used.
+
 3. Send one `ssap://system.launcher/launch` with payload
    `{"id": "youtube.leanback.v4", "params": {"contentTarget": "v=<video-id>"}}`.
-   The tested TV answered `returnValue: true` and YouTube came to the foreground.
-4. YouTube may open on its profile screen. Tell the user to pick a profile: the requested
+   The tested TV answered `returnValue: true` and YouTube came to the foreground. The
+   app's own record (`com.webos.applicationManager/getAppInfo`) declares
+   `deeplinkingParams` as `{"contentTarget":"$CONTENTID"}`: one slot for the content ID
+   and none for a profile or account.
+4. YouTube may open on its profile screen, and on the tested TV this launch raised it
+   where a plain launch in the same conditions did not. The screen stays until someone
+   picks a profile; waiting did not select one. Tell the user to pick: the requested
    video started on its own once they did. Do not send remote keys to choose a profile
    unless the user asks for a specific one and confirms what is highlighted.
-5. Launching while YouTube is already in the foreground was not tested; a third-party
-   report for webOS 4.10 says such a launch is ignored until the app is closed. If
-   YouTube is already in front, say so and ask before closing it.
+5. Launching while YouTube is already in the foreground was not tested. The app declares
+   `handlesRelaunch: false`, and a third-party report for webOS 4.10 says such a launch
+   is ignored until the app is closed. If YouTube is already in front, say so and ask
+   before closing it.
 
-The Samsung route does not work on the tested LG: its DIAL status read,
-`GET <Application-URL>/YouTube`, returned `403` with an empty body, so no `screenId` can
-be read. See Limits.
+The LG's `screenId` cannot be read over DIAL: the status read,
+`GET <Application-URL>/YouTube`, returned `403` with an empty body on the tested set.
+That is why the cast route takes it from the TV code. See Limits.
 
 ## Verify the Result
 
 - An accepted request is not playback. `200`, `returnValue: true`, DIAL `running`,
   Samsung `visible: true` and an LG foreground app of `youtube.leanback.v4` only show
   that YouTube is open.
-- Samsung: a fresh session (step 4 again) reports a `playlistModified` event whose
-  `videoId` is the queued video. No `nowPlaying` event was seen in testing, so this
+- Lounge request, either brand: a fresh session (Samsung step 4 again) reports a
+  `playlistModified` event whose `videoId` is the queued video. No `nowPlaying` event was seen in testing, so this
   confirms the queue, not the picture.
 - Ask the user to confirm the title on screen before reporting success, and report
   the verified title and channel, not just the ID.
@@ -144,11 +176,15 @@ be read. See Limits.
 
 ## Limits
 
-- Tested on one TV per brand, from a cold start, with one or two videos. Treat other
-  models, firmware and YouTube app versions as unverified until checked.
-- The Samsung route depends on YouTube's Lounge API, which is undocumented and can change
-  or stop working without notice. It leaves a remote-control client listed on the TV's
-  YouTube session and replaces the current queue.
+- Tested on one TV per brand, with one or two videos and one or two runs per route.
+  Treat other models, firmware and YouTube app versions as unverified until checked. The
+  LG cast runs came minutes after a profile had been chosen by hand, not after the TV
+  had been off for a long time.
+- The Samsung route and the LG cast route depend on YouTube's Lounge API, which is
+  undocumented and can change or stop working without notice. A Lounge request leaves a
+  remote-control client listed on the TV's YouTube session and replaces the current
+  queue. How long a `screenId` from a TV code stays valid, and which YouTube account a
+  video sent this way plays under, were not established.
 - A `403` from a TV's DIAL server is final. The tested Samsung refused the YouTube launch
   and the tested LG refused even the status read. Those requests carried no `Origin`
   header, which YouTube's DIAL requirement says must be rejected (see Sources). Do not
@@ -164,7 +200,7 @@ be read. See Limits.
 
 - [casttube `YouTubeSession.py`](https://github.com/ur1katz/casttube/blob/master/casttube/YouTubeSession.py) — Lounge token, bind and `setPlaylist` requests (version 0.2.1).
 - [ha-samsungtv-smart `samsungcast.py`](https://github.com/ollo69/ha-samsungtv-smart/blob/master/custom_components/samsungtv_smart/api/samsungcast.py) — reads `screenId` from `:8080/ws/app/YouTube` on Samsung TVs and hands it to casttube.
-- [ytcast](https://github.com/MarcoLucidi01/ytcast) — how DIAL's `screenId` bridges to the Lounge API; its DIAL requests send a YouTube `Origin` header.
+- [ytcast](https://github.com/MarcoLucidi01/ytcast) — how DIAL's `screenId` bridges to the Lounge API, and `pairing/get_screen` with a TV code when DIAL is unavailable; its DIAL requests send a YouTube `Origin` header.
 - [RDK xdialserver `gdial-rest.c`](https://github.com/rdkcentral/xdialserver/blob/main/server/gdial-rest.c) — quotes the YouTube DIAL requirement that requests without an `Origin` header are rejected.
 - [samsung-tv-ws-api](https://github.com/xchwarze/samsung-tv-ws-api) — Samsung REST application endpoints on port 8001.
 - [home-assistant-lg-youtube](https://github.com/kiwaili/home-assistant-lg-youtube) — the `contentTarget` launch on webOS 4.10 and the already-open behavior.
