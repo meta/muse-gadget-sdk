@@ -85,6 +85,60 @@ class AmoledTouch(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn(f"PASS {name}", r.stdout)
 
+    def test_s3_18_fast_touch_only_while_awake(self) -> None:
+        board = (MUSE / "boards/board_waveshare_s3_18.c").read_text()
+        start = board.index("#define CST820_DIS_AUTO_SLEEP")
+        end = board.index("\n}", board.index("static void touch_pressed(", start)) + 2
+        self.assertIn("touch_speed(!sleep);", board)
+        self.assertIn("touch_pressed, LV_EVENT_PRESSED", board)
+        code = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#define ESP_OK 0
+#define ESP_LOGW(...) ((void)0)
+typedef int lv_event_t;
+static struct { int io; } panel, *s_tp = &panel;
+static uint8_t reg;
+static int offline, reads, writes, ignore;
+static int esp_lcd_panel_io_rx_param(int io, int addr, uint8_t *v, int n) {
+    assert(!io && addr == 0xfe && n == 1);
+    reads++;
+    *v = reg;
+    return offline;
+}
+static int esp_lcd_panel_io_tx_param(int io, int addr, uint8_t *v, int n) {
+    assert(!io && addr == 0xfe && n == 1);
+    writes++;
+    if (!ignore) reg = *v;
+    return 0;
+}
+''' + board[start:end] + r'''
+int main(void) {
+    touch_speed(true); touch_speed(false); assert(!reads && !writes);
+    s_cst = true;
+    reg = 1;
+    touch_speed(true); touch_speed(false); assert(!writes && reg == 1);
+    reg = 0; offline = 1;
+    touch_speed(true); assert(!writes);
+    offline = 0; touch_pressed(NULL); assert(writes == 1 && reg == 1);
+    touch_pressed(NULL); assert(writes == 1);
+    touch_speed(false); assert(reg == 0 && writes == 2);
+    ignore = 1; touch_speed(true); assert(!reg && writes == 4);
+    ignore = 0; touch_speed(false); assert(!reg && !s_restore);
+    offline = 1; touch_speed(true); touch_speed(false);
+    offline = 0; touch_pressed(NULL); assert(!reg);
+}
+'''
+        tmp = Path(self.tmp.name)
+        src = tmp / "scan.c"
+        src.write_text(code)
+        cc = shlex.split(os.environ.get("CC", "cc"))
+        subprocess.run([*cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitizer_flags(),
+                        str(src), "-o", str(tmp / "scan")], check=True, timeout=60)
+        subprocess.run([str(tmp / "scan")], check=True, timeout=30)
+
     def test_a_swipe_from_confirm_that_lifts_during_the_refresh_stays_a_swipe(self) -> None:
         self.case("swipe_lifts_during_the_refresh")
 

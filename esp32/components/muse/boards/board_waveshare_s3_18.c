@@ -80,6 +80,44 @@ static esp_lcd_panel_io_handle_t s_io;
 static esp_lcd_touch_handle_t s_tp;
 static muse_gpio_button_t s_boot;
 
+/* The V2 CST820 can fall asleep between swipes while the panel is still
+ * lit. Touch and panel sleep run under the display lock. Only restore a
+ * value we changed, even if the controller ignored a previous write. */
+#define CST820_DIS_AUTO_SLEEP 0xfe
+static bool s_cst, s_restore, s_retry;
+
+static void touch_speed(bool awake)
+{
+    if (!s_cst) return;
+    s_retry = false;
+    if (awake) {
+        uint8_t original;
+        if (esp_lcd_panel_io_rx_param(s_tp->io, CST820_DIS_AUTO_SLEEP, &original, 1) != ESP_OK) {
+            s_retry = true;   /* asleep already: try once it reports a press */
+            return;
+        }
+        if (original != 0) return;
+        s_restore = true;
+    } else if (!s_restore) {
+        return;
+    }
+    uint8_t value = awake, check;
+    for (int i = 0; i < 2; ++i) {
+        if (esp_lcd_panel_io_tx_param(s_tp->io, CST820_DIS_AUTO_SLEEP, &value, 1) == ESP_OK &&
+            esp_lcd_panel_io_rx_param(s_tp->io, CST820_DIS_AUTO_SLEEP, &check, 1) == ESP_OK && check == value) {
+            s_restore = awake;
+            return;
+        }
+    }
+    ESP_LOGW(TAG, "Touch sleep setting unconfirmed");
+}
+
+static void touch_pressed(lv_event_t *event)
+{
+    (void)event;
+    if (s_retry) touch_speed(true);
+}
+
 /* The expander's pins are inputs after power-on, which leaves the panel and
  * touch out of reset, but a restart of the ESP32 alone doesn't reset them. */
 static esp_err_t reset_panel_and_touch(void)
@@ -165,7 +203,12 @@ static lv_display_t *display_start(lv_indev_t **touch)
     tp_cfg.callbacks.custom_touch_read = muse_lcd_touch_read;   /* a failed read is no lift */
     *touch = esp_lv_adapter_register_touch(&tp_cfg);
     /* Only the V2 has a CST820 at 0x15. Leave the FT3168 alone. */
-    if (*touch && i2c_master_probe(bsp_i2c_get_handle(), 0x15, 50) == ESP_OK) touch_capture(disp, *touch, s_tp);
+    if (*touch && i2c_master_probe(bsp_i2c_get_handle(), 0x15, 50) == ESP_OK) {
+        s_cst = true;
+        touch_speed(true);
+        lv_indev_add_event_cb(*touch, touch_pressed, LV_EVENT_PRESSED, NULL);
+        touch_capture(disp, *touch, s_tp);
+    }
     if (!*touch || esp_lv_adapter_start() != ESP_OK) {
         return NULL;
     }
@@ -198,11 +241,12 @@ static void send_sleep(void *sleep)
 static void panel_sleep(bool sleep)
 {
     touch_pause(sleep);
+    touch_speed(!sleep);
     muse_lcd_bands_run(send_sleep, &sleep);
     vTaskDelay(pdMS_TO_TICKS(120));   /* settle before the next command */
 }
 
-/* Screen off: LVGL stops. The touch controller is left as it is: its reset
+/* Screen off: LVGL stops. Keep the touch controller powered. Its reset
  * line is on the expander with the panel's. */
 static void display_pause(bool pause)
 {
