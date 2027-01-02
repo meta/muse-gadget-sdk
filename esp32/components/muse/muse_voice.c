@@ -442,7 +442,7 @@ static volatile float s_monitor_db = -100.0f;
 static volatile bool s_chirp;
 static volatile bool s_loopback;
 static volatile bool s_mp3test;
-#if CONFIG_CAPABILITIES_REGISTRY
+#if CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
 /* An app's tone (muse_voice_request_tone), waiting for the voice task. */
 static portMUX_TYPE s_tone_lock = portMUX_INITIALIZER_UNLOCKED;
 static struct { uint16_t hz, ms; uint8_t volume; } s_tone_next;
@@ -509,7 +509,7 @@ static void clip_drop_muted(const char *why, bool mute)
 /* A talk press stops sounds for good, whichever loop takes it: Muse's (one waiting to go on after a reply too) and
  * an app's, told as cut (EV_SOUND b 0): one stopped mid-buffer for a client's reply too, so none plays on after the
  * press's turn. */
-#if CONFIG_CAPABILITIES_REGISTRY
+#if CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
 #define sounds_drop_for_press() (clip_drop_for_press(), muse_voice_stop_sound())
 #else
 #define sounds_drop_for_press() clip_drop_for_press()
@@ -537,7 +537,7 @@ bool muse_voice_sound_playing(void)
 
 bool muse_voice_reply_holds_panel(void)
 {
-#if CONFIG_CAPABILITIES_REGISTRY
+#if CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
     if (s_app_playing) {
         return true;   /* an app's sound: its screen stays lit until it ends */
     }
@@ -577,7 +577,7 @@ void muse_voice_shutdown(int wait_ms)
 #if CONFIG_MUSE_SOUND_PLAY
     clip_drop("shutdown");   /* for good: not after a power-off that didn't happen either */
 #endif
-#if CONFIG_CAPABILITIES_REGISTRY
+#if CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
     muse_voice_stop_sound();   /* an app's too, told as cut (EV_SOUND b 0), and its tone; new ones are refused */
     muse_voice_stop_tone();
 #endif
@@ -3077,7 +3077,7 @@ static bool held_due(void)
     was_ready = ready;
     return ready && now >= s_next_send_us;
 }
-#elif CONFIG_CAPABILITIES_REGISTRY
+#elif CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
 static bool held_due(void) { return false; }   /* no saved notes here: none comes due (an app's sound asks) */
 #endif
 
@@ -4204,7 +4204,7 @@ static void claim_audio(bool claim)
 {
     set_claim(claim ? 1 : 0);
 }
-#if CONFIG_MUSE_SOUND_PLAY || CONFIG_CAPABILITIES_REGISTRY
+#if CONFIG_MUSE_SOUND_PLAY || CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
 /* The speaker for the device's own sound (a clip, an app's), never taken from a client's reply: one step under the
  * client's lock, so a reply that starts first keeps it, and one that starts after is held while the sound stops for
  * it (clip_stop, app_sound_cut). Its own check even after a chirp's claim this pass, which may hold a Live call's
@@ -4259,7 +4259,7 @@ static void note_toggled(bool on)
 #endif
 }
 
-#if CONFIG_CAPABILITIES_REGISTRY
+#if CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
 /* Muse listens, thinks or speaks (its face says so, a phone's turn too). */
 static bool muse_busy(void)
 {
@@ -4359,6 +4359,9 @@ static void play_tone(void)
         float from = level;
         /* (a phone's turn coming or a client's capture cuts it at the next chunk too, as it does an app's buffer) */
         for (int done = 0; done < total && !s_tone && !s_tone_cut && !input_waiting() && !app_sound_cut();) {
+            if (app_sound_muted() || muse_settings_volume() <= 0) {
+                amp = 0;
+            }
             int n = total - done < MUSE_AUDIO_CHUNK ? total - done : MUSE_AUDIO_CHUNK;
             for (int i = 0; i < n; i++, done++) {
                 float up = from + (1.0f - from) * done / FADE, down = (float)(total - 1 - done) / FADE;
@@ -4373,6 +4376,7 @@ static void play_tone(void)
         }
     }
     if (level > 0) {   /* cut short */
+        if (app_sound_muted() || muse_settings_volume() <= 0) amp = 0;
         for (int i = 0; i < FADE; i++) {
             phase += step;
             buf[i] = (int16_t)((sinf(phase) + 0.3f * sinf(3.0f * phase)) * level * (FADE - i) / FADE * amp);
@@ -4681,7 +4685,7 @@ static void voice_task(void *arg)
                 muse_state_wait_awake(s_waiting ? HELD_POLL_MS : REST_BACKSTOP_MS);
                 continue;
             }
-#if CONFIG_CAPABILITIES_REGISTRY
+#if CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
             /* An app's sound waits while Muse is busy or its own work waits,
              * and for a client's reply to end: it claims the speaker only
              * while none plays (a claim ends a client's stream). */
@@ -4716,7 +4720,7 @@ static void voice_task(void *arg)
                 muse_wakeword_set_playback(false);
                 pre_reset();
             }
-#if CONFIG_CAPABILITIES_REGISTRY
+#if CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
             /* After the bench sounds, under its own claim, not theirs: a client's reply that starts during it is held
              * for it (app_sound_cut), never refused busy. One started since the check keeps the speaker: the sound
              * waits for it. */
@@ -5272,7 +5276,7 @@ esp_err_t muse_voice_start(QueueHandle_t queue)
         muse_state_set_caption("Audio didn't start");
         return ESP_ERR_NO_MEM;
     }
-#if CONFIG_CAPABILITIES_REGISTRY
+#if CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
     s_sound_mutex = xSemaphoreCreateMutexStatic(&s_sound_mutex_buf);   /* apps' sounds: only with a task to play them */
 #endif
 #if CONFIG_MUSE_WAKEWORD_ENABLE
@@ -5305,7 +5309,7 @@ void muse_voice_request_chirp(void)
     muse_state_nudge();
 }
 
-#if CONFIG_CAPABILITIES_REGISTRY
+#if CONFIG_CAPABILITIES_REGISTRY || CONFIG_MUSE_APP_TONE
 /* Muse has the speaker, or is about to: no app sound now. */
 static bool speaker_taken(void)
 {

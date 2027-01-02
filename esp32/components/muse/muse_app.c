@@ -56,6 +56,9 @@
 #if CONFIG_MUSE_PAM_WORK_STATUS
 #include "muse_work_status.h"
 #endif
+#if CONFIG_MUSE_PAM_DONE_CARD
+#include "muse_done_card_ui.h"
+#endif
 
 static const char *TAG = "muse";
 
@@ -121,6 +124,9 @@ static void on_setting(muse_setting_t what)
 
 void muse_account_forget(void)
 {
+#if CONFIG_MUSE_PAM_DONE_CARD
+    muse_done_card_forget();
+#endif
 #if CONFIG_MUSE_PAM_WORK_STATUS
     muse_work_status_forget();
 #endif

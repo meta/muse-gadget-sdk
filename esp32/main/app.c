@@ -60,6 +60,9 @@
 #if CONFIG_MUSE_PAM_WORK_STATUS
 #include "muse_work_status.h"
 #endif
+#if CONFIG_MUSE_PAM_DONE_CARD
+#include "muse_done_card_ui.h"
+#endif
 #include "token_fp.h"
 #include "config_store.h"
 #include "owner_data.h"
@@ -5222,6 +5225,22 @@ static cJSON *on_ws_command(
             noise_ctrl_session_live() != noise_ctrl_session_live_of(session_generation) ||
             !muse_work_status_receive(items->valuestring, work_epoch)) {
             return command_error("invalid_params", "Invalid work status or expired session");
+        }
+        cJSON *result = cJSON_CreateObject();
+        cJSON_AddBoolToObject(result, "ok", true);
+        return result;
+    }
+#endif
+#if CONFIG_MUSE_PAM_DONE_CARD
+    if (strcmp(command, "pam.done_card") == 0) {
+        cJSON *type = cJSON_GetObjectItem(params, "type");
+        cJSON *main_text = cJSON_GetObjectItem(params, "main");
+        cJSON *subline = cJSON_GetObjectItem(params, "subline");
+        if (!cJSON_IsString(type) || !cJSON_IsString(main_text) ||
+            (subline && !cJSON_IsNull(subline) && !cJSON_IsString(subline)) ||
+            muse_done_card_receive(type->valuestring, main_text->valuestring,
+                                   cJSON_IsString(subline) ? subline->valuestring : NULL) != MUSE_DONE_OK) {
+            return command_error("invalid_params", "Invalid done card");
         }
         cJSON *result = cJSON_CreateObject();
         cJSON_AddBoolToObject(result, "ok", true);

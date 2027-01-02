@@ -33,6 +33,9 @@
 #if CONFIG_MUSE_PAM_WORK_STATUS
 #include "muse_work_status.h"
 #endif
+#if CONFIG_MUSE_PAM_DONE_CARD
+#include "muse_done_card_ui.h"
+#endif
 #if CONFIG_MUSE_PAM_HOME_CLOCK
 #include "muse_clock.h"
 extern const lv_font_t muse_font_digits_40;
@@ -4164,6 +4167,10 @@ static void build_overlays(void)
         muse_options_ui_start(s_w, s_h, muse_board->round, caption_font());
 #endif
 
+#if CONFIG_MUSE_PAM_DONE_CARD
+    muse_done_card_build(lv_layer_top(), s_w, s_h);
+#endif
+
 /* The passcode lock's screens on the v1.0 home (or pam-puck manual PIN lock):
  * on the top layer under the pairing card and the sleep cover. */
     if (passcode_ui_enabled()) {
@@ -5630,6 +5637,29 @@ static void frame_tick_body(void)
             s_shown_page = -1;
             s_next_settings_tick = 0;
         }
+    }
+#endif
+#if CONFIG_MUSE_PAM_DONE_CARD
+    {
+        bool recording = muse_home_holding() || s_touch_talk_down ||
+                         muse_state_mode(NULL) == MUSE_MODE_LISTENING;
+#if CONFIG_MUSE_VOICE_NOTE_TOGGLE
+        recording = recording || s_note_listening;
+#endif
+        muse_done_guards_t done_guards = {
+            .in_call = muse_voice_in_call(),
+            .recording = recording,
+            .locked = muse_passcode_ui_locked_face() || muse_passcode_ui_covering(),
+            .asleep = s_dark || muse_state_asleep(),
+            .screen_ineligible = !s_tv || lv_tileview_get_tile_active(s_tv) == s_settings ||
+                                 muse_menu_is_open() || muse_options_ui_open() ||
+                                 atomic_load(&s_ask_shown) || atomic_load(&s_card_shown) ||
+                                 (s_pair && !lv_obj_has_flag(s_pair, LV_OBJ_FLAG_HIDDEN)),
+        };
+#if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
+        done_guards.in_call = done_guards.in_call || muse_call_active();
+#endif
+        muse_done_card_tick(&done_guards);
     }
 #endif
     update_control_hints(muse_state_mode(NULL));

@@ -165,6 +165,20 @@ menu "Muse"
             Add a round-safe page showing up to four work items sent by the
             connected VM. The page marks the age of the last received update.
 
+    config MUSE_PAM_DONE_CARD
+        bool "Pam done-cards (pam.done_card)"
+        depends on MUSE_BOARD_WAVESHARE_S3_175C && MUSE_VOICE_SESSION
+        depends on !MUSE_GADGET_BLE_AUDIO && !MUSE_UI_FREEINK
+        select MUSE_APP_TONE
+        default n
+        help
+            Adds the typed Link command pam.done_card {type, main, subline}: a
+            full-screen colour card shown for 4 s over an eligible screen.
+            Drawn with LVGL objects only (no stored images, no framebuffer).
+
+    config MUSE_APP_TONE
+        bool
+
     config MUSE_PAM_HOME_CLOCK
         bool "Show date and HH:MM time above the puck avatar and hide side hints"
         depends on MUSE_AVATAR_FULL_BLEED && MUSE_BOARD_WAVESHARE_S3_175C

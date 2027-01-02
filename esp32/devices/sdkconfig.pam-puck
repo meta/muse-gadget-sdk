@@ -32,3 +32,4 @@ CONFIG_MUSE_PAM_PIN_LOCK=y
 CONFIG_MUSE_TAP_TO_INTERRUPT=y
 # BOOT/power tap in a call interrupts Muse (half-duplex: no voice barge-in).
 CONFIG_MUSE_AUX_TAP_INTERRUPTS_CALL=y
+CONFIG_MUSE_PAM_DONE_CARD=y

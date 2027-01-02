@@ -2265,6 +2265,18 @@ static char *build_register_json(void) {
                 "Replace the puck's work grid with the full list. The puck requests a refresh when its Status screen opens; answer that request by sending the current list.",
                 work_required, nullptr);
 #endif
+#if CONFIG_MUSE_PAM_DONE_CARD
+    cJSON *card_required = cJSON_CreateObject();
+    cJSON_AddItemToObject(card_required, "type",
+                          string_param("money_out, money_in, message_sent, reminder_set, done or failed."));
+    cJSON_AddItemToObject(card_required, "main",
+                          string_param("1-24 ASCII chars, e.g. -INR 500, +INR 1,000, Sameer, 09:00."));
+    cJSON *card_optional = cJSON_CreateObject();
+    cJSON_AddItemToObject(card_optional, "subline", string_param("0-40 chars."));
+    add_command(commands, "pam.done_card",
+                "Show a full-screen done-card for 4 s. Invalid: rejected, reply in text.",
+                card_required, card_optional);
+#endif
 #if CONFIG_HOMEHUB_TUNNEL && !CONFIG_MUSE_GADGET_BLE_STANDALONE
     // Offered only where app.c handles it: a BLE-only gadget has no network to scan.
     add_command(commands, "device.discover",
