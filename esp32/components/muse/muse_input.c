@@ -102,6 +102,9 @@
 #include "muse_latest_reply.h"
 #endif
 #include "muse_voice.h"
+#if CONFIG_MUSE_AUX_TAP_INTERRUPTS_CALL
+#include "muse_voice_call.h"
+#endif
 #include "muse_wakeword_glue.h"
 #include "muse_wifi.h"
 #if CONFIG_MUSE_VIDEO
@@ -814,10 +817,15 @@ static void toggle_phone_setup(void)
 /*
  * Aux button: short press sleeps, a 1.5 s hold powers off, any press wakes.
  * Two quick presses toggle BLE phone setup, so the sleep waits a moment to
- * see whether a second press follows.
+ * see whether a second press follows. With CONFIG_MUSE_AUX_TAP_INTERRUPTS_CALL,
+ * a short press in a call interrupts Muse instead (stop and listen), every
+ * time; the hold to power off stays.
  */
 static void aux_button(bool pressed, bool edge)
 {
+#if CONFIG_MUSE_AUX_TAP_INTERRUPTS_CALL
+    static bool call_tap;   /* this press began in a call: its release interrupts */
+#endif
     static int held;
     static bool swallow;
     static bool hinted;
@@ -845,6 +853,13 @@ static void aux_button(bool pressed, bool edge)
         press_start_us = esp_timer_get_time();
         boot_triggered = false;
         reset_armed = false;
+#endif
+#if CONFIG_MUSE_AUX_TAP_INTERRUPTS_CALL
+        call_tap = !swallow && muse_voice_in_call();
+        if (call_tap) {
+            sleep_in = 0;   /* in a call a tap never sleeps or toggles phone setup */
+            return;
+        }
 #endif
         if (swallow) {
             set_asleep(false, muse_board->aux_button);
@@ -931,7 +946,16 @@ static void aux_button(bool pressed, bool edge)
             } else {
                 muse_state_set_caption("%s", saved_caption);
             }
-        } else {
+        }
+#if CONFIG_MUSE_AUX_TAP_INTERRUPTS_CALL
+        else if (call_tap) {
+            call_tap = false;
+            if (muse_voice_in_call()) {
+                muse_voice_call_barge_in();   /* as the screen's tap to interrupt: cancel, flush, listen */
+            }
+        }
+#endif
+        else {
             sleep_in = DOUBLE_TICKS;
         }
     }

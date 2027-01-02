@@ -293,7 +293,9 @@ const char *muse_voice_where(uint32_t *ms)
 #endif
 
 #if OPUS_NOTE
-#define MAX_SECS 180
+/* Pam: a hard 30 s cap, one 45 KB Opus segment allocated before recording
+ * starts, so the caption's cap is the real cap (test_pam_voice_note_cap). */
+#define MAX_SECS 30
 #elif CONFIG_MUSE_LONG_VOICE_NOTE
 #define MAX_SECS 30
 #else
@@ -1567,6 +1569,7 @@ static bool rec_owner_current(void)
 #endif
 }
 
+#if !OPUS_NOTE   /* Pam's Opus notes never stream while recording: finish_note() sends them whole */
 /* Gives Muse what it has room for of the note being recorded. */
 static void feed_live(void)
 {
@@ -1622,6 +1625,7 @@ static void go_live(void)
 #endif
     feed_live();
 }
+#endif
 
 /* One chunk of speech: into the stats, and on to Muse, by way of the kept note if there is one. */
 static void take(rec_stats_t *st, const int16_t *pcm)
@@ -1734,9 +1738,14 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
 #endif
     s_rec_n = s_sent = 0;
     s_live = s_tried = false;
+#if OPUS_NOTE
+    /* Pam: one note = one send. Nothing streams while recording (no pieces);
+     * finish_note() sends the whole kept note once, or saves it, unsent. */
+#else
     if (!HAVE_REC || (muse_chat_ready() && !s_held_count)) {
         go_live();
     }
+#endif
 #if CONFIG_MUSE_PHOTO_NOTES
     /* A photo at the press, for a note the person's press started that goes now. */
     muse_photo_note_begin(s_live && !seeded);
@@ -1869,10 +1878,12 @@ static bool record(bool seeded, bool barge_in, size_t *held, char *why, size_t c
         }
         n += MUSE_AUDIO_CHUNK;
         bool tick = n % (MUSE_AUDIO_CHUNK * 5) == 0;
+#if !OPUS_NOTE
         if (tick && HAVE_REC && !s_live && !gave_up && !s_held_count && muse_chat_ready() && rec_owner_current()) {
             ESP_LOGI(TAG, "Muse in reach: streaming the note so far");
             go_live();
         }
+#endif
 #if OPUS_NOTE
         muse_state_set_progress(caption_cap ? (float)n / caption_cap : 0);
         if (!heard && ok && tick) {
@@ -2603,7 +2614,8 @@ static void hold_rec(bool tried)
     s_held_count = muse_offline_count();
     s_flash_wait_us = esp_timer_get_time();
     if (tried) back_off();
-    go_idle(tried ? "Saved, will try again" : "Saved, sends when online");
+    /* Never mistakable for a sent note: it says NOT SENT until it goes. */
+    go_idle(tried ? "NOT SENT - saved, will retry" : "NOT SENT - saved for online");
 #else
 #if CONFIG_MUSE_RESEND_NOTES
     if (s_rec_n && !make_room(s_rec_n)) {
@@ -3086,6 +3098,24 @@ static bool finish_note(void)
     if (HAVE_REC) {
         bool fed = false, interrupted = false;
         delivered = false;
+#if OPUS_NOTE
+        /* Pam: the whole note in one request, after the release; saved notes go first. */
+        muse_audio_chirp(0);
+        if (!hands_free_off() && rec_owner_current() && !s_held_count && muse_chat_ready()) {
+            muse_state_set_mode(MUSE_MODE_THINKING);
+            muse_state_set_caption("Sending voice note");
+            muse_chat_turn_begin();
+            s_live = s_tried = true;
+            s_sent = 0;
+            opus_dec_reset();
+            fed = feed_rest_opus((const uint8_t *const *)s_opus_segs, OPUS_SEG_PACKETS, s_opus_packets,
+                                 s_rec_n, &s_sent, false, true, s_rec_owner) == FED;
+            if (!fed) {
+                muse_chat_turn_cancel();
+                s_live = false;
+            }
+        }
+#else
         if (s_live && s_sent == s_rec_n && !hands_free_off()) {
             muse_chat_turn_end();   /* before the chirp, which takes ~90 ms */
             fed = true;
@@ -3095,17 +3125,12 @@ static bool finish_note(void)
             /* Muse is behind (still connecting, say): the rest from the kept note. */
             muse_state_set_mode(MUSE_MODE_THINKING);
             muse_state_set_caption("Sending voice note");
-#if OPUS_NOTE
-            opus_dec_reset();
-            fed = feed_rest_opus((const uint8_t *const *)s_opus_segs, OPUS_SEG_PACKETS, s_opus_packets,
-                                 s_rec_n, &s_sent, false, true, s_rec_owner) == FED;
-#else
             fed = feed_rest(s_rec, NOTE_REC_EXTRA, NOTE_SPLIT, s_rec_n, &s_sent, false, true, s_rec_owner) == FED;
-#endif
             if (!fed) {
                 muse_chat_turn_cancel();
             }
         }
+#endif
         if (fed) {
             interrupted = chat_reply(&delivered, "Sending voice note", true);
         }
@@ -3193,6 +3218,8 @@ static bool can_record(void)
         opus_rec_free();
         note_yield_end();
         ESP_LOGE(TAG, "no memory to keep an opus note");
+        go_idle("NOT RECORDED - low memory");   /* one note = one send: never streamed unkept */
+        return false;
     }
 #elif CONFIG_MUSE_LONG_VOICE_NOTE
     s_rec_capacity = REC_INITIAL_FRAMES;

@@ -149,7 +149,7 @@ class PhotoNoteWiring(unittest.TestCase):
         # Begun right after the note goes live, for a press only (not a wake
         # word note, nor one recorded to send later).
         record = voice[voice.index('static bool record(bool seeded'):]
-        self.assertRegex(record, r'go_live\(\);\n    \}\n#if CONFIG_MUSE_PHOTO_NOTES\n.*\n    muse_photo_note_begin\(s_live && !seeded\);')
+        self.assertRegex(record, r'go_live\(\);\n    \}\n(?:#endif\n)?#if CONFIG_MUSE_PHOTO_NOTES\n.*\n    muse_photo_note_begin\(s_live && !seeded\);')
 
     def test_nothing_else_takes_or_sends_a_photo(self):
         users = {}

@@ -66,7 +66,8 @@ class WatcherSoftwareAecTest(unittest.TestCase):
         self.assertIn("default n", block)
         enabling = sorted(p.name for p in (ROOT / "devices").glob("sdkconfig.*")
                           if value(p.read_text(), "MUSE_VOICE_SOFTWARE_AEC") == "y")
-        self.assertEqual(enabling, ["sdkconfig.muse-sensecap-watcher-aec", "sdkconfig.pam-puck"])
+        # pam-puck retired it with voice barge-in (half-duplex calls, test_pam_call_half_duplex).
+        self.assertEqual(enabling, ["sdkconfig.muse-sensecap-watcher-aec"])
         for defaults in ROOT.glob("sdkconfig.defaults*"):
             self.assertNotIn("CONFIG_MUSE_VOICE_SOFTWARE_AEC", defaults.read_text())
 

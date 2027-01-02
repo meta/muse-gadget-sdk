@@ -69,6 +69,8 @@ muse_mode_t muse_state_mode(float *t) { if (t) *t=0; return mode; }
 float muse_state_level(void) { return source_level; }
 float muse_state_happiness(void) { return 0; }
 bool muse_voice_in_call(void) { return in_call; }
+/* Not a personal-first build: calls keep the regular renderer. */
+bool muse_ui_voice_call_shows_builtin_avatar(void) { return false; }
 bool muse_voice_reply_waiting(void) { return reply_waiting; }
 muse_voice_view_t muse_voice_call_view(void) { return view; }
 void muse_pixel_render(const muse_pose_t *pose) { rendered=*pose; }

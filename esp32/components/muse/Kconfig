@@ -112,14 +112,16 @@ menu "Muse"
             Off by default: listening and speaking pause decoding, as before.
 
     config MUSE_LONG_VOICE_NOTE
-        bool "Grow voice notes beyond 15 seconds (3 min with offline Opus)"
+        bool "Grow voice notes beyond 15 seconds (30 s)"
         depends on MUSE_VOICE_SESSION && MUSE_AVATAR_ANIMATIONS && MUSE_BOARD_WAVESHARE_S3_175C
         depends on !MUSE_VOICE_NOTE_TOGGLE && !MUSE_WAKEWORD_ENABLE
         default n
         help
-            With CONFIG_MUSE_PAM_OFFLINE_NOTES enabled, records up to 180 s
-            as six 45 KB 12 kb/s Opus segments (270 KB total, vs 5.76 MB PCM)
-            while yielding avatar playback and streaming live when online.
+            With CONFIG_MUSE_PAM_OFFLINE_NOTES enabled, records up to a hard
+            30 s into one 45 KB 12 kb/s Opus segment allocated before the
+            note starts (so the shown cap is the real cap), while yielding
+            avatar playback. Nothing streams while recording: the whole note
+            goes in one request after the release, or is saved unsent.
             Without offline Opus, grows buffered PCM up to 30 s when PSRAM
             headroom permits. Notes may cap earlier under memory pressure.
 
@@ -1180,6 +1182,17 @@ menu "Muse"
             click sleeps, or on e-paper (FreeInk) boards.
 
 if MUSE_REALTIME_VOICE
+
+    config MUSE_AUX_TAP_INTERRUPTS_CALL
+        bool "Aux (BOOT/power) button tap interrupts Muse in a call"
+        depends on MUSE_REALTIME_VOICE
+        default n
+        help
+            In a call, a short press of the aux button (the power/BOOT
+            button) stops Muse's reply and listens, as tapping the face
+            does, every time it is pressed; it never sleeps the screen or
+            toggles phone setup then. The hold to power off is unchanged,
+            and the talk button still ends the call.
 
     config MUSE_TAP_TO_INTERRUPT
         bool "Tap Muse to interrupt a spoken reply"
