@@ -501,15 +501,16 @@ static bool begin_refresh(int64_t *next) {
     return true;
 }
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
-/* Matting the still (matte_image) takes its mask and queue at once, the
- * matted copy only after the queue goes, past the reserve and workspace. A
- * retry yields only when the clip's memory makes the difference: one that
- * can't fit either way would stop the clip every minute for nothing. */
+/* Matting the still (matte_image) needs at least its mask and then the matted
+ * copy (3 bytes a pixel; the queue only when it fits beside the mask), past
+ * the reserve and workspace. A retry yields only when the clip's memory makes
+ * the difference: one that can't fit either way would stop the clip every
+ * minute for nothing, and one that fits without it needn't stop it. */
 static bool matte_yield(void) {
 #if CONFIG_MUSE_AVATAR_ANIMATIONS
     const image_t *image = s_image;
     size_t count = image ? (size_t)image->view.data.width * image->view.data.height : 0;
-    return count && muse_avatar_motion_frees(count * 5 + sizeof(image_t) + AVATAR_RESERVE + AVATAR_WORKSPACE);
+    return count && muse_avatar_motion_frees(count * 3 + sizeof(image_t) + AVATAR_RESERVE + AVATAR_WORKSPACE);
 #else
     return false;
 #endif
@@ -924,7 +925,7 @@ static bool sync_once(unsigned generation, bool *pending, unsigned *retry_after)
 
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
 /* Matte the still shown unmatted. The new image shares its raw pixels (holding it as base), so this
- * needs the mask, the queue and then the matted copy, never a second copy of the still. */
+ * needs the mask (and the queue, when it fits) and then the matted copy, never a second copy of the still. */
 static bool retry_matte(unsigned generation) {
     image_t *old = s_image;   /* only this worker publishes */
     if (!old || !old->matte_pending) return true;

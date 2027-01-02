@@ -320,7 +320,8 @@ int main(void) {
 
     def test_a_matte_retry_stops_a_playing_clip_only_when_that_makes_its_room(self):
         """A still waiting for its matte retries every minute: a clip playing steps aside only when its memory
-        makes the difference, never for a retry that can't fit either way."""
+        makes the difference, never for a retry that can't fit either way (the memory it asks for:
+        test_avatar_budget's s3_matte_clip and s3_matte_beside_clip)."""
         source=(ROOT/'main/avatar_sync.c').read_text()
         helper=function(source,'static bool matte_yield(')
         block=function(source,'if(s_have_binding && s_image && s_image->matte_pending')
@@ -348,7 +349,7 @@ static void step(void) {
 """ + block + r"""
 }
 int main(void) {
- step();assert(retries==1 && !yields && asked==(size_t)466*466*5+sizeof(image_t)+AVATAR_RESERVE+AVATAR_WORKSPACE);
+ step();assert(retries==1 && !yields && asked);
  clock_us=next_matte;frees=true;step();assert(retries==2 && yields==1 && !yielded);
 }
 """

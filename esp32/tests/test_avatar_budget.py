@@ -189,6 +189,27 @@ static void noise_ctrl_req_cancel(int64_t id) {(void)id;assert(!"completed synth
 bool muse_avatar_files_mount(void) {return files_ok;}
 '''
 
+# A clip playing beside the still: what its worker holds that a yield gives back (pack, scratch, decoder) is
+# heap beside the avatar's own. A yield frees it, and playback takes it again after.
+CLIP = r'''
+typedef struct { muse_avatar_image_t view; } frame_t;
+static frame_t *s_frame;   /* no kept frame: only what the worker holds */
+static atomic_bool s_running;
+static atomic_size_t s_held,s_pending;
+static unsigned clip_yields;
+static void motion_yield_begin(void) {
+    assert(atomic_load(&s_running));clip_yields++;
+    heap_other-=atomic_load(&s_held);atomic_store(&s_running,false);
+}
+static void motion_yield_end(void) {
+    assert(!atomic_load(&s_running) && heap_total-heap_used-heap_other>=atomic_load(&s_held));
+    heap_other+=atomic_load(&s_held);atomic_store(&s_running,true);
+}
+static bool s_have_binding=true;
+static int64_t next_matte;
+static unsigned matte_retry=1;
+'''
+
 MAIN = r'''
 static uint8_t *small_fixture,*avatar_a,*avatar_b,*corrupt;
 static size_t small_len,avatar_a_len,avatar_b_len,corrupt_len;
@@ -236,6 +257,16 @@ static image_t *s3_seed(size_t free_bytes) {
 #endif
     return s_image;
 }
+#if CONFIG_MUSE_AVATAR_WHITE_MATTE
+/* S3 2.06: B shows unmatted (its mask was refused), A let go; then a clip starts playing, holding clip bytes. */
+static void s3_pending_beside_clip(size_t free_bytes,size_t clip) {
+    image_t *a=s3_seed(free_bytes);uint32_t crc_a=a->crc;
+    fail_payload=466u*466u;fail_payload_count=8;
+    free_psram(heap_total-heap_used-heap_other-3*MIB/4);serve(avatar_b,avatar_b_len,"\"avatar-b\"");
+    assert(refresh() && s_image->crc!=crc_a && s_image->matte_pending && !s_image->alpha && nulls==1);
+    fail_payload_count=0;atomic_store(&s_held,clip);atomic_store(&s_running,true);
+}
+#endif
 static void stats(const char *which,size_t old_live) {
     printf("STATS %s old_live=%zu peak_used=%zu min_free=%zu nulls=%u last_peak=%zu\n",which,old_live,heap_peak,
            min_free,nulls,(size_t)atomic_load(&s_last_peak));
@@ -418,6 +449,25 @@ int main(int argc,char **argv) {
         s3_seed(free_bytes);release_on_delay=muse_avatar_acquire();assert(release_on_delay);release_after_delays=3;
         serve(avatar_b,avatar_b_len,"\"avatar-b\"");
         assert(refresh() && delays>=3 && !release_on_delay && nulls==1 && s_image->alpha && !s_image->matte_pending);
+    } else if(!strcmp(which,"s3_matte_clip")) {
+        /* Matting B takes its mask, then its matted copy (3 bytes a pixel); the queue (4 more) only when it fits. */
+        size_t n=466u*466u,base=sizeof(image_t)+AVATAR_RESERVE+AVATAR_WORKSPACE;
+        s3_pending_beside_clip(free_bytes,512u*1024u);
+        /* Short even with the clip's memory: the clip plays on, and B stays unmatted. */
+        free_psram(3*n+base-768u*1024u);next_matte=0;matte_step(atomic_load(&s_generation));
+        assert(!clip_yields && atomic_load(&s_running) && s_image->matte_pending);
+        /* Short without it, and the clip's memory makes room for the matte without the queue (not with it):
+         * the clip steps aside, B is matted, and playback resumes. */
+        free_psram(3*n+base-256u*1024u);
+        assert(!retry_matte(atomic_load(&s_generation)) && s_image->matte_pending);   /* no room beside the clip */
+        next_matte=0;matte_step(atomic_load(&s_generation));
+        assert(clip_yields==1 && atomic_load(&s_running) && s_image->alpha && !s_image->matte_pending);
+    } else if(!strcmp(which,"s3_matte_beside_clip")) {
+        /* Room for the matte without the queue beside the playing clip: B is matted and the clip plays on. */
+        size_t n=466u*466u,base=sizeof(image_t)+AVATAR_RESERVE+AVATAR_WORKSPACE;
+        s3_pending_beside_clip(free_bytes,2*n);
+        free_psram(3*n+base+256u*1024u);next_matte=0;matte_step(atomic_load(&s_generation));
+        assert(!clip_yields && atomic_load(&s_running) && s_image->alpha && !s_image->matte_pending);
 #endif
     } else assert(!"unknown case");
     publish(NULL);assert(!avatar_webp_live_bytes() && !heap_used && !heap_blocks);
@@ -468,6 +518,16 @@ class AvatarBudget(unittest.TestCase):
         functions += '\n#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n' + function(source, 'static void make_room(') + '\n#endif\n'
         functions += '\n' + function(source, 'static bool sync_once(')
         functions += '\n#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n' + function(source, 'static bool retry_matte(') + '\n#endif\n'
+        # The worker's matte retry beside a playing clip: matte_yield() as it builds with clips on, the clip
+        # worker's own muse_avatar_motion_frees(), and the worker's retry step.
+        motion = (ROOT / 'components/muse/muse_avatar_motion.c').read_text()
+        frees = re.search(r'^bool muse_avatar_motion_frees\(.*?\);$',
+                          (ROOT / 'components/muse/muse_avatar_motion.h').read_text(), re.M).group()
+        functions += ('\n#if CONFIG_MUSE_AVATAR_WHITE_MATTE\n' + CLIP + frees + '\n#define CONFIG_MUSE_AVATAR_ANIMATIONS 1\n'
+                      + function(source, 'static bool matte_yield(') + '\n#undef CONFIG_MUSE_AVATAR_ANIMATIONS\n'
+                      + function(motion, 'bool muse_avatar_motion_frees(')
+                      + '\nstatic void matte_step(unsigned generation) {\n'
+                      + function(source, 'if(s_have_binding && s_image && s_image->matte_pending') + '\n}\n#endif\n')
         cache_defs = '\n'.join(f'#define CACHE_{name} "{cls.stage / file}"' for name, file in (
             ('A', 'a.dat'), ('B', 'b.dat'), ('META', 'metadata.dat'), ('META_TMP', 'metadata.tmp')))
         code = PRELUDE + '\n' + budget + '\n' + retry + '\n' + cache_defs + '\n' + image_type
@@ -608,6 +668,12 @@ endforeach()
 
     def test_s3_206_swap_waits_for_the_screen_to_let_go(self):
         self.run_case('s3_held')
+
+    def test_s3_206_a_playing_clip_steps_aside_when_its_memory_lets_the_matte_fit(self):
+        self.run_case('s3_matte_clip')
+
+    def test_s3_206_a_matte_that_fits_beside_a_playing_clip_leaves_it_playing(self):
+        self.run_case('s3_matte_beside_clip')
 
     def test_roomier_boards_replace_in_place(self):
         # With more PSRAM free (the P4's 32 MiB), the shown still stays until the new one is ready.
