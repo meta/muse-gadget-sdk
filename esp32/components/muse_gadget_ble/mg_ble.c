@@ -3807,6 +3807,243 @@ void mg_ble_ota_log(void)
 #endif
 }
 
+#if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID
+/*
+ * A BLE-only gadget's bonds (the device session's Just Works bonding) never make room by forgetting a phone's bond:
+ * mg_hogp.c's forget-the-oldest policy (ble_store_util_status_rr) would let a phone in range push the owner's bond
+ * out (three new addresses clear every bond), or unpair one phone for another's subscription.
+ */
+#if CONFIG_BT_NIMBLE_HANDLE_REPEAT_PAIRING_DELETION
+/* With it NimBLE deletes a bonded phone's bond at its repeat pairing itself and never asks session_repeat_pairing,
+ * so any phone on a bonded phone's address could clear that bond before the token proof. */
+#error "turn CONFIG_BT_NIMBLE_HANDLE_REPEAT_PAIRING_DELETION off: the device session decides repeat pairing"
+#endif
+
+/* The connection's peer has a bond here, by its identity address: either of a bond's two records (the phone's keys
+ * and ours for it, which the store keeps in two tables and NimBLE checks for room one at a time; a start that
+ * didn't load every bond can leave one without the other). A peer on the all-zero public address has none: the
+ * store reads that address (BLE_ADDR_ANY) as "any bond". */
+static bool session_peer_bonded(uint16_t conn)
+{
+    struct ble_gap_conn_desc d;
+    if (ble_gap_conn_find(conn, &d) != 0 || ble_addr_cmp(&d.peer_id_addr, BLE_ADDR_ANY) == 0) {
+        return false;
+    }
+    struct ble_store_key_sec key = { .peer_addr = d.peer_id_addr };
+    struct ble_store_value_sec v;
+    return ble_store_read_peer_sec(&key, &v) == 0 || ble_store_read_our_sec(&key, &v) == 0;
+}
+
+/* The bond store's status events (ble_hs_cfg.store_status_cb). */
+static int session_store_status(struct ble_store_status_event *ev, void *arg)
+{
+    (void)arg;
+    switch (ev->event_code) {
+    case BLE_STORE_EVENT_FULL:
+        /* NimBLE's capacity check at a Pairing Request with the table full: a phone with a bond here goes on (a
+         * repeat pairing may replace its bond: session_repeat_pairing); a new one is refused (Pairing Failed) and
+         * bonds with nothing, rather than evict a bond. */
+        return session_peer_bonded(ev->full.conn_handle) ? 0 : BLE_HS_ESTORE_CAP;
+    case BLE_STORE_EVENT_OVERFLOW:
+        /* A record that doesn't fit, or that NVS can't take (ble_store_nvs.c answers BLE_HS_ESTORE_CAP for a full NVS
+         * too, and ble_store_write tries again for as long as this answers 0): no bond is deleted for it, and the
+         * write gives up. A subscription that doesn't fit gets Insufficient Resources (its CCCD write's ATT
+         * error); the BLE-only overlays size CONFIG_BT_NIMBLE_MAX_CCCDS for every bond's subscriptions. */
+        if (ev->overflow.obj_type == BLE_STORE_OBJ_TYPE_CCCD || ev->overflow.obj_type == BLE_STORE_OBJ_TYPE_CSFC) {
+            return BLE_ATT_ERR_INSUFFICIENT_RES;
+        }
+        return BLE_HS_ESTORE_CAP;
+    default:
+        return BLE_HS_EUNKNOWN;
+    }
+}
+
+/* Bond writes (ble_hs_cfg.store_write_cb, over the store's own): keys a pairing distributes under the all-zero public
+ * address, which the store reads as "any bond", or under the identity of a bond already here with other keys are
+ * refused, and that phone pairs without a bond. Either would replace another phone's keys in RAM only
+ * (ble_store_nvs.c persists by count), and a later delete would then erase the wrong phone's NVS record. A bond is
+ * replaced only once session_repeat_pairing deleted it. A rewrite with the same keys writes nothing (it would only
+ * renumber the record in RAM, which NVS never takes, with the same result), and one that moves a signed write's
+ * counter on is refused: NVS would never take it either (the signed write fails; these builds ask for no signing
+ * keys, though NimBLE keeps any a peer sends). A bond is two records in two tables, our keys for the phone and the
+ * phone's own, which NimBLE writes back to back as a pairing ends, ours first (ble_sm_persist_keys): they are let
+ * through only as that pair. Our record under an identity that holds the phone's record alone (a delete elsewhere
+ * in the firmware that failed halfway leaves one), or the phone's with no record of ours for it written just
+ * before, would make one bond of two pairings' keys. A bond's record that reaches RAM but not NVS (NVS full) leaves
+ * them disagreeing until the next restart reloads RAM from NVS, as do a delete that fails and a start that didn't
+ * load every bond (session_store_check); until then no bond is deleted (session_repeat_pairing) or written, since
+ * a delete or a write by count would land on the wrong record. */
+static ble_store_write_fn *s_store_write;
+static bool s_store_unsynced;   /* the bonds in RAM aren't the ones in NVS (host task only) */
+static bool s_bond_open;        /* our record of a new bond is written: the phone's is the bond write that follows */
+static ble_addr_t s_bond_addr;  /* that bond's identity */
+
+static bool same_keys(const struct ble_store_value_sec *a, const struct ble_store_value_sec *b)
+{
+    return a->key_size == b->key_size && a->ediv == b->ediv && a->rand_num == b->rand_num &&
+           a->ltk_present == b->ltk_present && a->irk_present == b->irk_present && a->csrk_present == b->csrk_present &&
+           a->authenticated == b->authenticated && a->sc == b->sc && memcmp(a->ltk, b->ltk, sizeof(a->ltk)) == 0 &&
+           memcmp(a->irk, b->irk, sizeof(a->irk)) == 0 && memcmp(a->csrk, b->csrk, sizeof(a->csrk)) == 0;
+}
+
+static int session_store_write(int obj_type, const union ble_store_value *val)
+{
+    if (obj_type != BLE_STORE_OBJ_TYPE_OUR_SEC && obj_type != BLE_STORE_OBJ_TYPE_PEER_SEC) {
+        /* A subscription or an address record, not a bond's keys. One NVS didn't take is in its own table in RAM
+         * only, where a later delete by count leaves at most its own phone's records behind in NVS: no bond is held
+         * for it. */
+        return s_store_write(obj_type, val);
+    }
+    /* The phone's record of the bond whose record of ours was the bond write before this one. */
+    bool pair = obj_type == BLE_STORE_OBJ_TYPE_PEER_SEC && s_bond_open &&
+                ble_addr_cmp(&val->sec.peer_addr, &s_bond_addr) == 0;
+    s_bond_open = false;
+    if (s_store_unsynced) {
+        return BLE_HS_EINVAL;   /* RAM and NVS disagree until the next restart: the phone pairs without a bond */
+    }
+    /* The store's own read: ble_store_write already holds the host lock ble_store_read takes. */
+    union ble_store_key key = { .sec = { .peer_addr = val->sec.peer_addr } };
+    union ble_store_value cur;
+    if (ble_addr_cmp(&key.sec.peer_addr, BLE_ADDR_ANY) == 0) {
+        return BLE_HS_EINVAL;
+    }
+    if (ble_hs_cfg.store_read_cb && ble_hs_cfg.store_read_cb(obj_type, &key, &cur) == 0) {
+        if (!same_keys(&cur.sec, &val->sec) || cur.sec.sign_counter != val->sec.sign_counter) {
+            return BLE_HS_EINVAL;
+        }
+        return 0;
+    }
+    if (!pair && (obj_type == BLE_STORE_OBJ_TYPE_PEER_SEC ||
+                  (ble_hs_cfg.store_read_cb &&
+                   ble_hs_cfg.store_read_cb(BLE_STORE_OBJ_TYPE_PEER_SEC, &key, &cur) == 0))) {
+        return BLE_HS_EINVAL;   /* one record of a bond whose other isn't this pairing's */
+    }
+    int rc = s_store_write(obj_type, val);
+    if (rc == 0 && obj_type == BLE_STORE_OBJ_TYPE_OUR_SEC) {
+        s_bond_open = true;
+        s_bond_addr = val->sec.peer_addr;
+    }
+    if (rc != 0 && ble_hs_cfg.store_read_cb && ble_hs_cfg.store_read_cb(obj_type, &key, &cur) == 0) {
+        s_store_unsynced = true;   /* kept in RAM, refused by NVS (ble_store_config adds first, then persists) */
+        ESP_LOGW(TAG, "a bond record NVS couldn't take: no bond is replaced until the next restart");
+    }
+    return rc;
+}
+
+/* Over whatever write callback the store has now: the host's start (ble_hs_pvcy_set_default_irk) runs
+ * ble_store_config_init again, which puts the store's own back. Installed before the host starts, again at its sync
+ * before anything is advertised (mg_ble_host_synced), and at each connect. */
+static void session_store_guard(void)
+{
+    if (ble_hs_cfg.store_write_cb && ble_hs_cfg.store_write_cb != session_store_write) {
+        s_store_write = ble_hs_cfg.store_write_cb;
+        ble_hs_cfg.store_write_cb = session_store_write;
+    }
+}
+
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+/* How many of a bond table's records NVS holds, read as NimBLE's restore reads them (ble_store_nvs.c: the namespace
+ * nimble_bond, "our_sec_1" to "our_sec_<MAX_BONDS>" and "peer_sec_1" on); -1 with one that can't be read. */
+static int sec_nvs_count(const char *table)
+{
+    nvs_handle_t h;
+    esp_err_t err = nvs_open("nimble_bond", NVS_READONLY, &h);
+    if (err != ESP_OK) {
+        return err == ESP_ERR_NVS_NOT_FOUND ? 0 : -1;   /* never written: none */
+    }
+    int n = 0;
+    for (int i = 1; i <= MYNEWT_VAL(BLE_STORE_MAX_BONDS) && n >= 0; i++) {
+        char key[16];
+        size_t len = 0;
+        snprintf(key, sizeof(key), "%s_%d", table, i);
+        err = nvs_get_blob(h, key, NULL, &len);
+        if (err == ESP_OK && len == sizeof(struct ble_store_value_sec)) {
+            n++;
+        } else if (err != ESP_ERR_NVS_NOT_FOUND) {
+            n = -1;
+        }
+    }
+    nvs_close(h);
+    return n;
+}
+#endif
+
+/* A bond table's record at an index, ours or the phones' (a key with no address reads any bond's). */
+static bool sec_at(int theirs, int idx, struct ble_store_value_sec *rec)
+{
+    struct ble_store_key_sec key = { .idx = (uint8_t)idx };
+    return (theirs ? ble_store_read_peer_sec : ble_store_read_our_sec)(&key, rec) == 0;
+}
+
+/* At the host's sync, the store fresh from NVS (mg_ble_host_synced). NimBLE's restore stops at the first record it
+ * can't read and reports nothing (ble_store_config_conf_init), so RAM can start with fewer bonds than NVS holds: a
+ * delete or a write would then bring NVS into line with RAM by count, erasing the record of a phone that was never
+ * loaded. A start like that holds every bond write and replacement, as a write NVS refused does.
+ *
+ * Then half a bond, one record without the other (NVS took one and had no room for the next, or a restart or a
+ * failed erase came between the two), is forgotten. It can't be a bond again: without the phone's record its
+ * private address resolves to no identity, without ours there is no key to answer its encryption with, NimBLE asks
+ * about a repeat pairing only where it finds the phone's record, and our record alone keeps a place in a table
+ * that then refuses new phones. Its phone pairs as a new one. */
+static void session_store_check(void)
+{
+    struct ble_store_value_sec rec;
+#if CONFIG_BT_NIMBLE_NVS_PERSIST
+    static const char *const table[] = { "our_sec", "peer_sec" };
+    for (int t = 0; t < 2 && !s_store_unsynced; t++) {
+        int n = 0;
+        while (sec_at(t, n, &rec)) {
+            n++;
+        }
+        if (n != sec_nvs_count(table[t])) {
+            s_store_unsynced = true;
+            ESP_LOGW(TAG, "NVS holds bonds that didn't load: no bond is written or replaced until the next restart");
+        }
+    }
+#endif
+    for (int t = 0; t < 2; t++) {
+        for (int i = 0; !s_store_unsynced && sec_at(t, i, &rec);) {
+            struct ble_store_key_sec id = { .peer_addr = rec.peer_addr };
+            struct ble_store_value_sec other;
+            if (ble_addr_cmp(&rec.peer_addr, BLE_ADDR_ANY) == 0 ||   /* deleting BLE_ADDR_ANY deletes every bond */
+                (t ? ble_store_read_our_sec : ble_store_read_peer_sec)(&id, &other) == 0) {
+                i++;
+            } else if (ble_store_util_delete_peer(&rec.peer_addr) == 0) {
+                ESP_LOGW(TAG, "forgot half a bond: its phone pairs as a new one");
+            } else {
+                s_store_unsynced = true;
+                ESP_LOGW(TAG, "half a bond couldn't be forgotten: no bond is replaced until the next restart");
+            }
+        }
+    }
+}
+
+/* A bonded phone pairs again (it forgot its bond, or another device uses its address): its bond goes and NimBLE
+ * retries the pairing only when the new pairing bonds and this connection may change the gadget (mg_proto_owner_ok:
+ * once set up, its token proof matched, as for a power off or an update). Otherwise the bond stays and NimBLE
+ * ignores the request. */
+static int session_repeat_pairing(const struct ble_gap_repeat_pairing *rp)
+{
+    mg_lock();
+    bool owner = rp->conn_handle == s_conn && mg_proto_owner_ok(&s_proto);
+    mg_unlock();
+    struct ble_gap_conn_desc d;
+    if (rp->new_bonding && owner && s_store_unsynced) {
+        ESP_LOGW(TAG, "repeat pairing refused: RAM and NVS disagree on the bonds until the next restart");
+    }
+    if (rp->new_bonding && owner && !s_store_unsynced && ble_gap_conn_find(rp->conn_handle, &d) == 0 &&
+        ble_addr_cmp(&d.peer_id_addr, BLE_ADDR_ANY) != 0) {   /* deleting BLE_ADDR_ANY deletes every bond */
+        if (ble_store_util_delete_peer(&d.peer_id_addr) == 0) {
+            return BLE_GAP_REPEAT_PAIRING_RETRY;
+        }
+        /* The store takes a record out of RAM before NVS: a delete that failed may have left them disagreeing. */
+        s_store_unsynced = true;
+        ESP_LOGW(TAG, "a bond delete failed: no bond is replaced until the next restart");
+    }
+    return BLE_GAP_REPEAT_PAIRING_IGNORE;
+}
+#endif
+
 void mg_ble_configure_host(void)
 {
 #if CONFIG_MUSE_GADGET_BLE_HID
@@ -3815,7 +4052,10 @@ void mg_ble_configure_host(void)
     /* The device session's bonding (Just Works, as for the HID) with both
      * sides' identity keys, so a phone on a private address finds its bond
      * again after a restart. No hello depends on it: only a sealed one is
-     * answered. */
+     * answered. No bond is ever forgotten for another phone: a full table
+     * refuses a new phone's pairing, and a phone that forgot its bond pairs
+     * again once this connection's token proof matched (session_store_status,
+     * session_repeat_pairing). */
     if (!ble_hs_cfg.sm_mitm) {
         ble_hs_cfg.sm_io_cap = BLE_SM_IO_CAP_NO_IO;
     }
@@ -3823,9 +4063,19 @@ void mg_ble_configure_host(void)
     ble_hs_cfg.sm_sc = 1;
     ble_hs_cfg.sm_our_key_dist |= BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
     ble_hs_cfg.sm_their_key_dist |= BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.store_status_cb = session_store_status;   /* never evicts a bond */
     if (!ble_hs_cfg.store_read_cb) {
         ble_store_config_init();
     }
+    session_store_guard();   /* no bond replaced but by a repeat pairing */
+#endif
+}
+
+void mg_ble_host_synced(void)
+{
+#if CONFIG_MUSE_GADGET_BLE_SESSION && !CONFIG_MUSE_GADGET_BLE_HID
+    session_store_guard();   /* the host's start put the store's own write callback back */
+    session_store_check();   /* and loaded the store again */
 #endif
 }
 
@@ -4290,6 +4540,13 @@ int mg_ble_gap_event(struct ble_gap_event *ev)
     }
     if (ev->type == BLE_GAP_EVENT_REPEAT_PAIRING) {
         return BLE_GAP_REPEAT_PAIRING_RETRY;   /* mg_hogp dropped the old bond */
+    }
+#elif CONFIG_MUSE_GADGET_BLE_SESSION
+    if (ev->type == BLE_GAP_EVENT_CONNECT) {
+        session_store_guard();   /* on the host task, before this link can pair */
+    }
+    if (ev->type == BLE_GAP_EVENT_REPEAT_PAIRING) {
+        return session_repeat_pairing(&ev->repeat_pairing);
     }
 #endif
 #if CONFIG_MUSE_GADGET_BLE_SMP
