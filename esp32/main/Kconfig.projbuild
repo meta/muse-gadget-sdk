@@ -1056,6 +1056,21 @@ menu "ESP32 Device SDK"
             45, 46), native USB (19, 20), the flash/PSRAM lines (26-37 on
             an R8 module), UART0 (43, 44) and the status LED.
 
+    config HOMEHUB_CALL_NOISE_GATE
+        bool "Voice PE and reSpeaker Lite: suppress quiet background audio during calls"
+        depends on (HOMEHUB_VOICE_BOARD_VOICE_PE || HOMEHUB_VOICE_BOARD_RESPEAKER_LITE) && MUSE_REALTIME_VOICE && !MUSE_ENABLED
+        default n
+        help
+            Suppress low-level audio during live calls.
+            Pass quiet speech tails for 240 ms, then send silence until
+            speech resumes. A high threshold can cut off soft voices.
+
+    config HOMEHUB_CALL_NOISE_RMS
+        int "Call noise gate RMS threshold (PCM16)"
+        depends on HOMEHUB_CALL_NOISE_GATE
+        range 16 4096
+        default 512
+
     config HOMEHUB_WAKE_SPEECH_RMS
         int "Wake word: speech level (RMS) on this board's mic"
         depends on MUSE_WAKEWORD_ENABLE && !MUSE_ENABLED

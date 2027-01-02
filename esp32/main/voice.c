@@ -329,6 +329,9 @@ static bool call_full_duplex(void) {
 // hangs up. The mic read paces the loop; the player's own task drains the
 // reply to the speaker.
 static void run_call(void) {
+#if CONFIG_HOMEHUB_CALL_NOISE_GATE
+    int64_t speech_until = 0;
+#endif
     static int16_t chunk[CAPTURE_CHUNK];
     static int16_t pcm[REPLY_CHUNK];
     char text[96] = "";
@@ -355,6 +358,18 @@ static void run_call(void) {
         // handed on: a chunk captured while the switch went on is dropped.
         bool muted = voice_board_muted();
         if (got && !muted && live && !hung_up && muse_vc_gate_mic_open(&gate, now)) {
+#if CONFIG_HOMEHUB_CALL_NOISE_GATE
+            int64_t energy = 0;
+            for (size_t i = 0; i < got; ++i) energy += (int64_t)chunk[i] * chunk[i];
+            const int64_t threshold = CONFIG_HOMEHUB_CALL_NOISE_RMS;
+            if (energy >= threshold * threshold * (int64_t)got) {
+                speech_until = now + 240000;
+            } else if (now >= speech_until) {
+                // Preserve stream timing so the server can detect the end of a turn.
+                memset(chunk, 0, got * sizeof(*chunk));
+                peak = 0;
+            }
+#endif
             muse_voice_call_audio(chunk, got);
             led_status_set_level(peak / 12000.0f);
         }

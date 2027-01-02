@@ -118,6 +118,7 @@ static bool on_press(bool pressed);
 static char s_seq[512];               /* D down, U up, B begin, A audio, E end: what the client side saw, in order */
 static void seq(char c) { size_t n = strlen(s_seq); if (n + 1 < sizeof(s_seq)) { s_seq[n] = c; s_seq[n + 1] = 0; } }
 
+static bool s_test_noise;
 static int s_mic_starts;
 esp_err_t voice_board_mic_start(void) { s_mic_starts++; return ESP_OK; }
 void voice_board_mic_stop(void) {}
@@ -138,6 +139,9 @@ size_t voice_board_mic_read(int16_t *pcm, size_t frames, int *peak)
     if (s_on_read) s_on_read(s_reads);
     bool quiet = s_quiet_from >= 0 && s_reads >= s_quiet_from;
     for (size_t i = 0; i < frames; i++) pcm[i] = quiet ? 0 : (int16_t)(i % 2 ? 3000 : -3000);
+    if (s_test_noise && s_reads != 3 && s_reads != 17) {
+        for (size_t i = 0; i < frames; i++) pcm[i] /= 10;
+    }
     *peak = 3000;
     s_read_muted = s_muted;
     return frames;
@@ -225,6 +229,10 @@ bool muse_voice_call_audio(const int16_t *pcm, size_t frames)
 {
     (void)pcm; (void)frames;
     s_audio_calls++;
+    if (s_test_noise) {
+        int expected = s_reads == 3 || s_reads == 17 ? 3000 : s_reads >= 4 && s_reads < 15 ? 300 : 0;
+        assert(abs(pcm[0]) == expected);
+    }
     if (s_read_muted) s_audio_while_muted++;   /* captured with the switch on */
     return true;
 }
@@ -616,6 +624,14 @@ int main(int argc, char **argv)
     } else if (which == 1) {
         /* ...or right after a check: the chunk captured before it may go, the next may not. */
         s_mute_after_read = 5;
+#if CONFIG_HOMEHUB_CALL_NOISE_GATE
+    } else if (which == 35) {
+        s_test_noise = true;
+        s_mute_on_read = 18;
+        run_call();
+        assert(s_audio_calls == 16 && !s_audio_while_muted);
+        return 0;
+#endif
     } else if (which == 14 || which == 15) {
         /* A Wi-Fi press: only the audio up to the release counts toward the 300 ms minimum, not the
          * 250 ms tail. 14, let go at the 14th chunk (280 ms): a tap, so a live call and no note; 15,

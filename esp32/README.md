@@ -599,6 +599,11 @@ Two things you can change:
   is the spot: it has the reply text, and the MP3 decoder, speaker and volume
   are already wired up there.
 
+On Voice PE and reSpeaker Lite, if background noise keeps calls open, try `CONFIG_HOMEHUB_CALL_NOISE_GATE=y`.
+It uses `CONFIG_HOMEHUB_CALL_NOISE_RMS` for live calls, including button
+calls. After 240 ms below the threshold it sends silence until speech resumes.
+Raise the threshold to suppress more noise or lower it if soft speech cuts out.
+
 To talk with Muse live instead (experimental), turn on "Live voice calls with
 Muse" under Muse in `idf.py menuconfig` (`CONFIG_MUSE_REALTIME_VOICE`). It's
 offered on boards with the full UI and PSRAM and on the Voice PE, reSpeaker

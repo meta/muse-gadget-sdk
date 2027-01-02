@@ -1076,11 +1076,15 @@ class VoicePeCallLoop(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
         cls.binary = Path(cls.tmp.name) / 'voice_pe'
-        build([[*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
+        call_cmd = [*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
                 '-Wno-unused-variable', '-I', str(FAKES / 'voice_pe'), '-I', str(FAKES), '-I', str(JSON_SRC),
                 '-I', str(TESTS), '-I', str(ROOT / 'main'), '-I', str(MUSE),
                 str(TESTS / 'voice_pe_call_harness.c'), str(MUSE / 'muse_voice_call_core.c'),
-                *cjson_source(JSON_SRC), '-lm', '-o', str(cls.binary)]])
+                *cjson_source(JSON_SRC), '-lm']
+        cls.noise_binary = Path(cls.tmp.name) / 'noise'
+        build([[*call_cmd, '-o', str(cls.binary)],
+               [*call_cmd, '-DCONFIG_HOMEHUB_CALL_NOISE_GATE=1', '-DCONFIG_HOMEHUB_CALL_NOISE_RMS=512',
+                '-o', str(cls.noise_binary)]])
 
         # With musegadgets BLE audio: a press goes to the phone or to Muse by route.
         mg = ROOT / 'components/muse_gadget_ble'
@@ -1147,6 +1151,9 @@ class VoicePeCallLoop(unittest.TestCase):
         # Every Link voice board with the wake word shares main/wake_word.c: a flash, an owner reset's sweep or an
         # off from older firmware leaves no entry, and none of them, nor a store it can't read, starts listening.
         self.assertIn("ok off unless turned on", self.run_case(32, self.wake_binary))
+
+    def test_call_noise_gate_preserves_quiet_tails_and_reopens(self):
+        self.run_case(35, self.noise_binary)
 
     def test_ble_press_goes_to_the_phone_wifi_press_is_a_call(self):
         self.run_case(0, self.ble_binary)   # the call loop is unchanged with BLE built in
