@@ -209,7 +209,7 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
         micLock.unlock()
     }
     var onDeviceLog: ((String) -> Void)?
-    private var logLine = ""
+    private var logBuf = Data()
     /* [ui_input, ...] notifications (touch events, hid_status), on the BLE queue. */
     var onUiInput: (([UInt8]) -> Void)?
 
@@ -496,7 +496,7 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
 
     func disconnected() {
         nusTx = nil
-        logLine = ""
+        logBuf.removeAll()
         proof = nil
         lock.lock()
         per = nil
@@ -694,16 +694,16 @@ final class GadgetLink: VideoLink, CBCentralManagerDelegate, CBPeripheralDelegat
     }
 
     func onNusLog(_ data: Data) {
-        logLine += String(decoding: data, as: UTF8.self)
-        while let nl = logLine.firstIndex(of: "\n") {
-            let line = String(logLine[..<nl]).replacingOccurrences(of: "\r", with: "")
-            logLine.removeSubrange(...nl)
+        logBuf.append(data)
+        while let nl = logBuf.firstIndex(of: 0x0A) {
+            let line = String(decoding: logBuf[logBuf.startIndex..<nl], as: UTF8.self).replacingOccurrences(of: "\r", with: "")
+            logBuf.removeSubrange(logBuf.startIndex...nl)
             if !line.isEmpty {
                 onDeviceLog?(line)
             }
         }
-        if logLine.count > 4096 {
-            logLine.removeAll()
+        if logBuf.count > 4096 {
+            logBuf.removeAll()
         }
     }
 
