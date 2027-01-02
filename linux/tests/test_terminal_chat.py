@@ -1039,3 +1039,34 @@ def test_plain_mode_restores_blocking_stdin(monkeypatch, ending):
             stdin.close()
 
     run_with_socket(check)
+
+
+def test_boolean_seq_values_are_ignored():
+    users = LiveUsers("chat")
+    first_user = event("message.user", "u1", text="one")
+    first_user["seq"] = True
+    assert users.feed(first_user) == ["one"]
+    assert users.sequence is None
+    real_user = event("message.user", "u2", text="two")
+    real_user["seq"] = 1
+    assert users.feed(real_user) == ["two"]
+    assert users.sequence == 1
+
+    replies = LiveReplies("chat")
+    delta_bool = event("delta.text_append", "r1", text="a")
+    delta_bool["seq"] = True
+    assert replies.feed(delta_bool) == "\nMuse: a"
+    assert replies.sequence is None
+    delta_real = event("delta.text_append", "r1", text="b")
+    delta_real["seq"] = 1
+    assert replies.feed(delta_real) == "b"
+    assert replies.sequence == 1
+
+    row_bool = event("message.assistant", "r2", content="c")
+    row_bool["seq"] = True
+    assert replies.feed(row_bool) == "\nMuse: c\n"
+    assert replies.row_sequence is None
+    row_real = event("message.assistant", "r3", content="d")
+    row_real["seq"] = 1
+    assert replies.feed(row_real) == "\nMuse: d\n"
+    assert replies.row_sequence == 1

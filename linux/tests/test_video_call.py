@@ -973,3 +973,54 @@ def test_malformed_stap_a_discards_entire_access_unit_and_resyncs(malformed):
     assert depacketizer.push(rtp(4, b"\x41y", marker=True)) is None
     assert depacketizer.push(rtp(5, IDR, marker=True)) == START_CODE + IDR
     assert not depacketizer.needs_keyframe
+
+
+@pytest.mark.parametrize("udp,tcp", [(True, False), (False, True)])
+def test_media_session_ignores_audio_padding_without_discarding_earlier_media(udp, tcp):
+    opus_or_skip()
+    from musegadget.rtc.rtp import build_rtp
+
+    class PaddingEdge(FakeEdge):
+        def _media(self):
+            encoder = OpusEncoder()
+            try:
+                opus = encoder.encode(bytes(1920))
+            finally:
+                encoder.close()
+            voice10 = self.srtp.protect_rtp(build_rtp(111, 10, 960, 200, opus))
+            voice11 = self.srtp.protect_rtp(build_rtp(111, 11, 1920, 200, opus))
+            padding = self.srtp.protect_rtp(
+                struct.pack("!BBHII", 0xa0, 111, 12, 1920, 200) + b"\x01"
+            )
+            voice13 = self.srtp.protect_rtp(build_rtp(111, 13, 2880, 200, opus))
+            # Padding can arrive ahead of an earlier audio packet.
+            return [voice10, padding, voice11, voice13]
+
+    async def scenario():
+        offer = build_join(thread_id=THREAD, edge_host="127.0.0.1", edge_port=1, vip_type=2, video=True)
+        edge = PaddingEdge(udp=udp, tcp=tcp)
+        port = await edge.start()
+        fields = offer_fields(offer.payload)
+        edge.configure(fields, "u")
+        answer = parse_join_response(join_response(fields, "u"))
+        heard = []
+        session = MediaSession(offer, answer, "127.0.0.1", port,
+                               on_audio=heard.append, udp=udp, tcp=tcp)
+        try:
+            await session.connect(timeout=5)
+            await asyncio.wait_for(edge.media_sent.wait(), 5)
+            for _ in range(50):
+                if session.stats.rtp_audio == 4:
+                    break
+                await asyncio.sleep(0.02)
+        finally:
+            await session.close()
+            edge.close()
+        return heard, session.stats
+
+    heard, stats = asyncio.run(scenario())
+    # An empty Opus input requests PLC, not playback of the padding.
+    assert [len(pcm) for pcm in heard] == [1920, 1920, 1920]
+    assert stats.rtp_audio == 4
+    assert stats.late_audio == 0
+    assert stats.decode_errors == 0

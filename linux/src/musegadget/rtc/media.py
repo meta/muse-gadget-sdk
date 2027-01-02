@@ -274,6 +274,10 @@ class MediaSession:
         self.last_media = time.monotonic()
         if packet.payload_type == OPUS_PT:
             self.stats.rtp_audio += 1
+            # Padding-only RTP does not carry Opus audio. An empty input
+            # requests packet loss concealment from the decoder instead.
+            if not packet.payload:
+                return
             # Over UDP a packet can arrive after a later one; play in order by dropping it.
             if self._audio_seq is not None and (packet.seq - self._audio_seq) & 0xFFFF >= 0x8000:
                 self.stats.late_audio += 1
