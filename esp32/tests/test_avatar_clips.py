@@ -48,7 +48,13 @@ int main(int argc,char **argv) {
     assert(length>64 && length<MUSE_AVATAR_PACK_MAX);size_t n=(size_t)length;
     unsigned char *p=malloc(n),*copy=malloc(n);assert(p&&copy&&fread(p,1,n,f)==n);fclose(f);
     unsigned char key[32]={0};muse_avatar_pack_t pack;
-    assert(muse_avatar_pack_parse(p,n,key,&pack));assert(pack.coverage==7 && pack.width==240 && pack.fps==16);
+    assert(muse_avatar_pack_parse(p,n,key,&pack));
+    if(pack.coverage==6) {
+        assert(!pack.clip[MUSE_CLIP_IDLE].frames);
+        assert(pack.clip[MUSE_CLIP_WORKING].frames==2);
+        free(copy);free(p);return 0;
+    }
+    assert(pack.coverage==7 && pack.width==240 && pack.fps==16);
     for(unsigned k=0;k<3;k++) {uint32_t cursor=0,len,count=0;const uint8_t *data;
         while(muse_avatar_pack_frame(&pack,k,&cursor,&data,&len)) {assert(len>=6 && data>=p && data+len<=p+n);count++;}
         assert(count==pack.clip[k].frames);
@@ -160,7 +166,12 @@ static inline void *heap_caps_calloc(size_t n,size_t bytes,unsigned caps) {test_
             unit=b'\x00\x00\x00\x01\x09\x10\x00\x00\x01\x65abc'
             data=clips.make_pack(bytes(32),{k:[unit,unit] for k in ('idle','waking','working')})
             path=Path(tmp)/'test.mav';path.write_bytes(data)
-            self.run_harness(self.compile(tmp,HARNESS),path)
+            harness=self.compile(tmp,HARNESS)
+            self.run_harness(harness,path)
+            path.write_bytes(clips.make_pack(bytes(32),{k:[unit,unit] for k in ('waking','working')}))
+            self.run_harness(harness,path)
+            with self.assertRaises(ValueError):
+                clips.make_pack(bytes(32),{})
     def test_real_conversion_and_decoder(self):
         if not shutil.which('ffmpeg'):self.skipTest('ffmpeg required for actual conversion integration')
         with tempfile.TemporaryDirectory() as tmp:
@@ -266,6 +277,9 @@ int main(void) {
     assert(!strcmp(refs.path[MUSE_CLIP_IDLE],AV "variant=idle&media=video&appearance=light"));
     assert(!strcmp(refs.identity.path,AV "variant=base&media=image&appearance=light&size=512&format=webp"));
     assert(avatar_identity_source_len(refs.identity.path)==strlen(AV "variant=base&media=image&appearance=light"));
+    const char *partial="{\"ok\":true,\"result\":{\"updated_ms\":7,\"avatar\":{" STILL ",\"video_variants\":{\"working\":{\"dark\":\"" AV "variant=working&media=video&appearance=dark\"}}}}}";
+    assert(avatar_clip_refs_parse(partial,strlen(partial),&refs));
+    assert(!refs.path[MUSE_CLIP_IDLE][0] && refs.path[MUSE_CLIP_WORKING][0]);
     const char *missing="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":42}}}}";
     assert(!avatar_clip_refs_parse(missing,strlen(missing),&refs));
     const char *file="{\"ok\":true,\"result\":{\"avatar\":{" STILL ",\"video_variants\":{\"idle\":{\"light\":\"workspace/idle.mp4\"}}}}}";

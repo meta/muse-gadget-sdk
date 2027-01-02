@@ -191,8 +191,8 @@ def convert_clip(path, ffmpeg='ffmpeg', edge=240, fps=16, crf=20):
 
 
 def make_pack(source, clips, edge=240, fps=16):
-    if len(source) != 32 or not clips or 'idle' not in clips:
-        raise ValueError('Pack needs an exact source binding and idle clip')
+    if len(source) != 32 or not clips:
+        raise ValueError('Pack needs an exact source binding and at least one clip')
     if edge not in (160, 192, 224, 240) or not 1 <= fps <= 24:
         raise ValueError('Unsupported dimensions or frame rate')
     payload = bytearray()
