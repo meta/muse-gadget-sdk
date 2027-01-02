@@ -379,6 +379,18 @@ menu "Muse"
             depends on IDF_TARGET_ESP32S3
     endchoice
 
+    config MUSE_PHONE_TIME
+        bool "Show local time on the idle screen"
+        depends on MUSE_ENABLED
+        default y
+        select BT_NIMBLE_ROLE_CENTRAL if BT_NIMBLE_ENABLED
+        select BT_NIMBLE_GATT_CLIENT if BT_NIMBLE_ENABLED
+        help
+            Try the phone's Bluetooth Current Time Service on the existing
+            connection after Link setup succeeds. Never wait for a reply.
+            Remember the UTC offset. On WiFi, refresh UTC from the VM list
+            response. An explicit clock setting takes precedence.
+
     config MUSE_BOARD_M5STACK_STOPWATCH_FAMILY
         bool
         default y if MUSE_BOARD_M5STACK_STOPWATCH || MUSE_BOARD_M5STACK_TRIVIAPOD

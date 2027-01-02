@@ -92,14 +92,13 @@ CONFIG_LV_LOG_LEVEL_WARN=y
 CONFIG_LV_LOG_PRINTF=y
 
 # NimBLE: Link's pairing service and Muse's phone setup service share one
-# connection. Bonds persist so the phone setup passkey is asked once. No
-# central role, except on musegadgets builds, where
-# CONFIG_MUSE_GADGET_BLE_PEER_NAME selects it with the GATT client to read the
-# connected phone's GAP name for the Status page.
+# connection. Bonds persist so the phone setup passkey is asked once.
+# MUSE_PHONE_TIME and MUSE_GADGET_BLE_PEER_NAME select the central role
+# and GATT client for reads on that connection. Neither scans for peers.
 CONFIG_BT_NIMBLE_NVS_PERSIST=y
 CONFIG_BT_NIMBLE_ROLE_CENTRAL=n
 CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
-# Without the central and observer roles nothing scans, so leave the
+# Without the observer role nothing scans, so leave the
 # controller's scanner out too: about 3 KB of IRAM (internal SRAM on the S3)
 # and its advertising-report buffers. Only the S3 and C3 controllers have
 # the option; other chips ignore it.

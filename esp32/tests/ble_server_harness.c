@@ -43,7 +43,9 @@
 
 #include "cJSON.h"
 
+#if !CONFIG_MUSE_PHONE_TIME
 #define CONFIG_MUSE_GADGET_BLE_AUDIO 1   /* a Muse Gadget: SAFE's identity is only there (app.c) */
+#endif
 
 /* ---- ESP-IDF ---- */
 typedef int esp_err_t;
@@ -259,6 +261,16 @@ void *ble_npl_event_get_arg(struct ble_npl_event *ev);
 void ble_npl_event_deinit(struct ble_npl_event *ev);
 void ble_npl_eventq_put(struct ble_npl_eventq *q, struct ble_npl_event *ev);
 
+#if CONFIG_MUSE_PHONE_TIME
+#define BLE_HS_EDONE 14
+#define BLE_HS_ATT_ERR(v) (0x100 + (v))
+#define BLE_ATT_ERR_ATTR_NOT_FOUND 10
+#define BLE_UUID16_DECLARE(v) (&((ble_uuid16_t)BLE_UUID16_INIT(v)).u)
+struct ble_gatt_error { int status; };
+struct ble_gatt_attr { struct os_mbuf *om; };
+typedef int ble_gatt_attr_fn(uint16_t, const struct ble_gatt_error *, struct ble_gatt_attr *, void *);
+int ble_gattc_read_by_uuid(uint16_t, uint16_t, uint16_t, const ble_uuid_t *, ble_gatt_attr_fn *, void *);
+#endif
 #include "../main/ble_server.c"
 
 /* device_key.c's rule (tests/device_key_harness.c checks the real one): 1..64 printable ASCII bytes, no spaces. */
@@ -514,7 +526,15 @@ static void h_wait_for_another_record(int seen) {   /* h_wire_lock held */
     }
 }
 
+static bool h_drop_final;
+
 int ble_gatts_notify_custom(uint16_t conn, uint16_t handle, struct os_mbuf *om) {
+    if (h_drop_final && om->len >= CHUNK_HEADER_BYTES && om->data[0] == CHUNK_MAGIC
+        && om->data[1] + 1 == om->data[2]) {
+        free(om->data);
+        free(om);
+        return 1;
+    }
     pthread_mutex_lock(&h_wire_lock);
     CHECK(conn == H_CONN && handle == h_tx_handle, "notified conn %u handle %u", (unsigned)conn, (unsigned)handle);
     CHECK(h_nwire < H_WIRE_MAX && om->len <= sizeof(h_wire[0].data), "wire full");
@@ -1816,6 +1836,141 @@ static void scenario_preferred_vm(void) {
 #undef H_PROVISION_BASE
 }
 
+#if CONFIG_MUSE_PHONE_TIME
+/* Drive app.c's commit and actual status sender. Keep radio reads pending
+ * until the test delivers a response, including after a handle is reused. */
+static atomic_uint s_setup_gen;
+static bool h_commit_ok, h_sweep_ok, h_setup_stopped;
+static int h_reads, h_read_rc, h_offsets, h_calendars;
+static uint16_t h_uuid;
+static ble_gatt_attr_fn *h_callback;
+static void *h_arg;
+static bool commit_setup(void) { return h_commit_ok; }
+bool config_mark_setup_complete(void) { return false; }
+bool link_pairing_commit_provisioning(uint32_t gen, bool (*commit)(void)) {
+    return link_pairing_provisioning_session_valid(gen) && commit();
+}
+static bool owner_data_restart_owed(void) { return true; }
+static bool owner_data_sweep_before_answer(void) { return h_sweep_ok; }
+static void stop_setup_ble(const char *reason) { h_setup_stopped = true; }
+#include "setup_commit.inc"
+
+int ble_gattc_read_by_uuid(uint16_t conn, uint16_t start, uint16_t end, const ble_uuid_t *uuid,
+                           ble_gatt_attr_fn *cb, void *arg) {
+    CHECK(conn == H_CONN && start == 1 && end == 0xffff, "wrong phone read");
+    size_t n = h_wire_mark();
+    CHECK(n && h_wire[n - 1].data[1] + 1 == h_wire[n - 1].data[2], "read before final success chunk");
+    h_uuid = ((const ble_uuid16_t *)uuid)->value;
+    h_callback = cb;
+    h_arg = arg;
+    h_reads++;
+    return h_read_rc;
+}
+
+void muse_clock_phone_offset(const uint8_t value[2]) { h_offsets++; }
+void muse_clock_phone_local(const uint8_t value[10]) { h_calendars++; }
+
+static void h_time_reply(int status, uint16_t length) {
+    struct ble_gatt_error err = { .status = status };
+    uint8_t data[10] = {0};
+    struct os_mbuf om = { .data = data, .len = length };
+    struct ble_gatt_attr attr = { .om = &om };
+    CHECK(h_callback && !h_callback(H_CONN, &err, length ? &attr : NULL, h_arg), "callback failed");
+}
+
+static void scenario_phone_time(void) {
+    enum {
+        COMMIT_FAIL, SWEEP_FAIL, NO_NOTIFY, FINAL_FAILED, QUEUE_FULL, SILENT, REFUSED, MALFORMED, NO_OFFSET, STALE,
+        DISCONNECT_AFTER_OFFSET,
+        CALENDAR_QUEUE_FULL, CALENDAR_SILENT, CALENDAR_REFUSED, CALENDAR_SHORT, CALENDAR_STALE, VALID
+    };
+    h_boot(false);
+    h_record_pad = 80;
+    for (int test = COMMIT_FAIL; test <= VALID; test++) {
+        h_mtu = test == FINAL_FAILED || test == VALID ? 64 : 185;
+        h_connect();
+        h_hello();
+        h_confirm();
+        h_send_encrypted("{\"action\":\"provision_v2\",\"ssid\":\"home\",\"password\":\"pw\","
+                         "\"access_token\":\"a\",\"refresh_token\":\"r\",\"token_type\":\"device\"}");
+        CHECK(h_provision_calls == test + 1 && !h_reads, "read before setup");
+        h_drain();
+        uint32_t generation = link_pairing_session_generation();
+        h_setup_stopped = false;
+        h_commit_ok = test != COMMIT_FAIL;
+        h_sweep_ok = test != SWEEP_FAIL;
+        h_read_rc = test == QUEUE_FULL ? 1 : 0;
+        if (test == NO_NOTIFY) {
+            struct ble_gap_event ev = { .type = BLE_GAP_EVENT_SUBSCRIBE };
+            ev.subscribe.conn_handle = H_CONN;
+            ev.subscribe.attr_handle = h_tx_handle;
+            ev.subscribe.cur_notify = 0;
+            h_gap(&ev);
+        }
+        size_t mark = h_wire_mark();
+        TickType_t before = xTaskGetTickCount();
+        h_drop_final = test == FINAL_FAILED;
+        bool ok = complete_setup_and_stop_ble("provision", generation);
+        h_drop_final = false;
+        size_t packets = h_wire_mark() - mark;
+        CHECK(xTaskGetTickCount() - before == packets * 50, "clock introduced a delay");
+        CHECK(ok == (test >= NO_NOTIFY) && h_setup_stopped == ok, "setup outcome changed");
+        if (!ok || test == NO_NOTIFY) {
+            CHECK(!h_reads && !packets, "read without notifying the phone of success");
+        } else if (test == FINAL_FAILED) {
+            CHECK(packets && !h_reads, "read after partial success record");
+            h_drain();
+        } else {
+            h_msg_t reply;
+            CHECK(h_reply(&reply) && reply.record && !strcmp(reply.text, "auth_ok"), "lost pairing status");
+            CHECK(h_reads == 1 && h_uuid == 0x2a0f, "missing offset request");
+            if (test == REFUSED) h_time_reply(BLE_HS_ATT_ERR(5), 0);
+            if (test == MALFORMED) {
+                h_time_reply(0, 1);
+                h_time_reply(BLE_HS_EDONE, 0);
+            }
+            if (test == STALE) {
+                h_disconnect();
+                h_connect();
+                h_time_reply(0, 2);
+                h_time_reply(BLE_HS_EDONE, 0);
+            }
+            if (test == NO_OFFSET) h_time_reply(BLE_HS_ATT_ERR(BLE_ATT_ERR_ATTR_NOT_FOUND), 0);
+            bool offset_received = test >= DISCONNECT_AFTER_OFFSET;
+            if (offset_received) {
+                h_time_reply(0, 2);
+                if (test == DISCONNECT_AFTER_OFFSET) {
+                    h_disconnect();
+                    h_connect();
+                }
+                h_read_rc = test == CALENDAR_QUEUE_FULL ? 1 : 0;
+                h_time_reply(BLE_HS_EDONE, 0);
+            }
+            bool try_calendar = test == MALFORMED || test == NO_OFFSET || test >= CALENDAR_QUEUE_FULL;
+            bool calendar_received = test == MALFORMED || test == NO_OFFSET || test == VALID;
+            CHECK(h_reads == (try_calendar ? 2 : 1), "unexpected follow up");
+            if (try_calendar) {
+                CHECK(h_uuid == 0x2a2b, "wrong calendar UUID");
+                if (test == CALENDAR_REFUSED) h_time_reply(BLE_HS_ATT_ERR(5), 0);
+                if (test == CALENDAR_SHORT) h_time_reply(0, 9);
+                if (test == CALENDAR_STALE) {
+                    h_disconnect();
+                    h_connect();
+                    h_time_reply(0, 10);
+                }
+                if (calendar_received) h_time_reply(0, 10);
+            }
+            CHECK(h_offsets == offset_received && h_calendars == calendar_received, "wrong time sample");
+            CHECK(h_reads == (try_calendar ? 2 : 1), "retried after calendar read");
+            CHECK(xTaskGetTickCount() - before == packets * 50, "read callback added a delay");
+            CHECK(!h_terminated && h_wire_mark() == mark + packets, "clock changed pairing");
+        }
+        h_reads = h_offsets = h_calendars = 0;
+        h_disconnect();
+    }
+}
+#endif
+
 #define H_RACE_STATUS "wifi_connecting"
 #define H_RACE_JSON "{\"networks\":[{\"ssid\":\"home\",\"rssi\":-40}]}"
 static uint32_t h_race_generation;
@@ -2025,6 +2180,9 @@ int main(int argc, char **argv) {
         { "stale_ask_vs_newer_drop", scenario_stale_ask_vs_newer_drop },
         { "sensitive_gate", scenario_sensitive_gate },
         { "preferred_vm", scenario_preferred_vm },
+#if CONFIG_MUSE_PHONE_TIME
+        { "phone_time", scenario_phone_time },
+#endif
         { "tx_order", scenario_tx_order },
         { "normal_identity", scenario_normal_identity },
         { "safe_random", scenario_safe_random },

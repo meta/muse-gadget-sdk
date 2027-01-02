@@ -183,7 +183,7 @@ static bool notify_payload(const uint8_t *data, size_t len) {
     return true;
 }
 """
-        harness += "static bool send_chunked_locked(const char *data, uint32_t record_generation) {"
+        harness += "static bool send_chunked_locked(const char *data, uint32_t record_generation, uint32_t clock_link) {"
         harness += body + "}\n"
         harness += r"""
 static void check(uint16_t mtu, size_t usable, size_t len) {
@@ -194,7 +194,7 @@ static void check(uint16_t mtu, size_t usable, size_t len) {
     for (size_t i = 0; i < len; i++) payload[i] = (char)('!' + i % 90);
     payload[len] = '\0';
     expected_chunks = usable ? (len ? (len + usable - 1) / usable : 1) : 0;
-    assert(send_chunked_locked(payload, 1) == (usable != 0));
+    assert(send_chunked_locked(payload, 1, 0) == (usable != 0));
     assert(sent_chunks == expected_chunks);
     assert(sent_bytes == (usable ? len : 0));
 }

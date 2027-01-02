@@ -26,6 +26,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
@@ -39,10 +42,28 @@ void muse_clock_set(int64_t unix_ms, bool has_offset, int16_t offset_min, bool h
 void muse_clock_forget_owner(void);
 /* The time now (INT64_MIN: never set since power-on), the offset and flags. */
 void muse_clock_get(int64_t *unix_ms, int16_t *offset_min, uint8_t *flags);
-/* Local time for a face: false until the phone has set it. */
+/* Local time for a face, from a local calendar or UTC with a known offset. */
 bool muse_clock_local(struct tm *out);
 /* A 24-hour clock (mg_clock_flag_24_hour). */
 bool muse_clock_24h(void);
+
+#if CONFIG_MUSE_PHONE_TIME
+/* Only the phone whose Link setup committed. Both reads are optional. */
+void muse_clock_phone_offset(const uint8_t value[2]);
+void muse_clock_phone_local(const uint8_t value[10]);
+void muse_clock_resume(bool paired);
+/* A setup that skips WiFi may keep running. Consume its sample from
+ * the app task while holding the same operation gate as setup. */
+bool muse_clock_phone_pending(void);
+void muse_clock_apply_phone(void);
+void muse_clock_network_time(int64_t utc_s, int64_t received_us);
+
+/* The Display page previews a change without setting the system clock.
+ * INT_MIN means no offset yet. Optional stored reports whether the current
+ * offset will survive power loss. Save while holding the Link setup gate. */
+bool muse_clock_preview(int64_t *utc_s, int *offset_min, bool *stored);
+bool muse_clock_save_offset(int minutes);
+#endif
 
 #ifdef __cplusplus
 }

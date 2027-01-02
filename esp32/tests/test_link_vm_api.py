@@ -83,6 +83,7 @@ class LinkVmApiAuthHarnessTest(unittest.TestCase):
                 "-DLINK_FAKE_CUSTOM_TASKS",
                 "-DLINK_FAKE_CUSTOM_RANDOM",
                 "-DLINK_FAKE_CUSTOM_TIMER",
+                "-DCONFIG_MUSE_PHONE_TIME=1",
                 "-Wall",
                 "-Wextra",
                 "-g",

@@ -6872,6 +6872,16 @@ static void gadget_clear_poll(void) {
         gadget_clear_run(atomic_load_explicit(&s_gadget_clear_gen, memory_order_relaxed));
     }
 }
+
+#if CONFIG_MUSE_PHONE_TIME
+// Token only setup can finish without a restart. Normal WiFi setup and
+// owner changes hold the gate through restart, leaving the sample for boot.
+static void phone_time_poll(void) {
+    if (!muse_clock_phone_pending() || !operation_gate_try()) return;
+    if (config_setup_complete() && config_is_provisioned()) muse_clock_apply_phone();
+    operation_gate_give();
+}
+#endif
 #endif
 
 // ---- VM transport status forwarding ----------------------------------------
@@ -7170,6 +7180,9 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
         mg_glue_setup_changed();
     }
     boot_finish_late(setup_complete);
+#if CONFIG_MUSE_PHONE_TIME
+    muse_clock_resume(setup_complete && have_key && config_is_provisioned());
+#endif
     s_setup_stage = setup_complete ? "done" : "idle";
     ui_set_ble("musegadgets");
     // Link's Wi-Fi setup paths stay out of this build (on_provision is token-only).
@@ -7236,6 +7249,9 @@ static void __attribute__((noreturn)) run_ble_standalone(void) {
     for (unsigned tick = 0;; tick++) {
         run_deferred_resets();
         gadget_clear_poll();
+#if CONFIG_MUSE_PHONE_TIME
+        phone_time_poll();
+#endif
         vTaskDelay(pdMS_TO_TICKS(1000));
         muse_bootguard_tick_reachable();   // stays reachable, not only becomes reachable
         mg_face_tick();   // the avatar face's worker, only while it has work (mg_face.h)
@@ -7711,6 +7727,9 @@ void app_run(void) {
         provisioned = false;
     }
     boot_finish_late(setup_complete);
+#if CONFIG_MUSE_PHONE_TIME
+    muse_clock_resume(setup_complete && provisioned);
+#endif
 
     // Restore endpoints only after saved setup has been validated or repaired.
     if (setup_complete && provisioned) {
@@ -7984,6 +8003,9 @@ void app_run(void) {
         run_deferred_resets();
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
         gadget_clear_poll();
+#if CONFIG_MUSE_PHONE_TIME
+        phone_time_poll();
+#endif
 #endif
 
         wifi_trial_tick();

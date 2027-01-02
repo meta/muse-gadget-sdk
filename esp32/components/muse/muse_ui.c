@@ -17,6 +17,7 @@
 #include "muse_theme_lvgl.h"
 #include "muse_ui.h"
 #include "muse_home.h"
+#include "muse_clock.h"
 #include "muse_swipe.h"
 #include "muse_mic_ring.h"
 #include "muse_touch.h"
@@ -159,7 +160,8 @@ static const char *TAG = "muse_ui";
 #define ART_BLANK_ROWS 3        /* Muse's art never reaches the grid's bottom rows */
 #define MINI_CELL_PX 2          /* Muse's grid cells over a reply that's read */
 #define ANSWER_MS 300           /* Muse making room for a reply, and back */
-#define SPEAKER_PX 64
+
+#define SPEAKER_PX (s_small || s_w >= 440 ? 64 : s_w >= 400 ? 56 : 48)
 #define SPEAKER_GROW_PX 8       /* how much the speaker button swells while held */
 #define SPEAKER_TOUCH_PX 12     /* past its circle, a fingertip still presses it */
 #define SPEAKER_HOLD_MS 400     /* LVGL's long press */
@@ -819,6 +821,9 @@ static void face_bg_visibility(void)
 static float s_level;
 static int s_shown_state = -1;
 static const char *s_shown_name;
+#if CONFIG_MUSE_PHONE_TIME
+static char s_face_time[16];
+#endif
 #if CONFIG_MUSE_GADGET_BLE_STANDALONE
 static const char *s_idle_name = "Open Muse app";   /* idle's label: set by the BLE client's state */
 #else
@@ -1805,7 +1810,7 @@ static void build_speaker(lv_obj_t *face, int x, int y)
     for (size_t i = 0; i < sizeof(EVENTS) / sizeof(EVENTS[0]); i++) {
         lv_obj_add_event_cb(s_speaker, on_speaker_event, EVENTS[i], NULL);
     }
-    s_speaker_icon = make_label(s_speaker, &lv_font_montserrat_28, COLOR_DIM);
+    s_speaker_icon = make_label(s_speaker, SPEAKER_PX < 64 ? &lv_font_montserrat_20 : &lv_font_montserrat_28, COLOR_DIM);
     lv_obj_center(s_speaker_icon);
     lv_obj_align(s_speaker, LV_ALIGN_CENTER, x, y);
     show_speaker(muse_settings_speaker_on());
@@ -3321,11 +3326,10 @@ static void build_screen(void)
 #endif
     lv_obj_align(s_name_lbl, LV_ALIGN_TOP_MID, 0, name_y);
     if (muse_board->rim_controls) {
-        /* Safe chord below the round panel's top, not the full 466 px width, and clear of the rim icons on the rows
-         * each line's text takes (the state's Montserrat 20 runs below its box). */
+        /* Each line needs its own font's full height, including descenders. */
         int line_h = lv_font_get_line_height(&lv_font_unscii_16);
         int text_h = lv_font_get_line_height(lv_obj_get_style_text_font(s_state_lbl, 0));
-        lv_obj_set_size(s_state_lbl, rim_line_w(280, 64, 64 + (text_h > line_h ? text_h : line_h) - 1), line_h);
+        lv_obj_set_size(s_state_lbl, rim_line_w(280, 64, 64 + text_h - 1), text_h);
         lv_obj_set_size(s_name_lbl, rim_line_w(280, 88, 88 + line_h - 1), line_h);
         lv_label_set_long_mode(s_state_lbl, LV_LABEL_LONG_MODE_DOTS);
         lv_label_set_long_mode(s_name_lbl, LV_LABEL_LONG_MODE_DOTS);
@@ -4562,6 +4566,21 @@ static void update_chrome(float now)
     /* The gadget's name, until it's paired. Emptied rather than hidden: the
      * read layout unhides it on the way out. */
     const char *shown = paired ? "" : b.name;
+#if CONFIG_MUSE_PHONE_TIME
+    /* The full home already draws a clock. On a classic face refresh the
+     * header only when the minute changes, leaving the setup name alone. */
+    char clock[16] = "";
+    struct tm local;
+    if (!s_home && paired && muse_link_token_stored() && muse_clock_local(&local)) {
+        bool full_day = muse_clock_24h() || (s_h < 200 && !s_tall);
+        strftime(clock, sizeof(clock), full_day ? "%H:%M" : "%I:%M %p", &local);
+        if (!full_day && clock[0] == '0') memmove(clock, clock + 1, strlen(clock));
+    }
+    if (strcmp(clock, s_face_time)) {
+        strlcpy(s_face_time, clock, sizeof(s_face_time));
+        s_shown_name = NULL;
+    }
+#endif
 #if CONFIG_MUSE_GADGET_BLE_LIVE_CALL
     if (muse_call_active()) shown = "";   /* the call's pill has its place */
 #endif
@@ -4857,6 +4876,14 @@ static void update_power(float now)
     } else {
         snprintf(buf, sizeof(buf), muse_lang_status("Battery %d%%"), p.battery_pct);
     }
+#if CONFIG_MUSE_PHONE_TIME
+    /* The shortest panels have no name row. Leave the power indicator
+     * intact and use the remaining space on the status line. */
+    if (s_small && !s_tall && s_h < 200 && s_face_time[0] && muse_state_mode(NULL) == MUSE_MODE_IDLE) {
+        if (buf[0]) strlcat(buf, " ", sizeof(buf));
+        strlcat(buf, s_face_time, sizeof(buf));
+    }
+#endif
     if (strcmp(buf, lv_label_get_text(s_power_lbl)) != 0) {
         lv_obj_set_style_text_font(s_power_lbl, muse_lang_label_font(buf, &lv_font_unscii_8), 0);
         lv_label_set_text(s_power_lbl, buf);
@@ -4954,7 +4981,51 @@ static void update_status(muse_mode_t mode, float now)
         const char *shown = server_text ? name : muse_lang_status(name);   /* the server's is translated already */
         /* The state in the UI font (Montserrat 20), the compact layout in its 8 px cell. */
         const lv_font_t *font = muse_lang_label_font(shown, s_small ? &lv_font_unscii_8 : &lv_font_montserrat_20);
+#if CONFIG_MUSE_PHONE_TIME
+        /* One line above the avatar. Calls, captions and server prompts
+         * keep their whole line. Leave room for the round speaker button. */
+        char timed[96];
+        int shift = 0;
+        if (mode == MUSE_MODE_IDLE && name == s_idle_name && !server_text && s_face_time[0]) {
+            int room = s_w - 12;
+            if (muse_board->rim_controls) room = lv_obj_get_style_width(s_state_lbl, 0);
+            else if (muse_board->round) room = s_w * 3 / 5;
+            int side = room / 2;
+            int speaker_x = 0;
+            if (!s_small && muse_board->round && s_speaker) {
+                speaker_x = lv_obj_get_style_x(s_speaker, 0);
+                int gap = abs(speaker_x) - (SPEAKER_PX + SPEAKER_GROW_PX) / 2 - 4;
+                if (gap < side) side = gap;
+                room = side + room / 2;
+            }
+            snprintf(timed, sizeof(timed), "%s  %s", s_face_time, shown);
+            lv_point_t sz;
+            lv_text_get_size(&sz, timed, font, s_small ? 1 : 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            if (sz.x > room && !s_small) {
+                font = muse_lang_label_font(shown, &lv_font_montserrat_16);
+                lv_text_get_size(&sz, timed, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            }
+            if (sz.x <= room) {
+                shown = timed;
+            } else if (name == MODE_NAMES[MUSE_MODE_IDLE]) {
+                shown = s_face_time;
+                lv_text_get_size(&sz, shown, font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+            }
+            if (speaker_x && sz.x <= room && sz.x / 2 > side) {
+                shift = (speaker_x < 0 ? 1 : -1) * (sz.x / 2 - side);
+            }
+        }
+        lv_obj_set_x(s_state_lbl, shift);
+#endif
         lv_obj_set_style_text_font(s_state_lbl, font, 0);
+        if (muse_board->rim_controls) {
+            int h = lv_font_get_line_height(font);
+            int y = LV_MAX(88, 64 + h);
+            int name_h = lv_font_get_line_height(lv_obj_get_style_text_font(s_name_lbl, 0));
+            lv_obj_set_size(s_state_lbl, rim_line_w(280, 64, 64 + h - 1), h);
+            lv_obj_set_y(s_name_lbl, y);
+            lv_obj_set_width(s_name_lbl, rim_line_w(280, y, y + name_h - 1));
+        }
         static bool s_label_cut;   /* sized for a server label: one line, cut with dots */
         if ((server_text || s_label_cut) && !muse_board->rim_controls) {
             /* The server's label can be long: one line inside the ring (the
@@ -5122,6 +5193,17 @@ static void update_status(muse_mode_t mode, float now)
     if (muse_board->round && !s_home && answer < 0) {
         if (mode == MUSE_MODE_IDLE && !shown[0] && presence != MUSE_PRESENCE_BUSY && !muse_voice_in_call()) {
             face_y += 16;
+        }
+        position_face |= face_y != s_to_y;
+    }
+#endif
+#if CONFIG_MUSE_PHONE_TIME
+    /* The normal pose reserves two caption lines and the meter. Reclaim
+     * that space only while the classic face has nothing below the avatar. */
+    if (!s_home && !s_small && answer < 0) {
+        if (mode == MUSE_MODE_IDLE && s_face_time[0] && !server_text && !shown[0] &&
+            presence != MUSE_PRESENCE_BUSY && !muse_voice_in_call()) {
+            face_y = s_h / 40;
         }
         position_face |= face_y != s_to_y;
     }
@@ -5885,6 +5967,9 @@ static void orient_speaker(void)
         }
     }
     lv_obj_align(s_speaker, LV_ALIGN_CENTER, x, y);
+#if CONFIG_MUSE_PHONE_TIME
+    s_shown_name = NULL;   /* the clock row may need to clear the opposite side now */
+#endif
     int top = read_top_under(y);
     if (top != s_read_top) {
         s_read_top = top;

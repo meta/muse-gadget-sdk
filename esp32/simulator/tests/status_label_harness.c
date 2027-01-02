@@ -21,6 +21,10 @@
 #include "sim_board.h"
 #include "sim_platform.h"
 #include "sim_services.h"
+#include "muse_home_ui.h"
+#undef MUSE_HOME_UI
+#define MUSE_HOME_UI 0
+#define CONFIG_MUSE_PHONE_TIME 1
 #include "../../components/muse/muse_ui.c"
 
 static muse_board_t test_board;
@@ -163,6 +167,58 @@ static void check_volume_caption_priority(void)
     assert(lv_obj_has_flag(s_caption_lbl, LV_OBJ_FLAG_HIDDEN));
 }
 
+static void check_idle_clock(void)
+{
+    sim_services_set_wifi(MUSE_WIFI_CONNECTED, "Home");
+    sim_services_set_paired(true);
+    sim_stubs_set_clock(11, 9, false);
+    update_chrome(20);
+    update_status(MUSE_MODE_IDLE, 20);
+    lv_obj_update_layout(s_state_lbl);
+    const char *row = lv_label_get_text(s_state_lbl);
+    assert(!strcmp(row, "11:09 AM  Ready"));
+    if (!s_small) assert(s_to_y >= 0);
+    assert(!lv_label_get_text(s_name_lbl)[0]);
+    int line_h = lv_font_get_line_height(lv_obj_get_style_text_font(s_state_lbl, 0));
+    assert(lv_obj_get_height(s_state_lbl) >= line_h);
+    assert(lv_obj_get_height(s_state_lbl) <= line_h + 1);
+    if (s_speaker) {
+        lv_area_t button, header;
+        lv_obj_get_coords(s_speaker, &button);
+        lv_obj_get_coords(s_state_lbl, &header);
+        assert(lv_obj_get_width(s_speaker) <= s_w / 6);
+        assert(header.x1 > button.x2 + SPEAKER_GROW_PX / 2 || header.y2 < button.y1 - SPEAKER_GROW_PX / 2);
+
+        /* Simulate the mirrored speaker placement used after rotation. */
+        lv_obj_align(s_speaker, LV_ALIGN_CENTER, -s_spk_x, s_spk_y);
+        sim_stubs_set_clock(11, 10, false);
+        update_chrome(21);
+        update_status(MUSE_MODE_IDLE, 21);
+        assert(!strcmp(lv_label_get_text(s_state_lbl), "11:10 AM  Ready"));
+        lv_obj_update_layout(s_state_lbl);
+        lv_obj_get_coords(s_speaker, &button);
+        lv_obj_get_coords(s_state_lbl, &header);
+        assert(button.x1 > header.x2 + SPEAKER_GROW_PX / 2);
+        lv_obj_align(s_speaker, LV_ALIGN_CENTER, s_spk_x, s_spk_y);
+    }
+    sim_stubs_set_clock(13, 10, true);
+    update_chrome(22);
+    update_status(MUSE_MODE_IDLE, 22);
+    assert(!strcmp(lv_label_get_text(s_state_lbl), "13:10  Ready"));
+    update_status(MUSE_MODE_LISTENING, 22);
+    assert(s_to_y == s_big_y);
+    assert(!strstr(lv_label_get_text(s_state_lbl), "13:10"));
+    muse_state_set_presence(MUSE_PRESENCE_APPROVAL, "Action needed");
+    update_status(MUSE_MODE_IDLE, 22);
+    assert(!strcmp(lv_label_get_text(s_state_lbl), "Action needed"));
+    assert(lv_obj_get_style_x(s_state_lbl, 0) == 0);
+    muse_state_set_presence(MUSE_PRESENCE_UNKNOWN, NULL);
+    sim_services_set_paired(false);
+    update_chrome(23);
+    update_status(MUSE_MODE_IDLE, 23);
+    assert(!strstr(lv_label_get_text(s_state_lbl), "13:10"));
+}
+
 int main(int argc, char **argv)
 {
     sim_time_reset();
@@ -170,13 +226,12 @@ int main(int argc, char **argv)
     lv_init();
     muse_state_init();
     test_board = *sim_board_get();
-    if (argc == 4) {
+    if (argc >= 4) {
         test_board.width = atoi(argv[1]);
         test_board.height = atoi(argv[2]);
         test_board.round = atoi(argv[3]) != 0;
     }
-    /* Without touch, a board draws the face with the state label, not the v1.0 home. */
-    test_board.touch = false;
+    test_board.touch = argc == 5;
     test_board.touch_talk = false;
     test_board.display_start = test_display_start;
     muse_board = &test_board;
@@ -224,5 +279,6 @@ int main(int argc, char **argv)
     check_approval_header("Vérification requise");
     check_approval_header("Approval needed");
     show_ready();
+    check_idle_clock();
     return 0;
 }

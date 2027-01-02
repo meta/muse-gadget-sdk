@@ -68,6 +68,9 @@
 #endif
 #include "helper_task.h"
 #include "muse_server_hosts.h"
+#if CONFIG_MUSE_PHONE_TIME
+#include "muse_clock.h"
+#endif
 
 static const char *TAG = "link.ble";
 
@@ -1078,9 +1081,49 @@ static bool plaintext_status_allowed(const char *status) {
            || strcmp(status, "error_pairing_decrypt") == 0;
 }
 
+#if CONFIG_MUSE_PHONE_TIME && !CONFIG_BT_NIMBLE_GATTC_AUTO_PAIR
+/* The WiFi build reboots shortly after auth_ok. Never wait for the phone,
+ * start a connection or request bonding. A reused connection handle alone
+ * does not identify the phone whose setup just committed. */
+#define LOCAL_TIME_INFO_UUID 0x2a0f
+#define CURRENT_TIME_UUID 0x2a2b
+
+static bool phone_time_value(uint16_t conn, const struct ble_gatt_error *error,
+                             struct ble_gatt_attr *attr, void *arg, uint8_t *value, uint16_t size) {
+    uint16_t copied;
+    return error && !error->status && attr && attr->om && OS_MBUF_PKTLEN(attr->om) == size
+        && conn == s_conn_handle && (uintptr_t)arg == ble_server_link()
+        && ble_hs_mbuf_to_flat(attr->om, value, size, &copied) == 0 && copied == size;
+}
+
+static int phone_local_read(uint16_t conn, const struct ble_gatt_error *error,
+                            struct ble_gatt_attr *attr, void *arg) {
+    uint8_t value[10];
+    if (phone_time_value(conn, error, attr, arg, value, sizeof(value))) {
+        muse_clock_phone_local(value);
+    }
+    return 0;
+}
+
+static int phone_offset_read(uint16_t conn, const struct ble_gatt_error *error,
+                             struct ble_gatt_attr *attr, void *arg) {
+    uint8_t value[2];
+    if (phone_time_value(conn, error, attr, arg, value, sizeof(value))) {
+        muse_clock_phone_offset(value);
+    }
+    /* Only one request in flight. Local Time Information is optional. */
+    if (error && (error->status == BLE_HS_EDONE || error->status == BLE_HS_ATT_ERR(BLE_ATT_ERR_ATTR_NOT_FOUND))
+        && (uintptr_t)arg == ble_server_link() && conn == s_conn_handle) {
+        (void)ble_gattc_read_by_uuid(conn, 1, 0xffff, BLE_UUID16_DECLARE(CURRENT_TIME_UUID), phone_local_read, arg);
+    }
+    return 0;
+}
+#endif
+
 // The TX lock covers counter allocation and all record chunks. The pairing
 // mutex is released by encryption before the staggered BLE transmission.
-static bool send_chunked_locked(const char *data, uint32_t record_generation) {
+static bool send_chunked_locked(const char *data, uint32_t record_generation, uint32_t clock_link) {
+    (void)clock_link;
     if (!data || s_shutting_down) return false;
     size_t total_len = strlen(data);
     size_t notify_max = s_mtu;
@@ -1111,6 +1154,14 @@ static bool send_chunked_locked(const char *data, uint32_t record_generation) {
         buf[2] = (uint8_t)total_chunks;
         memcpy(buf + CHUNK_HEADER_BYTES, data + off, flen);
         if (!notify_payload(buf, flen + CHUNK_HEADER_BYTES)) return false;
+#if CONFIG_MUSE_PHONE_TIME && !CONFIG_BT_NIMBLE_GATTC_AUTO_PAIR
+        /* Queue the optional read only after the entire success record is
+         * on its way, before the last stagger gives the phone time to leave. */
+        if (clock_link && i + 1 == total_chunks && clock_link == ble_server_link()) {
+            (void)ble_gattc_read_by_uuid(s_conn_handle, 1, 0xffff, BLE_UUID16_DECLARE(LOCAL_TIME_INFO_UUID),
+                                         phone_offset_read, (void *)(uintptr_t)clock_link);
+        }
+#endif
         vTaskDelay(pdMS_TO_TICKS(50));
     }
     return true;
@@ -1121,10 +1172,14 @@ static bool send_status(const char *status, const char *reason, uint32_t generat
     bool sent = false;
     xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
     uint32_t record_generation = 0;
+    uint32_t clock_link = 0;
+#if CONFIG_MUSE_PHONE_TIME && !CONFIG_BT_NIMBLE_GATTC_AUTO_PAIR
+    if (generation && !strcmp(status, "auth_ok")) clock_link = ble_server_link();
+#endif
     char *encrypted = link_pairing_encrypt_status(status, reason, generation, &record_generation);
     if (encrypted) {
         snprintf(s_last_status, sizeof(s_last_status), "encrypted_status");
-        sent = send_chunked_locked(encrypted, record_generation);
+        sent = send_chunked_locked(encrypted, record_generation, clock_link);
         cJSON_free(encrypted);
     } else if (generation != 0 || s_plaintext_status_blocked || !plaintext_status_allowed(status)) {
         ESP_LOGW(TAG, "plaintext status suppressed: %s", status);
@@ -1160,7 +1215,7 @@ bool ble_server_send_pairing_status_reason(const char *status, const char *reaso
 void ble_server_send_chunked(const char *data) {
     if (!s_tx_mutex || s_shutting_down) return;
     xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
-    (void)send_chunked_locked(data, 0);
+    (void)send_chunked_locked(data, 0, 0);
     xSemaphoreGive(s_tx_mutex);
 }
 
@@ -1169,7 +1224,7 @@ bool ble_server_send_encrypted_json(const char *json, uint32_t generation) {
     xSemaphoreTake(s_tx_mutex, portMAX_DELAY);
     uint32_t record_generation = 0;
     char *encrypted = link_pairing_encrypt_json(json, generation, &record_generation);
-    bool sent = encrypted && send_chunked_locked(encrypted, record_generation);
+    bool sent = encrypted && send_chunked_locked(encrypted, record_generation, 0);
     cJSON_free(encrypted);
     xSemaphoreGive(s_tx_mutex);
     return sent;

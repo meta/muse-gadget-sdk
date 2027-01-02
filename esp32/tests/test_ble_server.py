@@ -53,19 +53,26 @@ class BleServerTest(unittest.TestCase):
             path.touch()
         flags = sanitizer_flags()
         cls.binary = tmp / "ble-server"
-        compiled = subprocess.run([
+        command = [
             *shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-Wall", "-Wextra", "-Werror",
             "-Wno-unused-parameter", "-g", *flags,
             "-I", str(tmp), "-I", str(ROOT / "components/muse_restart/include"),
             "-I", str(ROOT / "components/network_proxy/include"), "-I", str(ROOT / "components/muse"),
             str(ROOT / "tests/ble_server_harness.c"), *cjson_source(cjson_dir()),
-            "-o", str(cls.binary), "-pthread", "-lm",
-        ], capture_output=True, text=True)
-        if compiled.returncode != 0:
-            raise AssertionError(compiled.stdout + compiled.stderr)
+            "-pthread", "-lm",
+        ]
+        app = (ROOT / "main/app.c").read_text()
+        start = app.index("static bool complete_setup_and_stop_ble(")
+        (tmp / "setup_commit.inc").write_text(app[start:app.index("\n}", start) + 2])
+        cls.clock_binary = tmp / "phone_time"
+        for binary, options in ((cls.binary, []), (cls.clock_binary, ["-DCONFIG_MUSE_PHONE_TIME=1"])):
+            compiled = subprocess.run([*command, *options, "-o", binary], capture_output=True, text=True)
+            if compiled.returncode != 0:
+                raise AssertionError(compiled.stdout + compiled.stderr)
 
     def scenario(self, name: str) -> None:
-        ran = subprocess.run([str(self.binary), name], capture_output=True, text=True, timeout=60,
+        binary = self.clock_binary if name == "phone_time" else self.binary
+        ran = subprocess.run([str(binary), name], capture_output=True, text=True, timeout=60,
                              env={**os.environ, "ASAN_OPTIONS": f"detect_leaks={LEAKS}:abort_on_error=1",
                                   "UBSAN_OPTIONS": "halt_on_error=1"})
         self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
@@ -139,6 +146,9 @@ class BleServerTest(unittest.TestCase):
 
     def test_provision_carries_the_networks_kind_as_the_app_names_it(self) -> None:
         self.scenario("provision_auth")
+
+    def test_phone_time_never_gates_or_delays_pairing(self) -> None:
+        self.scenario("phone_time")
 
     def test_no_setup_on_a_setup_marker_that_cant_be_read(self) -> None:
         self.scenario("unknown_marker")

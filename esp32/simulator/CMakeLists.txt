@@ -444,7 +444,12 @@ if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_simulator.py
     add_test(NAME muse_status_label COMMAND muse_status_label_test)
     add_test(NAME muse_status_label_round_240 COMMAND muse_status_label_test 240 240 1)
     add_test(NAME muse_status_label_320x240 COMMAND muse_status_label_test 320 240 0)
-    set_tests_properties(muse_status_label muse_status_label_round_240 muse_status_label_320x240 PROPERTIES
+    add_test(NAME muse_status_label_round_speaker COMMAND muse_status_label_test 360 360 1 touch)
+    add_test(NAME muse_status_label_stopwatch COMMAND muse_status_label_test 466 466 1 touch)
+    set_tests_properties(muse_status_label_stopwatch PROPERTIES
+        ENVIRONMENT "MUSE_SIM_BOARD=stopwatch;SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
+    set_tests_properties(muse_status_label muse_status_label_round_240 muse_status_label_320x240
+        muse_status_label_round_speaker PROPERTIES
         ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy;ASAN_OPTIONS=detect_leaks=0:halt_on_error=1" TIMEOUT 30)
     # A live call's captions: the page its reply comes in for the screen, and the caption under Muse after a reply.
     add_executable(muse_call_captions_test tests/call_caption_harness.c ${caption_sources})
