@@ -3,17 +3,19 @@ name: gadget-youtube-on-tvs
 description: >-
   Play one exact, user-confirmed YouTube video in the TV's own YouTube app through Muse
   Home Link: open the app, get the app's YouTube screen ID (read from the TV, with a
-  one-time TV code as backup) and send the video through YouTube's Lounge API. Covers
-  Samsung Tizen and LG webOS TVs, one-time setup, troubleshooting, and an LG deep-link
-  alternative that avoids the Lounge API. Not for Cast receivers, Roku or other brands,
-  and not for playlists or queue control.
+  one-time TV code as backup) and send the video through YouTube's Lounge API. Tested
+  on Samsung Tizen and LG webOS TVs; other TVs that run the YouTube app follow the same
+  flow through their own device skill, unverified. Covers one-time setup,
+  troubleshooting, and an LG deep-link alternative that avoids the Lounge API. Not for
+  playlists or queue control.
 ---
 
-# YouTube on Samsung and LG TVs
+# YouTube on TVs
 
-Use this skill when the user asks to play a specific YouTube video on a Samsung Tizen or
-LG webOS TV that current discovery has confirmed. It starts that one video in the TV's
-installed YouTube app. The flow is the same for every TV and has three parts:
+Use this skill when the user asks to play a specific YouTube video on a TV that runs the
+YouTube app and that current discovery has confirmed. It starts that one video in the
+TV's installed YouTube app. It was tested on a Samsung Tizen TV and an LG webOS TV. The
+flow is the same for every TV and has three parts:
 
 1. **Open the YouTube app.** This is the only brand-specific part.
 2. **Get the app's YouTube `screenId`.** Read it from the TV where the TV allows it. As a
@@ -28,11 +30,17 @@ now. In testing, a video sent while YouTube was not open on the TV did not play.
 | Samsung Tizen (tested TV) | REST app launch on port 8001 | Read from the TV each time | None |
 | LG webOS (tested TV) | Paired SSAP launch | TV code, once; the TV refuses the read | Pairing prompt, then the TV code |
 | Another model of either brand | As for its brand | Read if the TV allows it, otherwise the TV code | Unverified; check each step |
+| Another brand (untested) | That TV's own device skill, or the user opens YouTube with the remote | Read if the TV allows it, otherwise the TV code | Whatever its own skill needs, then the TV code if the read is refused |
 
 These are community-observed paths, not official integrations. For device identification,
-pairing, credentials and TLS trust, follow
-[Samsung Tizen TVs](../gadget-samsung-tizen-tvs/SKILL.md) or
-[LG webOS TVs](../gadget-lg-webos-tvs/SKILL.md). This skill adds only the YouTube steps.
+pairing, credentials and TLS trust, follow the TV's own device skill:
+[Samsung Tizen TVs](../gadget-samsung-tizen-tvs/SKILL.md),
+[LG webOS TVs](../gadget-lg-webos-tvs/SKILL.md), or the matching skill in the
+[catalog](../CATALOG.md) for another brand. This skill adds only the YouTube steps.
+
+Parts 2 and 3 talk to the YouTube app and to YouTube, not to the TV's own software, so
+they are written once for every TV. They were run on the two tested TVs only. On any
+other TV, tell the user before the first attempt that the path is unverified there.
 
 ## Identify the Device
 
@@ -71,6 +79,8 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
   reach `wss://<tv-ip>:3001` through Home Link's HTTP `CONNECT` proxy. On the tested set,
   port 3000 was open but did not serve a WebSocket.
 - Samsung: no pairing is needed for this flow.
+- Another brand: whatever its own device skill requires to read the foreground app and
+  launch an app.
 - Treat a `screenId`, a TV code and the Lounge token as credentials for the TV's YouTube
   session: keep them out of logs and command arguments, and do not repeat them in chat.
   A `screenId` read from the TV is read fresh each time and not stored. A `screenId`
@@ -89,7 +99,7 @@ a time. Say what the step is for and what the user will see on the TV.
 | --- | --- |
 | A TV that allows the YouTube status read (the tested Samsung) | None |
 | LG webOS | Pair Muse with the TV, then link the TV's YouTube app |
-| Any other TV whose YouTube status read returns `403` | Link the TV's YouTube app |
+| Any other TV whose YouTube status read returns `403`, or that has no DIAL entry in discovery | Link the TV's YouTube app |
 
 **Pair Muse with the TV (LG).** Needed when no client key is stored for this TV. Tell the
 user a connection prompt will appear on the TV and that they accept it with the remote.
@@ -175,6 +185,16 @@ a Lounge session still listed the TV and reported a queued video.
 4. Read `getForegroundAppInfo` again and confirm it now reports `youtube.leanback.v4`
    before going on.
 
+**Another brand (untested)**
+
+1. Use that TV's own device skill to read the foreground app and to launch YouTube,
+   resolving the YouTube app ID against the TV as that skill describes.
+2. If that skill cannot launch apps, or the TV has no skill, ask the user to open
+   YouTube with the remote.
+3. If the TV cannot report its foreground app, ask the user to confirm YouTube is on
+   screen before sending the video, and again afterwards.
+4. Do not launch YouTube over DIAL. See Limits.
+
 ## Get the Screen ID
 
 1. **Read it from the TV.** `GET <Application-URL>YouTube`, with the `Application-URL`
@@ -189,8 +209,11 @@ a Lounge session still listed the TV and reported a queued video.
    `screenId` stored for this TV, or do the link step in One-Time Setup if there is none.
    Once a TV has refused the read, do not keep trying it on later requests.
 
-The backup was tested on the LG only. On a Samsung that refuses the read, open the app
-as above and use the stored `screenId`; that combination was not tested.
+If discovery shows no DIAL entry for the TV, go straight to the backup.
+
+The backup was tested on the LG only. On a Samsung that refuses the read, or on another
+brand, open the app as above and use the stored `screenId`; those combinations were not
+tested.
 
 ## Send the Video
 
@@ -309,9 +332,12 @@ thing at a time. Do not resend a launch or the playback request while diagnosing
   use the TV code backup or report that the TV is not supported.
 - No playlists, queue editing, pause, seek, search on the TV, account or profile
   selection, age or content filtering, or power-on.
-- Other devices: use [Google Cast](../gadget-google-cast/SKILL.md) for Cast receivers and
-  [Roku TVs and players](../gadget-roku-tvs-and-players/SKILL.md) for Roku deep links.
-  Exact-video playback is not established here for Fire TV, Sony, VIZIO or Apple TV.
+- Only the Samsung and LG paths were run on a TV. For another brand the flow is
+  unverified end to end, and its app launch and foreground check depend on what that
+  TV's own device skill can do.
+- Prefer a TV's native route where one exists: [Google Cast](../gadget-google-cast/SKILL.md)
+  for Cast receivers. The [Roku skill](../gadget-roku-tvs-and-players/SKILL.md) documents
+  its own deep-link launch, which was not checked for YouTube.
 
 ## Sources
 

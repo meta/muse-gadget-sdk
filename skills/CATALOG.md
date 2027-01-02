@@ -46,7 +46,7 @@ Use the matching device skill for model compatibility, setup, safety and support
 - [Sonos speakers](gadget-sonos-speakers/SKILL.md) — playback, volume and grouping.
 - [Sony Bravia TVs](gadget-sony-bravia-tvs/SKILL.md) — local REST control of power, volume, inputs and apps with Pre-Shared Key authentication.
 - [VIZIO D40f-G9](gadget-vizio-d40f-g9/SKILL.md) — SmartCast management; Cast when advertised.
-- [YouTube on Samsung and LG TVs](gadget-youtube-on-tvs/SKILL.md) — play one exact, verified video in the TV's YouTube app; builds on the Samsung Tizen and LG webOS skills.
+- [YouTube on TVs](gadget-youtube-on-tvs/SKILL.md) — play one exact, verified video in the TV's YouTube app; tested on Samsung Tizen and LG webOS, unverified on other TVs that run the YouTube app.
 
 ## Printers and appliances
 
