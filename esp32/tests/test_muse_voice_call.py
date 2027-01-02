@@ -1096,7 +1096,7 @@ class VoicePeCallLoop(unittest.TestCase):
         # 2 s hands-free limit.
         ww = ROOT / 'components/muse_wakeword'
         cls.wake_binary = Path(cls.tmp.name) / 'voice_pe_wake'
-        build([[*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
+        cls.wake_cmd = [*CC, '-std=gnu11', *SANITIZE, *WARN, *JSON_WARN, '-Wno-unused-function', '-Wno-unused-parameter',
                 '-Wno-unused-variable', '-DCONFIG_MUSE_WAKEWORD_ENABLE=1',
                 '-DCONFIG_MUSE_WAKEWORD_START_TIMEOUT_MS=2500', '-DCONFIG_MUSE_WAKEWORD_END_SILENCE_MS=700',
                 '-DCONFIG_MUSE_WAKEWORD_MAX_CAPTURE_MS=2000', '-DCONFIG_HOMEHUB_WAKE_SPEECH_RMS=512',
@@ -1104,7 +1104,8 @@ class VoicePeCallLoop(unittest.TestCase):
                 '-I', str(FAKES / 'voice_pe'), '-I', str(FAKES / 'wake'), '-I', str(FAKES), '-I', str(JSON_SRC),
                 '-I', str(TESTS), '-I', str(ROOT / 'main'), '-I', str(MUSE), '-I', str(ww / 'include'),
                 str(TESTS / 'voice_pe_call_harness.c'), str(ROOT / 'main/wake_word.c'), str(ww / 'muse_wakeword_core.c'),
-                str(MUSE / 'muse_voice_call_core.c'), *cjson_source(JSON_SRC), '-lm', '-o', str(cls.wake_binary)]])
+                str(MUSE / 'muse_voice_call_core.c'), *cjson_source(JSON_SRC), '-lm']
+        build([[*cls.wake_cmd, '-o', str(cls.wake_binary)]])
 
     def run_case(self, case, binary=None):
         result = subprocess.run([str(binary or self.binary), str(case)], capture_output=True, text=True, env=ENV)
@@ -1134,6 +1135,15 @@ class VoicePeCallLoop(unittest.TestCase):
 
     def test_the_ring_shows_listening_only_while_it_listens(self):
         self.run_case(25, self.wake_binary)
+
+    def test_saved_preference_overrides_wake_default(self):
+        for board in ('VOICE_PE', 'RESPEAKER_LITE'):
+            for default in (0, 1):
+                with self.subTest(board=board, default=default):
+                    exe = Path(self.tmp.name) / f'{board}_{default}'
+                    build([[*self.wake_cmd, f'-DCONFIG_HOMEHUB_VOICE_BOARD_{board}=1',
+                            f'-DCONFIG_MUSE_WAKEWORD_DEFAULT_ON={default}', '-o', str(exe)]])
+                    self.run_case(38, exe)
 
     def test_wake_off_that_isnt_saved_says_so_and_status_reads_the_saved_setting(self):
         out = self.run_case(26, self.wake_binary)

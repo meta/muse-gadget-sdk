@@ -34,6 +34,9 @@ While listening is on, the microphone and codecs stay powered: a board
 on battery doesn't rest them when its screen sleeps, so battery life is
 much shorter with the wake word on.
 
+On Voice PE and reSpeaker Lite, `MUSE_WAKEWORD_DEFAULT_ON` can enable listening
+when no preference is saved. Read the [upgrade notes](../../README.md) first.
+
 ## Cost
 
 Measured on a SenseCAP Watcher (ESP32-S3, 240 MHz) running the full

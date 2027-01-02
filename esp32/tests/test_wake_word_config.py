@@ -184,7 +184,7 @@ int main(void) {
         # The full UI's own key (components/muse/muse_settings.c): off unless set.
         reader = c_function(glue, "bool muse_settings_wakeword_on(void)")
         self.assertIn("nvs_open(MUSE_SETTINGS_NS, NVS_READONLY", reader)
-        self.assertIn("nvs_get_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, &on) != ESP_OK) on = 0", reader)
+        self.assertIn("err = nvs_get_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, &on)", reader)
         writer = c_function(glue, "static bool store_wakeword(bool on)")
         self.assertIn("nvs_set_u8(h, MUSE_SETTINGS_KEY_WAKEWORD, 1) : nvs_erase_key(h, MUSE_SETTINGS_KEY_WAKEWORD)", writer)
         self.assertIn("(void)store_wakeword(on);", c_function(glue, "void muse_settings_set_wakeword_on(bool on)"))

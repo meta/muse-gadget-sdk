@@ -538,6 +538,13 @@ See [reply option selection](docs/reply-option-selection.md) for supported
 prompts, USB diagnostics, validation, and the current server limitation on
 synchronizing selected-button state with the phone.
 
+On Voice PE and reSpeaker Lite with `CONFIG_MUSE_WAKEWORD_ENABLE=y`,
+`CONFIG_MUSE_WAKEWORD_DEFAULT_ON=y` starts local detection after pairing
+when there is no saved choice. Explicit off persists through restarts.
+An owner reset clears the choice. Older firmware erased the preference
+on disable, so installing a default-on build can enable listening on
+upgrade. A false wake can send microphone audio to Muse.
+
 To start a voice note by saying "Hey Muse" instead of holding the talk
 button, build a board that has PSRAM and the LVGL UI (not e-paper) with
 `MUSE_WAKEWORD=1 tools/muse/board.sh build|flash <board>`; it has run on

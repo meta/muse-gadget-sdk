@@ -39,8 +39,8 @@ menu "Muse wake word"
             talk button. This only compiles the feature in: listening also
             needs the opt-in on the device itself (Settings > Sound, the
             quick menu, or "wake.on" over serial, which the web flasher's
-            Device settings sends), so flashing this firmware never starts
-            listening on its own. On the full UI no board overlay enables
+            Device settings sends) unless a personal build opts into
+            MUSE_WAKEWORD_DEFAULT_ON. On the full UI no board overlay enables
             it; the screenless reSpeaker XVF3800, Satellite1 and ESP32-S3
             N16R8 + INMP441 profiles compile it in, still off until that
             opt-in. On Link voice boards it isn't offered with the
@@ -112,6 +112,18 @@ menu "Muse wake word"
         config MUSE_WAKEWORD_VAD_ENERGY
             bool "Energy (audio level, no model)"
     endchoice
+
+    config MUSE_WAKEWORD_DEFAULT_ON
+        bool "Start listening after setup when no preference is saved"
+        depends on MUSE_WAKEWORD_ENABLE && !MUSE_ENABLED
+        depends on HOMEHUB_VOICE_BOARD_VOICE_PE || HOMEHUB_VOICE_BOARD_RESPEAKER_LITE
+        default n
+        help
+            For personal builds. Once paired and unmuted, the device listens
+            locally by default. A false wake can send audio to Muse. A saved
+            off choice overrides this setting until owner data is erased.
+            Older firmware erased the preference on disable, so upgrading
+            with this option can also enable listening on existing devices.
 
     config MUSE_WAKEWORD_START_TIMEOUT_MS
         int "No speech after a wake cancels the turn (ms)"

@@ -609,6 +609,20 @@ int main(int argc, char **argv)
     assert(argc == 2);
     s_events = xQueueCreate(8, sizeof(voice_evt_t));
     int which = atoi(argv[1]);
+#if CONFIG_MUSE_WAKEWORD_ENABLE && defined(CONFIG_MUSE_WAKEWORD_DEFAULT_ON)
+    if (which == 38) {
+        atomic_store(&s_ready, true);
+        assert(wake_word_init());
+        assert(wake_word_enabled() == CONFIG_MUSE_WAKEWORD_DEFAULT_ON);
+        s_nvs_fails = true;
+        assert(!muse_settings_wakeword_on());
+        s_nvs_fails = false;
+        assert(wake_word_console("wake.off") && s_nvs_ww == 0);
+        assert(!muse_settings_wakeword_on());
+        assert(wake_word_console("wake.on") && muse_settings_wakeword_on());
+        return 0;
+    }
+#endif
     reset();
     if (which == 0) {
         /* The switch goes on during the 5th capture: that chunk and every one after stay put. */

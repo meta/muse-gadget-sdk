@@ -22,7 +22,8 @@
 // provides that header's opt-in API (muse_wakeword_set_enabled and friends)
 // and muse_settings.h's wake word setting.
 //
-// The rules are the full UI's:
+// Personal Voice PE and reSpeaker Lite builds can select a default for a
+// missing choice. Otherwise:
 // - Listening is off until someone at the device turns it on: "wake.on" on
 //   the USB console (the web flasher's Device settings sends it). The choice
 //   is the full UI's own setting (NVS "muse"/"ww_on", default off), kept
