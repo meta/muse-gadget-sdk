@@ -13,7 +13,8 @@
 # limitations under the License.
 
 # Seeed reSpeaker Lite with XIAO ESP32-S3: 8 MB flash, 8 MB octal PSRAM.
-# Load after sdkconfig.defaults. Experimental, requires XMOS 16 kHz I2S firmware.
+# Load after sdkconfig.defaults. Experimental, defaults to XMOS 16 kHz I2S.
+# For Seeed's 48 kHz I2S firmware set CONFIG_RESPEAKER_LITE_I2S_48K=y.
 # Pin sources: https://github.com/respeaker/reSpeaker_Lite (doc/images/pinout.png,
 # xiao_esp32s3_arduino_examples/xiao_i2c_control_volume) and
 # https://wiki.seeedstudio.com/respeaker_record_and_play/

@@ -18,7 +18,7 @@
 /* Experimental Seeed reSpeaker Lite port.
  * Hardware reference: https://github.com/respeaker/reSpeaker_Lite
  * I2S reference: https://wiki.seeedstudio.com/respeaker_record_and_play/
- * Requires the vendor's 16 kHz I2S XMOS firmware, 32-bit stereo slots.
+ * Requires the vendor's 16 or 48 kHz I2S XMOS firmware, 32-bit stereo slots.
  * XMOS supplies the clocks and initializes the AIC3204 itself.
  */
 #include "voice_board.h"
@@ -32,12 +32,18 @@
 #include "freertos/task.h"
 
 #define CHUNK 320
+#if CONFIG_RESPEAKER_LITE_I2S_48K
+#define DECIMATION 3
+#else
+#define DECIMATION 1
+#endif
+#define BUS_RATE (16000 * DECIMATION)
 static const char *TAG = "link.respeaker";
 static i2c_master_bus_handle_t s_bus;
 static i2c_master_dev_handle_t s_xmos, s_codec;
 static SemaphoreHandle_t s_lock;
 static i2s_chan_handle_t s_rx, s_tx;
-static int32_t s_raw[CHUNK * 2];
+static int32_t s_raw[CHUNK * DECIMATION * 2];
 static bool s_mic_on;
 
 static esp_err_t xmos_read(uint8_t resource, uint8_t command, uint8_t *out, size_t len) {
@@ -106,10 +112,21 @@ size_t voice_board_mic_read(int16_t *pcm, size_t frames, int *peak) {
     if (!s_mic_on) return 0;
     if (frames > CHUNK) frames = CHUNK;
     size_t bytes = 0;
-    if (i2s_channel_read(s_rx, s_raw, frames * 2 * sizeof(int32_t), &bytes, 500) != ESP_OK) return 0;
-    size_t count = bytes / (2 * sizeof(int32_t));
+    const size_t requested = frames * DECIMATION * 2 * sizeof(int32_t);
+    // Complete a short transfer before averaging so a group cannot straddle calls.
+    while (bytes < requested) {
+        size_t got = 0;
+        if (i2s_channel_read(s_rx, (uint8_t *)s_raw + bytes, requested - bytes, &got, 500) != ESP_OK ||
+            !got || got > requested - bytes) return 0;
+        bytes += got;
+        if (DECIMATION == 1) break;
+    }
+    size_t count = bytes / (DECIMATION * 2 * sizeof(int32_t));
     for (size_t i = 0; i < count; i++) {
-        pcm[i] = (int16_t)(s_raw[2 * i] >> 16);
+        // Keep the left speech channel and average each group at the bus rate.
+        int64_t sum = 0;
+        for (size_t j = 0; j < DECIMATION; j++) sum += s_raw[2 * (i * DECIMATION + j)];
+        pcm[i] = (int16_t)((sum / DECIMATION) >> 16);
         int magnitude = pcm[i] < 0 ? -(int)pcm[i] : pcm[i];
         if (magnitude > *peak) *peak = magnitude;
     }
@@ -117,9 +134,18 @@ size_t voice_board_mic_read(int16_t *pcm, size_t frames, int *peak) {
 }
 
 esp_err_t voice_board_speaker_write(const int32_t *frames, size_t count) {
+    if (!s_tx) return ESP_ERR_INVALID_STATE;
+#if CONFIG_RESPEAKER_LITE_I2S_48K
+    // Player and XMOS already agree on 48 kHz stereo.
+    if (!count) return ESP_OK;
+    size_t len = count * 2 * sizeof(int32_t);
+    size_t written = 0;
+    esp_err_t err = i2s_channel_write(s_tx, frames, len, &written, 1000);
+    if (err != ESP_OK) return err;
+    return written == len ? ESP_OK : ESP_ERR_TIMEOUT;
+#else
     // Existing player produces 48 kHz. Average each three stereo frames to
     // the vendor's 16 kHz bus; player chunks are always a multiple of three.
-    if (!s_tx) return ESP_ERR_INVALID_STATE;
     if (count % 3) return ESP_ERR_INVALID_SIZE;
     // Keep the player's 3 KB task stack free for I2S and logging.
     int32_t out[32 * 2];
@@ -140,6 +166,7 @@ esp_err_t voice_board_speaker_write(const int32_t *frames, size_t count) {
         count -= 3 * n;
     }
     return ESP_OK;
+#endif
 }
 
 esp_err_t voice_board_init(void) {
@@ -169,18 +196,19 @@ esp_err_t voice_board_init(void) {
     uint8_t version[3];
     err = xmos_read(0xf0, 0x58, version, 3);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG, "XMOS not answering (%s): requires Seeed 16 kHz I2S firmware", esp_err_to_name(err));
+        ESP_LOGE(TAG, "XMOS not answering (%s): requires Seeed I2S firmware", esp_err_to_name(err));
         return err;
     }
-    ESP_LOGI(TAG, "XMOS firmware %u.%u.%u; expected 16 kHz I2S variant",
-             version[0], version[1], version[2]);
+    ESP_LOGI(TAG, "XMOS firmware %u.%u.%u; expected %d Hz I2S variant",
+             version[0], version[1], version[2], BUS_RATE);
     i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_SLAVE);
     chan.dma_desc_num = 6;
-    chan.dma_frame_num = CHUNK;
+    // Six 10 ms buffers at 48 kHz. Preserve the 16 kHz configuration.
+    chan.dma_frame_num = DECIMATION == 3 ? 480 : CHUNK;
     chan.auto_clear = true;
     err = i2s_new_channel(&chan, &s_tx, &s_rx);
     i2s_std_config_t cfg = {
-        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(16000),
+        .clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(BUS_RATE),
         .slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO),
         .gpio_cfg = {.mclk = I2S_GPIO_UNUSED, .bclk = 8, .ws = 7, .dout = 43, .din = 44},
     };

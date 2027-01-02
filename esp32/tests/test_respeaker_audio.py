@@ -85,6 +85,11 @@ HARNESS = r'''
 #include "fake.h"
 #include <string.h>
 #include "voice_board.h"
+#if CONFIG_RESPEAKER_LITE_I2S_48K
+#define RATIO 3
+#else
+#define RATIO 1
+#endif
 static int locked, command, muted, read_error, status_error;
 static int rx, tx, codec, xmos, bus, lock;
 static int8_t gains[2];
@@ -128,22 +133,34 @@ esp_err_t i2c_master_receive(void *h, uint8_t *data, size_t n, int timeout) {
     command = 0; return read_error;
 }
 esp_err_t i2s_new_channel(const i2s_chan_config_t *cfg, void **out, void **in) {
-    (void)cfg; *out = &tx; *in = &rx; return 0;
+    assert(cfg->dma_desc_num == 6 && cfg->dma_frame_num == (RATIO == 3 ? 480 : 320));
+    *out = &tx; *in = &rx; return 0;
 }
 esp_err_t i2s_channel_init_std_mode(void *h, const i2s_std_config_t *cfg) {
-    assert(h == &rx || h == &tx); assert(cfg->clk_cfg == 16000); return 0;
+    assert(h == &rx || h == &tx); assert(cfg->clk_cfg == 16000 * RATIO); return 0;
 }
 esp_err_t i2s_channel_enable(void *h) { assert(h == &rx || h == &tx); return 0; }
 esp_err_t i2s_channel_disable(void *h) { assert(h == &rx); return 0; }
+static int partial;
 esp_err_t i2s_channel_read(void *h, void *out, size_t n, size_t *got, int timeout) {
-    (void)timeout; assert(h == &rx && n <= 320 * 8);
+    (void)timeout; assert(h == &rx && n <= 320 * 8 * RATIO);
+    if (partial) {
+        assert(n == (partial == 1 ? 24 : 16));
+        *got = partial++ == 1 ? 8 : 16;
+        memset(out, 0, *got);
+        ((int32_t *)out)[0] = 3 << 16;
+        return ESP_OK;
+    }
     int32_t *pcm = out;
     const int32_t left[] = {INT32_C(0x7fff1234), INT32_MIN, INT32_C(0x0001ffff), -1};
-    for (size_t i = 0; i < n / 8; i++) { pcm[2*i] = left[i % 4]; pcm[2*i+1] = INT32_MAX; }
+    for (size_t i = 0; i < n / 8; i++) { pcm[2*i] = left[(i / RATIO) % 4]; pcm[2*i+1] = INT32_MAX; }
+    if (RATIO == 3 && n >= 15 * 8) {
+        pcm[24] = 0; pcm[26] = 3 << 16; pcm[28] = 6 << 16;
+    }
     *got = n; return 0;
 }
 esp_err_t i2s_channel_write(void *h, const void *pcm, size_t n, size_t *got, int timeout) {
-    (void)timeout; assert(h == &tx && n <= 32 * 8);
+    (void)timeout; assert(h == &tx && n <= (RATIO == 3 ? 99 : 32) * 8);
     assert(written_samples + n / 4 <= 256);
     memcpy(written_pcm + written_samples, pcm, n); written_samples += n / 4;
     write_calls++; *got = short_write ? n - 4 : n; return write_error;
@@ -162,18 +179,31 @@ int main(int argc, char **argv) {
         assert(voice_board_mic_start() == ESP_OK);
         assert(voice_board_mic_read(pcm, 324, &peak) == 320 && peak == 32768);
         assert(pcm[0] == 32767 && pcm[1] == -32768 && pcm[2] == 1 && pcm[3] == -1);
+        if (RATIO == 3) assert(pcm[4] == 3);
         for (int i = 320; i < 324; i++) assert(pcm[i] == 42);
+        if (RATIO == 3) {
+            partial = 1;
+            assert(voice_board_mic_read(pcm, 1, &peak) == 1 && partial == 3 && pcm[0] == 2);
+        }
         voice_board_mic_stop(); assert(voice_board_mic_read(pcm, 4, &peak) == 0);
     } else if (!strcmp(argv[1], "speaker")) {
         int32_t pcm[99 * 2];
         for (int i = 0; i < 99; i++) { pcm[2*i] = INT32_MAX; pcm[2*i+1] = INT32_MIN; }
         assert(voice_board_speaker_write(pcm, 99) == ESP_OK);
+#if CONFIG_RESPEAKER_LITE_I2S_48K
+        assert(write_calls == 1 && written_samples == 198);
+        assert(!memcmp(pcm, written_pcm, sizeof(pcm)));
+        written_samples = 0;
+        assert(voice_board_speaker_write(pcm, 2) == ESP_OK && written_samples == 4);
+        int32_t mixed[] = {0, -3, 3, -6, 6, -9};
+#else
         assert(write_calls == 2 && written_samples == 66);
         for (int i = 0; i < 33; i++) { assert(written_pcm[2*i] == INT32_MAX); assert(written_pcm[2*i+1] == INT32_MIN); }
         int32_t mixed[] = {0, -3, 3, -6, 6, -9}; written_samples = 0;
         assert(voice_board_speaker_write(mixed, 3) == ESP_OK);
         assert(written_pcm[0] == 3 && written_pcm[1] == -6);
         assert(voice_board_speaker_write(mixed, 2) == ESP_ERR_INVALID_SIZE);
+#endif
         short_write = true; assert(voice_board_speaker_write(mixed, 3) == ESP_ERR_TIMEOUT);
         short_write = false; write_error = ESP_ERR_INVALID_STATE;
         assert(voice_board_speaker_write(mixed, 3) == ESP_ERR_INVALID_STATE);
@@ -188,6 +218,8 @@ int main(int argc, char **argv) {
 
 
 class RespeakerAudioTests(unittest.TestCase):
+    rate48 = False
+
     @classmethod
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory()
@@ -203,6 +235,7 @@ class RespeakerAudioTests(unittest.TestCase):
         (tmp / "test.c").write_text(HARNESS)
         cls.exe = tmp / "test"
         result = subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
+            *(["-DCONFIG_RESPEAKER_LITE_I2S_48K=1"] if cls.rate48 else []),
             "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(tmp),
             "-I", str(ROOT / "main"), str(ROOT / "main/voice_board_respeaker_lite.c"),
             str(tmp / "test.c"), "-o", str(cls.exe)
@@ -225,3 +258,7 @@ class RespeakerAudioTests(unittest.TestCase):
 
     def test_volume_limits(self):
         self.run_scenario("volume")
+
+
+class Respeaker48kAudioTests(RespeakerAudioTests):
+    rate48 = True

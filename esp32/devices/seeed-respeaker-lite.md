@@ -18,17 +18,26 @@ limitations under the License.
 
 This profile adds an RGB status LED and push-to-talk voice notes. Hold the
 XIAO BOOT button, speak, then release; replies appear as text in the Muse app.
-It uses the XMOS-processed microphone channel over 16 kHz I2S.
+It uses the XMOS-processed microphone channel over 16 or 48 kHz I2S.
 
 ## Before flashing
 
 Use the reSpeaker Lite with an attached XIAO ESP32-S3, 8 MB flash and 8 MB
 octal PSRAM. Attach the XIAO's external antenna and use 2.4 GHz Wi-Fi.
 
-The XMOS must run Seeed's **16 kHz I2S firmware v1.0.9**. The USB audio and
-48 kHz I2S images do not match this profile. If needed, install the I2S image
-through the larger board's USB port using [Seeed's firmware instructions](https://wiki.seeedstudio.com/reSpeaker_usb_v3/).
-The ESP32 flash command below does not update XMOS.
+Use Seeed's I2S image on the XMOS. The default is still **16 kHz I2S
+v1.0.9**. For the **48 kHz I2S** variant (USB name `ReSpeaker Lite(48K)`),
+set `CONFIG_RESPEAKER_LITE_I2S_48K=y` in the board overlay before a fresh
+build. If a previous build exists, check the generated sdkconfig because
+saved choices take precedence over defaults. The [vendor firmware list](https://github.com/respeaker/reSpeaker_Lite)
+includes both rates under the same version numbers.
+
+The XMOS supplies the clock. A mismatched rate affects pitch and duration.
+At 48 kHz the driver averages three consecutive left-channel samples for
+each 16 kHz mic sample and forwards stereo playback unchanged. USB-only
+audio firmware is unsupported. Flashing the XIAO leaves the XMOS untouched.
+See [Seeed's instructions](https://wiki.seeedstudio.com/reSpeaker_usb_v3/)
+if you need to change the XMOS image.
 
 Hardware references: [Seeed guide](https://wiki.seeedstudio.com/xiao_respeaker/),
 [pinout, I2C examples and XMOS images](https://github.com/respeaker/reSpeaker_Lite),
@@ -64,7 +73,8 @@ BOOT is the tiny button to the right of USB-C, marked **B**; **R** is RESET.
   XIAO BOOT has its setup role: a five-second hold forgets pairing and Wi-Fi.
 - The larger board's Usr button is not handled by this profile.
 - XMOS initializes the codec and owns amplifier/headphone routing. The
-  speaker path converts the player's 48 kHz stereo stream to 16 kHz.
+  speaker path converts 48 kHz stereo to 16 kHz on the default image and
+  passes it through unchanged on the 48 kHz image.
 
 Tested on hardware with XMOS 1.0.9: boot, 8 MB PSRAM, microphone samples,
 physical pairing confirmation, Wi-Fi, Muse connection, push-to-talk and

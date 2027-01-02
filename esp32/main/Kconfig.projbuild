@@ -1070,6 +1070,14 @@ menu "ESP32 Device SDK"
             lower value in their overlay; too high and every wake is
             dropped as "no speech followed".
 
+    config RESPEAKER_LITE_I2S_48K
+        bool "Seeed reSpeaker Lite: 48 kHz XMOS I2S firmware"
+        depends on HOMEHUB_VOICE_BOARD_RESPEAKER_LITE
+        default n
+        help
+            Enable only for Seeed's 48 kHz I2S firmware. The XMOS supplies
+            the clocks. The 16 and 48 kHz variants share version numbers.
+
     config SATELLITE1_MIC_SLOT_RIGHT
         bool "Satellite1: read the microphone from the right I2S slot"
         depends on HOMEHUB_VOICE_BOARD_SATELLITE1

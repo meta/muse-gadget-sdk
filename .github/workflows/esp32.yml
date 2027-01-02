@@ -241,6 +241,9 @@ jobs:
           - board: seeed-respeaker-lite
             target: esp32s3
             overlays: ";devices/sdkconfig.seeed-respeaker-lite"
+          - board: seeed-respeaker-lite-48k
+            target: esp32s3
+            overlays: ";devices/sdkconfig.seeed-respeaker-lite;devices/sdkconfig.seeed-respeaker-lite-48k"
           - board: seeed-respeaker-xvf3800
             target: esp32s3
             overlays: ";devices/sdkconfig.seeed-respeaker-xvf3800"
