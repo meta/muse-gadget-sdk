@@ -791,6 +791,12 @@ final class GadgetLink extends VideoLink {
                 done = finishProof(TokenProof.Outcome.RECOVERY, -1);   /* trust nothing from it, with or without a key, and run no proof */
                 proven = false;
             }
+            synchronized (lock) {
+                streaming = false;
+                frameQ.clear();
+                cur = null;
+                queuedBytes = 0;
+            }
             if (done) {
                 proofReport();
             }
