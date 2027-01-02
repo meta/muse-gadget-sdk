@@ -103,6 +103,47 @@ def test_status_and_reply_updates_preserve_draft_and_transcript(display):
     assert display.entries[1] == ('r', 'Muse: Corrected')
 
 
+def test_streaming_keeps_scrollback_still_until_paging_to_bottom(display):
+    for i in range(20):
+        display.user(str(i))
+    display.screen.keys.extend([curses.KEY_PPAGE, '\n'])
+    asyncio.run(display.readline(65536))
+    assert display.screen.rows[0] == 'User: 8'
+    display.reply(Reply('r', text='one'), '')
+    assert display.screen.rows[0] == 'User: 8'
+    display.reply(Reply('r', text='one\ntwo\nthree'), '')
+    assert display.screen.rows[0] == 'User: 8'
+    display.screen.size = (6, 40)
+    display.draw()
+    after_resize = display.screen.rows[0]
+    display.reply(Reply('r', text='one\ntwo\nthree\nfour'), '')
+    assert display.screen.rows[0] == after_resize
+    display.screen.keys.extend([curses.KEY_NPAGE] * 4 + ['\n'])
+    asyncio.run(display.readline(65536))
+    display.reply(Reply('r', text='one\ntwo\nthree\nfour'), '')
+    assert display.scroll == 0
+    assert display.screen.rows[3].strip() == 'four'
+
+
+def test_scrolled_reply_retains_its_continuation_row(display):
+    display.reply(Reply('r', text='\n'.join(map(str, range(15)))), '')
+    display.scroll = 3
+    display.dirty = True
+    display.draw()
+    assert display.screen.rows[0].strip() == '6'
+    display.reply(Reply('r', text='\n'.join(map(str, range(18)))), '')
+    assert display.screen.rows[0].strip() == '6'
+
+
+def test_scrollback_survives_eviction_of_an_older_entry(display):
+    display.entries.extend((None, 'User: ' + str(i)) for i in range(512))
+    display.scroll = 6
+    display.draw()
+    assert display.screen.rows[0] == 'User: 500'
+    display.reply(Reply('new', text='more'), '')
+    assert display.screen.rows[0] == 'User: 500'
+
+
 def test_scrolling_resize_and_bounded_transcript(display):
     for i in range(520):
         display.user(str(i))
