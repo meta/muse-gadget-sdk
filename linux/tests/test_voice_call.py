@@ -558,6 +558,31 @@ def test_wav_read_checks_declared_length(tmp_path, missing):
         assert asyncio.run(read()) == [FRAME_BYTES, 6]
 
 
+@pytest.mark.parametrize("size", [1, FRAME_BYTES + 1])
+@pytest.mark.parametrize("padded", [False, True])
+def test_wav_read_rejects_partial_declared_sample(tmp_path, size, padded):
+    source = tmp_path / "partial.wav"
+    output = tmp_path / "out.wav"
+    fmt = struct.pack("<4sIHHIIHH", b"fmt ", 16, 1, 1, 24000, 48000, 2, 16)
+    # PCM16 requires complete two-byte samples. A RIFF alignment pad
+    # after an odd data chunk is not part of the sample data.
+    riff_body = (b"WAVE" + fmt + struct.pack("<4sI", b"data", size)
+                 + bytes(size) + (b"\0" if padded else b""))
+    source.write_bytes(struct.pack("<4sI", b"RIFF", len(riff_body)) + riff_body)
+    output.write_bytes(b"existing output")
+
+    async def read():
+        audio = WavAudio(source, output)
+        try:
+            return [frame async for frame in audio.frames()]
+        finally:
+            audio.close()
+
+    with pytest.raises(ValueError, match="truncated input WAV"):
+        asyncio.run(read())
+    assert output.read_bytes() == b"existing output"
+
+
 @pytest.mark.parametrize("placeholder", [0xFFFFFFFF, 0x7FFFFFFF])
 @pytest.mark.parametrize("payload_bytes", [0, FRAME_BYTES, FRAME_BYTES + 6, FRAME_BYTES + 1])
 def test_wav_read_unknown_length(tmp_path, placeholder, payload_bytes):

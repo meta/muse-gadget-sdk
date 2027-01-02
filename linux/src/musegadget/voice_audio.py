@@ -74,7 +74,12 @@ class WavAudio:
             if (self._input.getnchannels(), self._input.getsampwidth(),
                     self._input.getframerate(), self._input.getcomptype()) != (1, 2, SAMPLE_RATE, "NONE"):
                 raise ValueError("input WAV must be uncompressed PCM16LE mono 24 kHz")
-            self._unknown_length = header.finish() in (0xFFFFFFFF, 0x7FFFFFFF)
+            data_size = header.finish()
+            self._unknown_length = data_size in (0xFFFFFFFF, 0x7FFFFFFF)
+            if not self._unknown_length and data_size % 2:
+                # wave.getnframes() rounds down; it cannot report an
+                # incomplete final PCM16 sample in the declared data size.
+                raise ValueError("truncated input WAV")
             self._output = self._files.enter_context(wave.open(str(output_path), "wb"))
             self._output.setparams((1, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
         except BaseException:
