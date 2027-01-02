@@ -42,41 +42,43 @@ static void open_options(lv_event_t *e)
     muse_state_poke();
 }
 
-/* A tap on the dimmed area outside the panel folds the picker to its Options control, for the question shown
- * when the finger went down: a question that came up since keeps its picker open at the lift. */
-static uint32_t s_outside_press_generation;
-static void outside_touch(lv_event_t *e)
-{
-    if (lv_event_get_target(e) != s_overlay) return;
-    if (lv_event_get_code(e) == LV_EVENT_PRESSED) {
-        s_outside_press_generation = s_view->generation;
-        return;
-    }
-    if (s_view->generation != s_outside_press_generation) return;
-    s_expanded = false;
-    muse_state_poke();
-}
-
-static void select_option(lv_event_t *e)
+/* Own the gesture inside the picker. A right swipe folds this question
+ * back to Options only at lift. Leave vertical drags to the scrolling list
+ * and never turn a drag, or a lift over a replacement question, into a vote. */
+static uint32_t s_press_generation;
+static void picker_touch(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
-    if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING && code != LV_EVENT_CLICKED) return;
+    if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING && code != LV_EVENT_RELEASED &&
+        code != LV_EVENT_CLICKED) return;
     lv_indev_t *input = lv_event_get_indev(e);
     if (code == LV_EVENT_PRESSED) {
+        s_press_generation = s_view->generation;
         s_dragged = false;
         if (input) lv_indev_get_point(input, &s_press_point);
         return;
     }
-    if (code == LV_EVENT_PRESSING && input) {
+    if (!s_expanded || s_press_generation != s_view->generation) return;
+    if (input && (code == LV_EVENT_PRESSING || code == LV_EVENT_RELEASED)) {
         lv_point_t point;
         lv_indev_get_point(input, &point);
         int dx = point.x - s_press_point.x, dy = point.y - s_press_point.y;
         if (dx * dx + dy * dy > 100) s_dragged = true;
+        if (code == LV_EVENT_RELEASED && dx >= 48 && dx * 2 >= 3 * (dy < 0 ? -dy : dy) &&
+            !lv_indev_get_scroll_obj(input)) {
+            s_expanded = false;
+            muse_state_poke();
+        }
         return;
     }
-    /* A list that fits has no scroll object to consume a drag. Still require
-     * a stationary tap, rather than selecting its row on release. */
     if (code != LV_EVENT_CLICKED || s_dragged) return;
+    lv_obj_t *target = lv_event_get_current_target(e);
+    if (target == s_panel) return;
+    if (target == s_overlay) {
+        s_expanded = false;
+        muse_state_poke();
+        return;
+    }
     int index = (int)(intptr_t)lv_event_get_user_data(e);
     if (muse_options_request(s_view->generation, index)) s_expanded = false;
     muse_state_poke();
@@ -127,8 +129,7 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
     muse_theme_set_style_bg_color(s_overlay, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(s_overlay, LV_OPA_70, 0);
     lv_obj_add_flag(s_overlay, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
-    lv_obj_add_event_cb(s_overlay, outside_touch, LV_EVENT_PRESSED, NULL);
-    lv_obj_add_event_cb(s_overlay, outside_touch, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(s_overlay, picker_touch, LV_EVENT_ALL, NULL);
     lv_obj_remove_flag(s_overlay, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_GESTURE_BUBBLE);
     s_panel = lv_obj_create(s_overlay);
     int panel_w = width * 78 / 100, panel_h = height * 72 / 100;
@@ -145,6 +146,7 @@ void muse_options_ui_start(int width, int height, bool round, const lv_font_t *f
     }
     lv_obj_set_size(s_panel, panel_w, panel_h);
     lv_obj_center(s_panel);
+    lv_obj_add_event_cb(s_panel, picker_touch, LV_EVENT_ALL, NULL);
     muse_theme_set_style_bg_color(s_panel, lv_color_hex(0x1a1530), 0);
     lv_obj_set_style_border_width(s_panel, 1, 0);
     muse_theme_set_style_border_color(s_panel, lv_color_hex(0x8c6ed4), 0);
@@ -185,7 +187,7 @@ void muse_options_ui_tick(bool available)
 #endif
                 muse_theme_set_style_bg_color(button, lv_color_hex(i == s_view->selected ? 0x67508e : 0x302642), 0);
                 label(button, s_view->labels[i]);
-                lv_obj_add_event_cb(button, select_option, LV_EVENT_ALL, (void *)(intptr_t)i);
+                lv_obj_add_event_cb(button, picker_touch, LV_EVENT_ALL, (void *)(intptr_t)i);
                 if (s_view->status != MUSE_OPTIONS_READY) lv_obj_add_state(button, LV_STATE_DISABLED);
             }
             const char *status = s_view->detail;

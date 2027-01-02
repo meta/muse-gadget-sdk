@@ -112,7 +112,7 @@ int main(int argc, char **argv)
     lv_obj_t *answer=find(lv_layer_top(),"Pasta"); assert(answer);
     lv_obj_t *panel=lv_obj_get_parent(lv_obj_get_parent(answer));
     assert_panel_inside(panel);
-    /* Only the scrim dismisses; touches inside the question/list stay inside. */
+    /* A tap on the scrim still folds the picker. */
     touch(s_w/2,32,true); touch(s_w/2,32,false); frame();
     assert(lv_obj_has_flag(lv_obj_get_parent(panel),LV_OBJ_FLAG_HIDDEN));
     assert(!lv_obj_has_flag(reopen,LV_OBJ_FLAG_HIDDEN));
@@ -130,6 +130,24 @@ int main(int argc, char **argv)
     assert(muse_options_snapshot(&current) && !strcmp(current.message_id,q.message_id));
     answer=find(lv_layer_top(),"Pasta"); assert(answer);
     panel=lv_obj_get_parent(lv_obj_get_parent(answer));
+    /* Start over an answer. Left and short drags never vote or dismiss.
+     * Right folds on release and Options reopens the same question. */
+    lv_obj_scroll_to_view(answer,LV_ANIM_OFF);
+    lv_obj_update_layout(lv_layer_top());
+    lv_area_t row; lv_obj_get_coords(lv_obj_get_parent(answer),&row);
+    int x=(row.x1+row.x2)/2, y=(row.y1+row.y2)/2;
+    touch(x,y,true); touch(x-52,y,true); touch(x-52,y,false); frame();
+    assert(muse_options_ui_open() && !muse_options_pending());
+    touch(x,y,true); touch(x+28,y,true); touch(x+28,y,false); frame();
+    assert(muse_options_ui_open() && !muse_options_pending());
+    touch(x,y,true); touch(x+52,y,true); frame();
+    assert(muse_options_ui_open() && !muse_options_pending());
+    touch(x+52,y,false); frame();
+    assert(!muse_options_ui_open() && !muse_options_pending());
+    assert(!lv_obj_has_flag(reopen,LV_OBJ_FLAG_HIDDEN));
+    tap(reopen);
+    assert(muse_options_ui_open() && !muse_options_pending());
+    assert(muse_options_snapshot(&current) && !strcmp(current.message_id,q.message_id));
     /* The whole picker owns vertical scrolling, never the face's tile navigation. */
     touch(s_w/2,s_h/2,true); touch(s_w/2,s_h/2-60,true); touch(s_w/2,s_h/2-60,false);
     assert(!muse_options_pending() && lv_obj_get_scroll_x(s_tv) == lv_obj_get_x(s_face));
