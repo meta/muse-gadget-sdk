@@ -79,8 +79,8 @@ Read and follow the Home Link networking and safety rules in `~/docs/devices/hom
   reach `wss://<tv-ip>:3001` through Home Link's HTTP `CONNECT` proxy. On the tested set,
   port 3000 was open but did not serve a WebSocket.
 - Samsung: no pairing is needed for this flow.
-- Another brand: whatever its own device skill requires to read the foreground app and
-  launch an app.
+- Another brand: whatever its own device skill requires to launch an app and, where it
+  can, to read the foreground app.
 - Treat a `screenId`, a TV code and the Lounge token as credentials for the TV's YouTube
   session: keep them out of logs and command arguments, and do not repeat them in chat.
   A `screenId` read from the TV is read fresh each time and not stored. A `screenId`
@@ -147,8 +147,11 @@ YouTube with the remote since then. The order is always:
 3. Ask the TV again and confirm YouTube is in the foreground. If it is not, stop and tell
    the user. Do not send the video.
 
-Only the TV can answer this. YouTube's side cannot: with the tested LG showing live TV,
-a Lounge session still listed the TV and reported a queued video.
+Only the TV, or a person looking at it, can answer this. YouTube's side cannot: with the
+tested LG showing live TV, a Lounge session still listed the TV and reported a queued
+video. Ask the user instead of the TV only when the TV's own device skill has no
+reliable foreground-app read (see "Another brand" below). Samsung and LG report it, so
+always ask the TV there.
 
 **Samsung Tizen**
 
@@ -191,8 +194,10 @@ a Lounge session still listed the TV and reported a queued video.
    resolving the YouTube app ID against the TV as that skill describes.
 2. If that skill cannot launch apps, or the TV has no skill, ask the user to open
    YouTube with the remote.
-3. If the TV cannot report its foreground app, ask the user to confirm YouTube is on
-   screen before sending the video, and again afterwards.
+3. If that skill has no reliable foreground-app read, ask the user whether YouTube is
+   open on the TV: their answer takes the place of the TV's in steps 1 and 3 above.
+   Send the video only after a clear yes, and ask again afterwards (see "Verify the
+   Result").
 4. Do not launch YouTube over DIAL. See Limits.
 
 ## Get the Screen ID
@@ -218,8 +223,10 @@ tested.
 ## Send the Video
 
 Send nothing here until the TV itself has just reported YouTube in the foreground
-("Open the YouTube App"). In one run through Home Link the video was sent while the TV
-was on live TV, and it did not play.
+("Open the YouTube App"). The one exception is a TV whose device skill has no reliable
+foreground-app read: there, the user's clear yes just now that YouTube is open on the TV
+takes its place. Never use it on Samsung or LG. In one run through Home Link the video
+was sent while the TV was on live TV, and it did not play.
 
 Every request here is a `POST` with headers `Origin: https://www.youtube.com/` and
 `Content-Type: application/x-www-form-urlencoded`, and its fields form-encoded in the body.
@@ -287,7 +294,8 @@ API used. It needs only the LG pairing, but it can stop at YouTube's profile scr
   was seen in testing, so this confirms the queue, not the picture. A queued video was
   also reported while the TV was showing live TV.
 - Ask the TV again which app is in the foreground. If it is not YouTube, the video is
-  not on screen whatever the queue says: see Troubleshooting.
+  not on screen whatever the queue says: see Troubleshooting. On a TV with no reliable
+  foreground-app read, the user's answer to the next check stands in for this one.
 - Ask the user to confirm the title on screen before reporting success, and report
   the verified title and channel, not just the ID.
 - After any uncertain response, read state and ask the user. Do not repeat the playback
@@ -307,7 +315,7 @@ thing at a time. Do not resend a launch or the playback request while diagnosing
 | `get_screen` returns `404` | Code mistyped, already used or expired | Ask the user to open "Link with TV code" again and read the code now showing |
 | The status read works and says `running`, but has no `screenId` | App still starting | Keep polling for up to 60 seconds after the launch. Do not launch again |
 | Token and session requests return `200` but no `LOUNGE_SCREEN` device is listed | The `screenId` is not this TV's: a made-up one behaved this way, and a stored one may have gone stale | Redo the link step in One-Time Setup. This recovery was not tested on a TV |
-| The queue names the video but the TV reports another foreground app | The video was sent while YouTube was not open | Open the app as in "Open the YouTube App", confirm it is in the foreground, then send the video once more and ask the user what is on screen |
+| The queue names the video but another app is in the foreground | YouTube was not open when the video was sent, or the video played and someone has since switched apps | Tell the user what the TV shows and that the video is not on screen. Do not reopen YouTube or send the video again: play it again only when the user asks, as a new play request starting at "Open the YouTube App" |
 | The playback request gets no response | Unknown outcome | Do not resend. Open a new session, read the queue and ask the user what is on screen |
 | The queue names the video, YouTube is in the foreground, but the user says it is not playing | YouTube is waiting on a screen of its own, such as the profile screen | Ask the user what the TV shows. In testing a video sent this way played through the profile screen; if it does not, ask them to pick a profile |
 | The LG deep-link alternative stops at the profile screen | Expected on that route | Ask the user to pick a profile, or link the TV and use the main flow next time |
