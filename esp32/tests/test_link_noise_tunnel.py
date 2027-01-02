@@ -28,6 +28,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class LinkNoiseTunnelTest(unittest.TestCase):
+    def test_dma_reserve_board_scope(self):
+        # Preserve the tunnel burst margin and other boards' defaults.
+        for adv, tunnel, reserve in ((0, 0, 16), (0, 1, 16),
+                                     (1, 0, 12), (1, 1, 16)):
+            with self.subTest(adv=adv, tunnel=tunnel):
+                result = subprocess.run(
+                    [*shlex.split(os.environ.get("CC", "cc")), "-std=c11", "-fsyntax-only",
+                     "-I", str(ROOT / "main"),
+                     f"-DCONFIG_MUSE_BOARD_M5STACK_CARDPUTER_ADV={adv}",
+                     f"-DCONFIG_HOMEHUB_TUNNEL={tunnel}", "-x", "c", "-"],
+                    input='#include <stdbool.h>\n#include "noise_tunnel_internal.h"\n'
+                          f'_Static_assert(NOISE_TX_DMA_RESERVE_BYTES == {reserve} * 1024, "DMA reserve");\n',
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def run_harness(self, case):
         cache = ROOT / ".cache" / "tunnel-throughput"
         cache.mkdir(parents=True, exist_ok=True)
