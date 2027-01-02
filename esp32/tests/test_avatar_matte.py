@@ -52,6 +52,9 @@ int main(void) {
  pixels[6*16+6]=0;pixels[6*16+5]=(28u<<11)|(57u<<5)|28u;
  assert(muse_avatar_white_mask(pixels,16,16,alpha,queue,256,&stats) && stats.applied);
  assert(alpha[6*16+5]==24 && alpha[6*16+6]==255 && stats.softened==1);
+ uint8_t expected[256];memcpy(expected,alpha,256);muse_avatar_matte_stats_t check;
+ assert(muse_avatar_white_mask(pixels,16,16,alpha,NULL,0,&check));
+ assert(check.applied && check.removed==stats.removed && check.softened==stats.softened && !memcmp(expected,alpha,256));
  muse_avatar_matte_decontaminate(pixels,alpha,256);assert(pixels[6*16+5]==0);
  uint16_t *one=calloc(128*128,2),*two=calloc(128*128,2),*strip=calloc(128*7,2);assert(one && two && strip);
  for(unsigned i=0;i<256;i++) {pixels[i]=(uint16_t)(i*251u);alpha[i]=(uint8_t)(i*17u);}
@@ -152,7 +155,14 @@ int main(void) {
  publish(fresh());assert(muse_avatar_image_alpha(held)[6*16+6]==255);muse_avatar_release(held);publish(NULL);assert(!live && !objects);
  fail_object=true;assert(!fresh() && !live && !objects);
  for(unsigned failure=1;failure<=3;failure++) {
-  fail_at=calls+1+failure;image=fresh();assert(image && image->matte_pending && !image->alpha && image->view.data.pixels==image->raw_pixels);
+  fail_at=calls+1+failure;image=fresh();
+  if(failure==2) {
+   assert(image && !image->matte_pending && image->alpha && image->alpha[0]==0 && image->alpha[6*16+6]==255);
+   assert(image->view.data.pixels!=image->raw_pixels && image->raw_pixels[0]==0xffff);
+   publish(image);held=muse_avatar_acquire();assert(held);publish(NULL);muse_avatar_release(held);
+   fail_at=0;assert(!live && !objects);continue;
+  }
+  assert(image && image->matte_pending && !image->alpha && image->view.data.pixels==image->raw_pixels);
   image->pixel_key_valid=true;memset(image->pixel_key,0x23,32);publish(image);fail_at=0;
   assert(retry_matte(atomic_load(&s_generation)) && s_image->alpha && !s_image->matte_pending);
   assert(s_image->pixel_key_valid && s_image->pixel_key[0]==0x23 && s_image->raw_pixels[0]==0xffff);
@@ -160,7 +170,12 @@ int main(void) {
  }
  for(unsigned failure=1;failure<=3;failure++) {
   fail_at=calls+2;image=fresh();assert(image && image->matte_pending);publish(image);
-  fail_at=calls+failure;assert(!retry_matte(atomic_load(&s_generation)) && s_image==image && image->matte_pending);
+  fail_at=calls+failure;
+  if(failure==2) {
+   assert(retry_matte(atomic_load(&s_generation)) && s_image->alpha && !s_image->matte_pending);
+   fail_at=0;publish(NULL);assert(!live && !objects);continue;
+  }
+  assert(!retry_matte(atomic_load(&s_generation)) && s_image==image && image->matte_pending);
   fail_at=0;assert(retry_matte(atomic_load(&s_generation)));publish(NULL);assert(!live && !objects);
  }
  fail_at=calls+2;image=fresh();assert(image && image->matte_pending);publish(image);fail_at=0;

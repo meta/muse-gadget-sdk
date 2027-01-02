@@ -14,6 +14,8 @@ typedef struct {
 /* Conservative, opt-in uniform-white matting. Never a global white color key.
  * RGB565 is immutable while the A8 mask is computed. Work is bounded to 466x466.
  * Callers own an N-byte mask and N-entry uint32 queue, normally in PSRAM.
+ * If the queue allocation fails, pass NULL and zero entries for a slower
+ * in-place fill with identical mask and statistics.
  * Rejected/blank backgrounds produce an all-opaque mask. No allocation or I/O. */
 bool muse_avatar_white_candidate(const uint16_t *pixels,int width,int height);
 bool muse_avatar_white_mask(const uint16_t *pixels,int width,int height,

@@ -408,7 +408,7 @@ static image_t *new_image(uint16_t *pixels, int w, int h, uint32_t content_epoch
 #if CONFIG_MUSE_AVATAR_WHITE_MATTE
 /* Matte an image not published yet: its A8 mask, then the decontaminated copy it shows. The flood fill's
  * queue goes before that copy is made, so the most it holds beside the raw still is the mask and the
- * queue (7 bytes a pixel), not all three. No room: false, and it stays unmatted (matte_pending). */
+ * queue (7 bytes a pixel), not all three. Without the queue, fill in place. No room: false, and it stays unmatted (matte_pending). */
 static bool matte_image(image_t *image) {
     const uint16_t *raw = image->raw_pixels;
     int w = image->view.data.width, h = image->view.data.height;
@@ -418,7 +418,7 @@ static bool matte_image(image_t *image) {
     muse_avatar_matte_stats_t stats;
     uint8_t *alpha = muse_webp_malloc(count);
     uint32_t *queue = alpha ? muse_webp_malloc(count * sizeof(*queue)) : NULL;
-    bool masked = queue && muse_avatar_white_mask(raw, w, h, alpha, queue, count, &stats);
+    bool masked = alpha && muse_avatar_white_mask(raw, w, h, alpha, queue, queue ? count : 0, &stats);
     muse_webp_free(queue);
     uint16_t *display = masked && stats.applied ? muse_webp_malloc(count * 2) : NULL;
     if (!masked || (stats.applied && !display)) { muse_webp_free(alpha); image->matte_pending = true; return false; }

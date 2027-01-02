@@ -43,26 +43,64 @@ static unsigned neighbors(size_t i,int w,int h,size_t out[4]) {
     if(y+1<(size_t)h)out[n++]=i+w;
     return n;
 }
+/* When the 4-byte-per-pixel queue does not fit, the A8 buffer can hold the
+ * flood-fill stack. 255 is unseen, 0..3 are directions to the parent, 4
+ * marks the root. Finished pixels stay 0, as on the queued path. */
+static size_t in_place_fill(const uint16_t *p,int w,int h,uint8_t *a) {
+    size_t tail=0;
+    const int step[5]={-1,1,-w,w,0};
+    for(int start=0;start<w*h;start++) {
+        if(start>=w && start<w*(h-1) && start%w && start%w!=w-1)continue;
+        if(a[start]!=255 || !white(p[start]))continue;
+        int i=start;
+        a[i]=4;
+        for(;;) {
+            int dir=0;
+            for(;dir<4;dir++) {
+                int j=i+step[dir];
+                if(j<0 || j>=w*h || (dir==0 && i%w==0) || (dir==1 && i%w==w-1))continue;
+                if(a[j]==255 && white(p[j])) {
+                    a[j]=(uint8_t)(dir^1);
+                    i=j;
+                    break;
+                }
+            }
+            if(dir<4)continue;
+            unsigned back=a[i];
+            a[i]=0;
+            tail++;
+            if(back==4)break;
+            i+=step[back];
+        }
+    }
+    return tail;
+}
 bool muse_avatar_white_mask(const uint16_t *p,int w,int h,uint8_t *a,
                             uint32_t *queue,size_t capacity,muse_avatar_matte_stats_t *stats) {
     if(stats)*stats=(muse_avatar_matte_stats_t){0};
-    if(!p || !a || !queue || !dimensions(w,h))return false;
+    if(!p || !a || !dimensions(w,h))return false;
     size_t count=(size_t)w*h;
-    if(capacity<count)return false;
+    if(queue ? capacity<count : capacity!=0)return false;
     memset(a,255,count);
     if(!muse_avatar_white_candidate(p,w,h))return true;
-    size_t head=0,tail=0;
-    for(int x=0;x<w;x++) {
-        enqueue(p,a,queue,&tail,(size_t)x);
-        if(h>1)enqueue(p,a,queue,&tail,count-w+x);
-    }
-    for(int y=1;y<h-1;y++) {
-        enqueue(p,a,queue,&tail,(size_t)y*w);
-        if(w>1)enqueue(p,a,queue,&tail,(size_t)y*w+w-1);
-    }
-    while(head<tail) {
-        size_t adjacent[4],i=queue[head++];unsigned n=neighbors(i,w,h,adjacent);
-        for(unsigned j=0;j<n;j++)enqueue(p,a,queue,&tail,adjacent[j]);
+    size_t tail;
+    if (!queue) {
+        tail=in_place_fill(p,w,h,a);
+    } else {
+        size_t head=0;
+        tail=0;
+        for(int x=0;x<w;x++) {
+            enqueue(p,a,queue,&tail,(size_t)x);
+            if(h>1)enqueue(p,a,queue,&tail,count-w+x);
+        }
+        for(int y=1;y<h-1;y++) {
+            enqueue(p,a,queue,&tail,(size_t)y*w);
+            if(w>1)enqueue(p,a,queue,&tail,(size_t)y*w+w-1);
+        }
+        while(head<tail) {
+            size_t adjacent[4],i=queue[head++];unsigned n=neighbors(i,w,h,adjacent);
+            for(unsigned j=0;j<n;j++)enqueue(p,a,queue,&tail,adjacent[j]);
+        }
     }
     /* A blank white image is not a safely identified foreground. */
     if(tail==count) {memset(a,255,count);return true;}
