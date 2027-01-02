@@ -241,7 +241,11 @@ class AnOwnerChangesCleanupSurvivesACut(unittest.TestCase):
         self.assertIn("owner_data_sweep_at_restart();", fn(APP, "static void restart_after_setup_reset(void) {"))
         then = APP[APP.index('ESP_LOGI(TAG, "paired; restarting to connect without BLE");'):]
         self.assertTrue(then.startswith('ESP_LOGI(TAG, "paired; restarting to connect without BLE");\n'
+                                        '#if CONFIG_MUSE_PHONE_TIME\n'
+                                        '    wait_for_pairing_restart();\n'
+                                        '#else\n'
                                         '    vTaskDelay(pdMS_TO_TICKS(2000));  // let auth_ok reach the phone\n'
+                                        '#endif\n'
                                         '    restart_after_setup_reset();'))
         self.assertLess(then.index("    return;"), then.index("done:"))
         # SAFE mode finishes an owner change's late part before a setup there can take the gadget.

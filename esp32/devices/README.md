@@ -202,9 +202,11 @@ a USB power-up then stays dark until a key, an unplug or the 2 h limit.
 With `CONFIG_MUSE_PHONE_TIME` enabled, the gadget tries to read the phone's
 Bluetooth Current Time Service after successful Link setup. Pairing never
 waits for the answer. A local calendar can drive the clock immediately.
-The gadget remembers a valid UTC offset and, on WiFi, refreshes UTC from
-the existing HTTPS request for the VM list. A phone or console setting
-of the system clock takes precedence.
+The gadget saves a valid UTC offset as soon as it can, even during the
+short delay before a setup restart. If the write fails, it can retry after
+a software restart, but not after a power cut. On WiFi, the existing HTTPS
+request for the VM list refreshes UTC. A phone or console setting of the
+system clock takes precedence.
 
 If the phone supplies only its calendar, the gadget can estimate an offset
 when a network time sample arrives soon enough. This estimate lasts until

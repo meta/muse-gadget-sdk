@@ -52,6 +52,11 @@ bool muse_clock_24h(void);
 void muse_clock_phone_offset(const uint8_t value[2]);
 void muse_clock_phone_local(const uint8_t value[10]);
 void muse_clock_resume(bool paired);
+/* Setup committed without a restart. The phone may never supply a sample. */
+void muse_clock_mark_paired(void);
+/* Only after setup commits, with the operation gate held until restart.
+ * True once an offset was available, even if boot needs to retry the save. */
+bool muse_clock_checkpoint_phone(void);
 /* A setup that skips WiFi may keep running. Consume its sample from
  * the app task while holding the same operation gate as setup. */
 bool muse_clock_phone_pending(void);

@@ -136,6 +136,33 @@ bool muse_clock_phone_pending(void)
     return pending;
 }
 
+static bool fresh_sample(phone_time_t sample, int64_t rtc)
+{
+    return sample.mark == PHONE_SAMPLE && sample.rtc_us >= 0 && sample.rtc_us <= rtc &&
+           rtc - sample.rtc_us <= SAMPLE_LIFETIME_US;
+}
+
+void muse_clock_mark_paired(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    s_paired = true;
+    portEXIT_CRITICAL(&s_mux);
+}
+
+bool muse_clock_checkpoint_phone(void)
+{
+    portENTER_CRITICAL(&s_mux);
+    phone_time_t sample = s_phone;
+    portEXIT_CRITICAL(&s_mux);
+    if (!sample.has_offset || !fresh_sample(sample, esp_rtc_get_time_us())) return false;
+
+    /* Setup has committed. Leave the RTC sample intact for the calendar
+     * and for a second attempt at boot if the flash write fails. */
+    muse_clock_mark_paired();
+    muse_clock_save_offset(sample.minutes);
+    return true;
+}
+
 static void consume_phone_time(bool paired, bool boot)
 {
     load();
@@ -150,8 +177,7 @@ static void consume_phone_time(bool paired, bool boot)
     /* Sample both clocks before a potentially slow flash write. */
     int64_t rtc = esp_rtc_get_time_us();
     int64_t now = esp_timer_get_time();
-    if (!paired || (boot && esp_reset_reason() != ESP_RST_SW) || sample.mark != PHONE_SAMPLE ||
-        sample.rtc_us < 0 || sample.rtc_us > rtc || rtc - sample.rtc_us > SAMPLE_LIFETIME_US) return;
+    if (!paired || (boot && esp_reset_reason() != ESP_RST_SW) || !fresh_sample(sample, rtc)) return;
     if (sample.has_offset && !muse_clock_save_offset(sample.minutes)) {
         /* Keep a good reading for this boot even when storage is full. */
         portENTER_CRITICAL(&s_mux);

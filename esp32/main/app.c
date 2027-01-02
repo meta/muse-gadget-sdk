@@ -3190,6 +3190,22 @@ static bool store_device_key_binding(const device_key_binding_t *device_key) {
     return true;
 }
 
+#if CONFIG_MUSE_PHONE_TIME
+// Use the existing auth_ok grace period; never write flash from the BLE callback.
+static void wait_for_pairing_restart(void) {
+    const TickType_t start = xTaskGetTickCount();
+    const TickType_t grace = pdMS_TO_TICKS(2000);
+    const TickType_t poll = pdMS_TO_TICKS(20);
+    while (!muse_clock_checkpoint_phone()) {
+        TickType_t elapsed = xTaskGetTickCount() - start;
+        if (elapsed >= grace) return;
+        vTaskDelay(poll && poll < grace - elapsed ? poll : grace - elapsed);
+    }
+    TickType_t elapsed = xTaskGetTickCount() - start;
+    if (elapsed < grace) vTaskDelay(grace - elapsed);
+}
+#endif
+
 #if CONFIG_MUSE_GADGET_BLE_AUDIO
 // A gadget setup's owner change, committed: what the last owner's settings wrote back since its wipe goes before
 // auth_ok (owner_data_sweep_before_answer()). Not all erased: no auth_ok. The setup fails as a commit whose cleanup
@@ -3277,8 +3293,18 @@ static bool provision_token_only_with_gate_held(const char *access_token,
     stop_setup_ble("token-only provision");
     // An owner change (owner_data_restart_owed()) restarts once auth_ok is out, before the new owner uses the gadget:
     // nothing the last owner's settings left in RAM stays. The operation gate stays held until then.
-    if (!owner_data_restart_owed()) return false;
+    if (!owner_data_restart_owed()) {
+#if CONFIG_MUSE_PHONE_TIME
+        // WiFi can come up later even if the phone never answered either read.
+        muse_clock_mark_paired();
+#endif
+        return false;
+    }
+#if CONFIG_MUSE_PHONE_TIME
+    wait_for_pairing_restart();
+#else
     vTaskDelay(pdMS_TO_TICKS(2000));   // let auth_ok reach the phone, as a paired Muse board's restart does
+#endif
     restart_after_setup_reset();
     return true;
 }
@@ -3688,7 +3714,11 @@ static void on_provision(const char *ssid, const char *password,
 #endif
 #if PAIR_THEN_RESTART
     ESP_LOGI(TAG, "paired; restarting to connect without BLE");
+#if CONFIG_MUSE_PHONE_TIME
+    wait_for_pairing_restart();
+#else
     vTaskDelay(pdMS_TO_TICKS(2000));  // let auth_ok reach the phone
+#endif
     restart_after_setup_reset();   // an owner change's too: its last sweep with it
     // The gate stays held until the restart, as after a setup reset: a reset
     // started in the restart's wait would be cut short by it.

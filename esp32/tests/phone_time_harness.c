@@ -15,6 +15,7 @@
  */
 
 /* The real display clock with a controllable RTC, flash and system clock. */
+#define _POSIX_C_SOURCE 200809L
 #include <assert.h>
 #include <stdint.h>
 #include <stdbool.h>
@@ -103,6 +104,55 @@ static void expect(int hour, int minute)
     if (valid) assert(now.tm_hour == hour && now.tm_min == minute);
 }
 
+static void test_before_restart(void)
+{
+    reset();
+    muse_clock_resume(false);
+    assert(!muse_clock_checkpoint_phone());
+    muse_clock_phone_offset(winter);
+    assert(muse_clock_checkpoint_phone() && stored && saved == -300);
+    /* Power cut: only flash survives, then the VM list supplies UTC. */
+    muse_clock_forget_owner();
+    s_loaded = false;
+    reset_reason = 0;
+    muse_clock_resume(true);
+    expect(-1, 0);
+    muse_clock_network_time(utc, 0);
+    expect(11, 8);
+
+    for (int fail = 0; fail <= 1; fail++) {
+        reset();
+        muse_clock_phone_offset(winter);
+        fail_commit = fail;
+        assert(muse_clock_checkpoint_phone());
+        assert(stored == !fail);
+        /* A later calendar still reaches the next boot, which retries a failed commit. */
+        muse_clock_phone_local(calendar);
+        fail_commit = false;
+        s_loaded = false;
+        muse_clock_resume(true);
+        expect(11, 8);
+        assert(saved == -300 && writes == 1);
+    }
+
+    reset();
+    muse_clock_phone_local(calendar);
+    assert(!muse_clock_checkpoint_phone() && !stored);
+    muse_clock_phone_offset(winter);
+    muse_clock_forget_owner();
+    assert(!muse_clock_checkpoint_phone() && !stored);
+    muse_clock_phone_offset(winter);
+    rtc_us = 300000001;
+    assert(!muse_clock_checkpoint_phone() && !stored);
+
+    reset();
+    muse_clock_set(utc * 1000, true, 0, false, 0, true);
+    muse_clock_phone_offset(winter);
+    muse_clock_checkpoint_phone();
+    assert(stored && saved == 0 && writes == 1);
+    expect(16, 8);
+}
+
 static void test_manual_storage(void)
 {
     reset();
@@ -158,11 +208,31 @@ static void test_sample_boundaries(void)
 
 static void test_setup_without_restart(void)
 {
+    /* No time service and WiFi skipped. A later network sample must
+     * enable the Display controls without a restart or another pairing. */
+    reset();
+    muse_clock_resume(false);
+    int64_t sample;
+    int minutes;
+    muse_clock_network_time(utc, 0);
+    assert(!muse_clock_preview(&sample, &minutes, NULL));
+    muse_clock_mark_paired();
+    assert(!muse_clock_phone_pending() && !writes);
+    assert(!muse_clock_preview(&sample, &minutes, NULL));
+    muse_clock_network_time(utc, 0);
+    assert(muse_clock_preview(&sample, &minutes, NULL) && sample == utc && minutes == INT_MIN);
+    expect(-1, 0);
+    assert(muse_clock_save_offset(345) && writes == 1);
+    expect(21, 53);
+    muse_clock_forget_owner();
+    assert(!muse_clock_preview(&sample, &minutes, NULL));
+
     reset();
     reset_reason = 0;
     muse_clock_resume(false);
     assert(!muse_clock_phone_pending());
     muse_clock_phone_offset(winter);
+    muse_clock_mark_paired();
     assert(muse_clock_phone_pending() && !writes);
     muse_clock_apply_phone();
     assert(stored && saved == -300 && writes == 1 && !muse_clock_phone_pending());
@@ -208,6 +278,7 @@ static void test_setup_without_restart(void)
 
 int main(void)
 {
+    test_before_restart();
     test_manual_storage();
     test_sample_boundaries();
     test_setup_without_restart();
