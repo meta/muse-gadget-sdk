@@ -435,6 +435,32 @@ int main(int argc, char **argv) {
     led_status_show_animation();
     screen_step();
     assert(panel_is(home));
+    // Taken down while it arrives, in image_fetch's four-row bands: the rest of its rows go nowhere, not into a
+    // picture of their own, and it isn't reported shown. The next image is whole again.
+    static uint8_t part[DONGLE_FRAME_BYTES];
+    memcpy(part, px, DONGLE_FRAME_BYTES / 2);
+    for (int y = 0; y < 40; y += 4) {
+        assert(led_status_draw_rect(0, y, 160, 4, pixels + y * 160));
+        screen_step();
+    }
+    assert(panel_is(part));
+    led_status_next_page();
+    screen_step();
+    assert(panel_is(home));
+    for (int y = 40; y < 80; y += 4) {
+        assert(led_status_draw_rect(0, y, 160, 4, pixels + y * 160));
+        screen_step();
+        assert(panel_is(home));
+    }
+    assert(!led_status_draw_done() && panel_is(home));
+    led_status_show_animation();   // as image_fetch does then
+    screen_step();
+    assert(panel_is(home));
+    for (int y = 0; y < 80; y += 4) assert(led_status_draw_rect(0, y, 160, 4, pixels + y * 160));
+    assert(led_status_draw_done() && panel_is(px));
+    led_status_next_page();
+    screen_step();
+    assert(panel_is(home));
     fail_after = 5;
     assert(led_status_draw_rect(0, 0, 160, 80, pixels) && !led_status_draw_done());
     fail_after = -1;

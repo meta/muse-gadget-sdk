@@ -740,7 +740,8 @@ status light, the LCD shows one of three pages:
    the tunnel's totals since boot.
 
 Once set up, a tap of BOOT shows the next page, or takes down an image from
-Muse. BOOT still confirms pairing, and holding it for 5 seconds still resets
+Muse. One taken down while it arrives stays down, and Muse hears it wasn't
+shown. BOOT still confirms pairing, and holding it for 5 seconds still resets
 setup; a prompt that waits for a press fills the screen. Anyone near the
 dongle can read the network's name and address on it.
 

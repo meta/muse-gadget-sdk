@@ -86,7 +86,8 @@ bool epd420_finish_image(bool decoded);
 #endif
 #if CONFIG_HOMEHUB_LED_BACKEND_POCKET_DONGLE_ST7735
 // The button was tapped with nothing waiting for it: the next page, or from an
-// image back to the page it covered.
+// image back to the page it covered. One still arriving stays down: the rest of
+// its rows aren't drawn, and led_status_draw_done() returns false.
 void led_status_next_page(void);
 // The button was tapped twice: turns the picture half way round, and keeps it
 // that way across restarts. Does nothing while a prompt has the screen.

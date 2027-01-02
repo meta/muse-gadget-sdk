@@ -75,6 +75,8 @@ static uint8_t *s_frame;
 static uint8_t *s_picture;         // Muse's image, kept while a prompt has the screen
 static bool s_image;               // an image is up, not the status
 static bool s_picture_new;         // s_picture isn't all on the panel yet
+static bool s_arriving;            // a download is drawing an image: draws since the last led_status_draw_done()
+static bool s_dismissed;           // BOOT took down the image arriving: the rest of its rows go nowhere
 static char s_title[sizeof(((dongle_view_t *)0)->title)];
 static uint8_t s_page;
 static bool s_flipped;             // the picture is half way round
@@ -405,7 +407,8 @@ void led_status_next_page(void) {
     if (!s_ready) return;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (s_image) {
-        s_image = false;   // back to the page the image covered
+        s_image = false;             // back to the page the image covered
+        s_dismissed = s_arriving;    // and the rest of one still arriving stays down
     } else {
         s_page = (uint8_t)((s_page + 1) % DONGLE_PAGES);
     }
@@ -450,25 +453,31 @@ bool led_status_draw_rect(int x, int y, int w, int h, const uint16_t *pixels) {
         return false;
     }
     xSemaphoreTake(s_lock, portMAX_DELAY);
-    if (!s_image) {
-        s_image = true;
-        memset(s_picture, 0, DONGLE_FRAME_BYTES);
+    s_arriving = true;
+    // The rest of an image BOOT took down isn't a new one: it goes nowhere until the download ends.
+    if (!s_dismissed) {
+        if (!s_image) {
+            s_image = true;
+            memset(s_picture, 0, DONGLE_FRAME_BYTES);
+        }
+        for (int row = 0; row < h; row++) {
+            memcpy(s_picture + 2 * ((y + row) * DONGLE_W + x), (const uint8_t *)pixels + 2 * row * w, 2 * (size_t)w);
+        }
+        s_picture_new = true;
     }
-    for (int row = 0; row < h; row++) {
-        memcpy(s_picture + 2 * ((y + row) * DONGLE_W + x), (const uint8_t *)pixels + 2 * row * w, 2 * (size_t)w);
-    }
-    s_picture_new = true;
     xSemaphoreGive(s_lock);
     return true;
 }
 
 bool led_status_draw_done(void) {
     if (!s_ready) return false;
-    bool ok = true;
     xSemaphoreTake(s_lock, portMAX_DELAY);
+    // The download is over. An image taken down part way never showed whole.
+    bool ok = !s_dismissed;
+    s_arriving = s_dismissed = false;
     // A prompt keeps the screen: the image follows once it's over (screen_step).
     bool prompt = s_shows == SHOWS_SETUP || s_shows == SHOWS_UPDATE || setup_waiting() || muse_local_press_prompting();
-    if (s_image && !prompt) ok = show_picture();
+    if (ok && s_image && !prompt) ok = show_picture();
     xSemaphoreGive(s_lock);
     return ok;
 }
